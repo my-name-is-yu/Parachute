@@ -285,6 +285,7 @@ static NSImage *controlGlyph(BOOL close) {
 - (NSString *)savedKey { return _phone ? @"PreviewFrame.iPhone" : @"PreviewFrame.Mac"; }
 - (NSString *)modeKey { return _phone ? @"PreviewMode.iPhone" : @"PreviewMode.Mac"; }
 - (NSString *)iconKey { return _phone ? @"PreviewIcon.iPhone" : @"PreviewIcon.Mac"; }
+- (NSString *)behindKey { return _phone ? @"PreviewBehind.iPhone" : @"PreviewBehind.Mac"; }
 - (NSString *)corneredKey { return _phone ? @"PreviewCornered.iPhone" : @"PreviewCornered.Mac"; }
 - (void)resetFrame {
     double w = MIN(layout::smallWidth, MIN(_area.size.width,_area.size.height*16/9)-24);
@@ -525,11 +526,22 @@ static NSImage *controlGlyph(BOOL close) {
     [NSUserDefaults.standardUserDefaults setObject:NSStringFromRect(_cardFrame) forKey:self.savedKey];
     [NSUserDefaults.standardUserDefaults setInteger:_mode forKey:self.modeKey];
     [NSUserDefaults.standardUserDefaults setBool:_cornered forKey:self.corneredKey];
-    if (NSIsEmptyRect(_iconFrame)) [NSUserDefaults.standardUserDefaults removeObjectForKey:self.iconKey];
-    else [NSUserDefaults.standardUserDefaults setObject:NSStringFromRect(_iconFrame) forKey:self.iconKey];
+    // The icon behind saves the pile's place, not its own offset one, so a relaunch doesn't drift.
+    BOOL piled = _mode == Icon && _peer.isIcon;
+    NSRect icon = piled && _behind ? _peer.iconFrame : _iconFrame;
+    [NSUserDefaults.standardUserDefaults setBool:piled && _behind forKey:self.behindKey];
+    if (NSIsEmptyRect(icon)) [NSUserDefaults.standardUserDefaults removeObjectForKey:self.iconKey];
+    else [NSUserDefaults.standardUserDefaults setObject:NSStringFromRect(icon) forKey:self.iconKey];
+    if (piled && !_behind && _peer.behind) [_peer save];
 }
 - (void)restore {
-    NSInteger mode = [NSUserDefaults.standardUserDefaults integerForKey:self.modeKey];
+    if (_panel.visible) return;
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSInteger mode = [defaults integerForKey:self.modeKey];
+    // The icon behind comes back first, so the front one joins it and the order holds.
+    if (mode == Icon && ![defaults boolForKey:self.behindKey] &&
+        [defaults integerForKey:_peer.modeKey] == Icon && [defaults boolForKey:_peer.behindKey])
+        [_peer restore];
     if (mode == Card || mode == Icon) [self show:(Mode)mode];
 }
 // A thin red ring on the icon while this camera is live.
