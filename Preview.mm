@@ -57,6 +57,8 @@ static BOOL instant = NO;
 - (void)finishTransition;
 - (void)fadeControls:(BOOL)visible;
 - (void)carry;
+- (NSMenu *)contextMenu;
+- (NSArray<NSAccessibilityCustomAction *> *)accessibilityActions;
 @end
 
 @interface Surface : NSView
@@ -125,7 +127,19 @@ struct Track {
     for (int i=0; i<4; i++)
         [self addCursorRect:NSMakeRect(i&1 ? w-c : 0, i&2 ? h-c : 0,c,c) cursor:NSCursor.crosshairCursor];
 }
+// Right-click and Control-click offer the same actions as the hover controls, plus size and Stop Camera.
+- (NSMenu *)menuForEvent:(NSEvent *)event { return self.owner.mode == Hidden ? nil : [self.owner contextMenu]; }
+- (BOOL)isAccessibilityElement { return YES; }
+- (NSAccessibilityRole)accessibilityRole { return NSAccessibilityGroupRole; }
+- (NSString *)accessibilityLabel {
+    return [self.owner.sourceName stringByAppendingString:self.owner.mode == Icon ? @" preview, collapsed" : @" preview"];
+}
+- (NSArray<NSAccessibilityCustomAction *> *)accessibilityCustomActions { return self.owner.accessibilityActions; }
 - (void)mouseDown:(NSEvent *)event {
+    if (event.modifierFlags & NSEventModifierFlagControl) {
+        [NSMenu popUpContextMenu:[self menuForEvent:event] withEvent:event forView:self];
+        return;
+    }
     // A click completes a show, hide or collapse at once; a spring keeps running until a drag starts.
     [self.owner finishTransition];
     start = [self.window convertPointToScreen:event.locationInWindow];
@@ -220,6 +234,7 @@ struct Track {
     [self.owner pinch:event.magnification phase:event.phase];
 }
 - (void)mouseUp:(NSEvent *)event {
+    if (!pressed) return;
     pressed = NO;
     if (moved) {
         BOOL move = grip == Move;
@@ -407,6 +422,53 @@ static NSImage *controlGlyph(BOOL close) {
 - (void)selectMode:(NSMenuItem *)sender { [self show:(Mode)(sender.tag-1)]; }
 - (void)foldCard:(id)sender { [self show:Icon]; }
 - (void)hideCard:(id)sender { [self show:Hidden]; }
+- (void)openCard:(id)sender { [self show:Card]; }
+- (void)smallSize:(id)sender { [self resize:layout::smallWidth]; }
+- (void)largeSize:(id)sender { [self resize:layout::largeWidth]; }
+- (void)stopCamera:(id)sender { [_camera stop]; }
+// Built fresh each time, so it matches the preview's mode, size and camera at that moment.
+- (NSMenu *)contextMenu {
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:_sourceName];
+    menu.autoenablesItems = NO;
+    auto add = [&](NSString *title, SEL action) {
+        NSMenuItem *item = [menu addItemWithTitle:title action:action keyEquivalent:@""];
+        item.target = self;
+        return item;
+    };
+    // Names the camera, since two previews can sit side by side or in one pile.
+    if (@available(macOS 14.0, *)) [menu addItem:[NSMenuItem sectionHeaderWithTitle:_sourceName]];
+    if (_mode == Icon) add(@"Open Preview", @selector(openCard:));
+    else add(@"Collapse to Icon", @selector(foldCard:));
+    add(@"Hide Preview", @selector(hideCard:));
+    if (_mode == Card) {
+        [menu addItem:NSMenuItem.separatorItem];
+        double w = NSWidth(_cardFrame);
+        add(@"Small Size", @selector(smallSize:)).state = w == layout::smallWidth ? NSControlStateValueOn : NSControlStateValueOff;
+        add(@"Large Size", @selector(largeSize:)).state = w == [self fitWidth:layout::largeWidth] ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    // Only while the camera is on: a context menu leaves out what does not apply.
+    if (_camera.streaming) {
+        [menu addItem:NSMenuItem.separatorItem];
+        add(@"Stop Camera", @selector(stopCamera:));
+    }
+    return menu;
+}
+// VoiceOver lists the same actions, minus the size already chosen.
+- (NSArray<NSAccessibilityCustomAction *> *)accessibilityActions {
+    NSMutableArray *actions = [NSMutableArray array];
+    for (NSMenuItem *item in self.contextMenu.itemArray) {
+        if (!item.action || item.state == NSControlStateValueOn) continue;
+        __weak Preview *weakSelf = self;
+        SEL action = item.action;
+        [actions addObject:[[NSAccessibilityCustomAction alloc] initWithName:item.title handler:^BOOL {
+            Preview *strong = weakSelf;
+            if (!strong) return NO;
+            [NSApp sendAction:action to:strong from:nil];
+            return YES;
+        }]];
+    }
+    return actions;
+}
 - (NSRect)shown { return NSInsetRect(_panel.frame,pad,pad); }
 - (void)place:(NSRect)frame {
     [_panel setFrame:NSInsetRect(frame,-pad,-pad) display:YES];
@@ -667,9 +729,13 @@ static NSImage *controlGlyph(BOOL close) {
     [self animateTo:_cardFrame alpha:1 icon:0 spring:YES done:nil];
     [_peer yieldTo:_cardFrame];
 }
+- (double)fitWidth:(double)w { return MIN(w, MIN(_area.size.width,_area.size.height*16/9)-24); }
 - (void)toggleSize {
-    double w = _cardFrame.size.width < (layout::smallWidth+layout::largeWidth)/2 ? layout::largeWidth : layout::smallWidth;
-    w = MIN(w, MIN(_area.size.width,_area.size.height*16/9)-24);
+    [self resize:_cardFrame.size.width < (layout::smallWidth+layout::largeWidth)/2 ? layout::largeWidth : layout::smallWidth];
+}
+- (void)resize:(double)width {
+    if (_mode != Card) return;
+    double w = [self fitWidth:width];
     _cardFrame = layout::swapSize(_cardFrame,NSMakeSize(w,w*9/16),_area);
     _iconFrame = NSZeroRect;
     [self save];
@@ -973,9 +1039,49 @@ static NSImage *controlGlyph(BOOL close) {
         NSLog(@"Swipe test failed: %@ -> %@", NSStringFromRect(resting), NSStringFromRect(self.shown));
         return NO;
     }
+    if (![self testContextMenu]) return NO;
     [self hover];
     [_hide performClick:nil];
     return !_panel.visible;
+}
+static NSArray<NSString *> *titles(NSMenu *menu) {
+    NSMutableArray *list = [NSMutableArray array];
+    for (NSMenuItem *item in menu.itemArray) if (item.action) [list addObject:item.title];
+    return list;
+}
+- (BOOL)choose:(NSString *)title {
+    NSMenu *menu = self.contextMenu;
+    NSInteger i = [menu indexOfItemWithTitle:title];
+    if (i < 0) return NO;
+    [menu performActionForItemAtIndex:i];
+    return YES;
+}
+// The camera is off in the self-test, so Stop Camera is expected to be left out.
+- (BOOL)testContextMenu {
+    NSView *view = _panel.contentView;
+    NSEvent *right = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:NSMakePoint(50,50) modifierFlags:0
+        timestamp:0 windowNumber:_panel.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+    NSArray *card = @[@"Collapse to Icon", @"Hide Preview", @"Small Size", @"Large Size"];
+    if (![titles([view menuForEvent:right]) isEqual:card]) {
+        NSLog(@"Card menu: %@", titles([view menuForEvent:right]));
+        return NO;
+    }
+    NSRect before = self.shown;
+    if (![self choose:@"Large Size"] || NSWidth(self.shown) != [self fitWidth:layout::largeWidth] || !self.inCorner) return NO;
+    if ([self.contextMenu itemWithTitle:@"Large Size"].state != NSControlStateValueOn) return NO;
+    if (![self choose:@"Small Size"] || !NSEqualRects(before,self.shown)) return NO;
+    // VoiceOver offers the same actions, without the size already in use.
+    NSMutableArray *names = [NSMutableArray array];
+    for (NSAccessibilityCustomAction *action in view.accessibilityCustomActions) [names addObject:action.name];
+    if (![names isEqual:@[@"Collapse to Icon", @"Hide Preview", @"Large Size"]]) {
+        NSLog(@"Accessibility actions: %@", names);
+        return NO;
+    }
+    if (![self choose:@"Collapse to Icon"] || _mode != Icon) return NO;
+    if (![titles(self.contextMenu) isEqual:(@[@"Open Preview", @"Hide Preview"])]) return NO;
+    if (![view.accessibilityLabel hasSuffix:@"collapsed"]) return NO;
+    if (![self choose:@"Open Preview"] || _mode != Card || !NSEqualRects(before,self.shown)) return NO;
+    return YES;
 }
 - (void)addPairControls:(NSMenu *)menu other:(Preview *)other {
     _peer = other;
