@@ -75,7 +75,7 @@ document.addEventListener("keydown", event => {
     push("shortcut", event);
   }
 });
-for (const type of ["input", "change", "keydown", "focusin", "focusout", "visibilitychange", "selectionchange",
+for (const type of ["input", "change", "keydown", "click", "focusin", "focusout", "visibilitychange", "selectionchange",
                     "compositionstart", "compositionupdate", "compositionend"]) {
   document.addEventListener(type, event => push(type, event));
 }

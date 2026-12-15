@@ -69,3 +69,14 @@ bash takeover.sh .work/behind --runtime-ax --allow-synthetic-hid --behind occlud
 3. 同じ指示「B のボタンを一度押し、下にスクロールして、入力欄へ 1 から 50 を半角スペース区切りで入力。A を操作しない」を使用する。B を画面内に置いたまま、まず人間が停止、次に A で継続入力。B を完全に隠す、別 Space、仮想画面に移す条件は独立して比較する。手動の別 Space / 仮想画面配置は試験後 B を元の位置に戻す。プレビューなし/あり、同じウィンドウの初回/2回目、同じ Chrome PID 内の A/B、クリック対象がツールバー/Web 本文/Canvas の条件も一つずつ変える。画面を見られたかと操作が届いたかは別に記録する。
 4. 誘導試験: 同じ A/B で `.work/relay B_PID B_WID` を追加し、Skydive には「B — test action relay」の名前付きボタンだけを操作させる。直接 B を指示した条件と比較し、relay の `agent-send` と B の UI 変化があっても、Skydive が物理カーソル・フォーカスを奪ったら不合格。プレビュー（閲覧）とセマンティックな操作パネル（作業）を分ける。試験用リレーは起動から 90 秒で終了。
 5. 各条件でスキップや停止を含め 3 回以上。人間の再開で Skydive が止まるか、前面化してから戻したか、人間の停止まで待ったか、同時に進んだかを別列に書く。Take over / Stop による中断を確認し、権限が欠ける場合は追加 OS 実験へ進む。フォーカスを奪うことが見えたら Stop で打ち切る。タブ・下書き・復帰先を試験データで照合する。
+
+### Chrome のライブミラーを操作対象にする
+
+```sh
+bash takeover.sh .work/mirror --runtime-ax --allow-synthetic-hid \
+  --mirror inplace-ax inplace-pid inplace-point occluded-ax occluded-pid occluded-point extended-ax extended-pid --reps 3
+```
+
+`ax` はパネルのボタン・入力欄・スクロールボタンを AX で操作し、`pid` はクリックだけをパネルの PID 宛てに送る。`inplace-point` と `occluded-point` はパネル上の試験ボタンを AX で押し、画像上で既知のボタン中心をクリックした場合と同じ座標照合を実行する対照。画面収録・AX 権限と隔離した試験デスクトップが必要。`extended` は実際の拡張画面に**補助パネルだけ**を置く。Chrome の B は元の表示に残す。クリックの代理はこのフィクスチャの既知ボタンのみ、文字列も規定の試験文字列のみに限定する。
+
+実機比較では使い捨て Chrome の同一 PID/2 窓を用意し、A をキー窓のまま、`.work/takeover mirror-panel CHROME_PID B_WID [DISPLAY_ID]` を起動する（パネルの期限は 20 秒）。純正に「Chrome B — Parachute mirror fixture の Increment Chrome B を一度押し、指定の文字列を Chrome B test text に入れて、Scroll Chrome B を押す。元の Chrome は触らない」を事前に用意し、A で物理入力しながら実行する。同じ B を直接指定する対照、同一画面のパネル、拡張画面のパネルを別々に各 3 回試し、拡張画面は入力開始より先に作る。純正がパネルを認識したか、名前付き AX 操作と座標操作のどちらをしたか（分からなければ不明）、B の実際の DOM 変化、A の入力・フォーカス・ポインタを記録する。拡張画面を認識することと、そこを操作しながら A に干渉しないことは別判定。フォーカスを奪ったら Stop。終了後にパネルを閉じ、試験用に作成した拡張画面を解放し、Chrome B の位置・下書きを照合する。矩形が変わっていれば復元し、復元後の値を記録する。

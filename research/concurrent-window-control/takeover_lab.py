@@ -141,6 +141,94 @@ def behind_trial(out, pid, mode):
     print(out.name, json.dumps(result), flush=True)
 
 
+def mirror_trial(out, pid, mode):
+    placement, route = mode.split("-")
+    identity = rows(out / "identify.jsonl")[-1]
+    b = str(identity["b"])
+    status = None
+    reason = None
+    start = stop = 0
+    display = None
+    restored = placement != "occluded"
+    with ExitStack() as stack:
+        initial = {}
+        try:
+            if placement == "extended":
+                stack.enter_context(child(out / "display.jsonl", ROOT / ".work/takeover-display"))
+                display = wait_for(out / "display.jsonl", lambda r: r["kind"] == "virtual")["did"]
+                time.sleep(0.5)
+                if invoke(out / "extended-layout.jsonl", BIN, "layout", pid) != 0:
+                    raise RuntimeError("cannot restore test layout after display attachment")
+                verified = invoke(out / "extended-identify.jsonl", BIN, "identify", pid) == 0
+                if not verified or rows(out / "extended-identify.jsonl")[-1]["bFrame"] != identity["bFrame"]:
+                    raise RuntimeError("B geometry changed on display attachment")
+            stack.enter_context(child(out / "watch.jsonl", BIN, "watch", pid))
+            initial = wait_for(out / "watch.jsonl", lambda r: r["kind"] == "watch" and r["aFocused"])
+            if placement == "occluded":
+                placed = invoke(out / "placement.jsonl", BIN, "place-behind", pid, placement)
+                if placed or not any(r.get("occluded") for r in rows(out / "placement.jsonl")):
+                    raise RuntimeError("B occlusion not verified")
+            with child(out / "mirror.jsonl", BIN, "mirror-panel", pid, b, *([str(display)] if display else [])) as mirror:
+                ready = wait_for(out / "mirror.jsonl", lambda r: r["kind"] in ("mirror-ready", "mirror-stop"))
+                if ready["kind"] != "mirror-ready":
+                    raise RuntimeError(ready["reason"])
+                with child(out / "human.jsonl", BIN, "human", pid) as human:
+                    start = wait_for(out / "human.jsonl", lambda r: r["kind"] == "human-key" and r["i"] >= 3)["t"]
+                    status = invoke(out / "agent.jsonl", BIN, "mirror-drive", pid, str(mirror.pid),
+                                    str(ready["wid"]), route, str(ready["x"]), str(ready["y"]))
+                    human.wait(timeout=6)
+                    stop = rows(out / "human.jsonl")[-1]["t"]
+                    time.sleep(0.2)
+        except (RuntimeError, subprocess.TimeoutExpired) as error:
+            reason = str(error)
+        finally:
+            if placement == "occluded":
+                restored = invoke(out / "restore.jsonl", BIN, "behind-restore", pid, b,
+                                  *map(str, identity["bFrame"])) == 0
+            elif placement == "inplace":
+                unchanged = invoke(out / "after.jsonl", BIN, "identify", pid) == 0
+                restored = unchanged and rows(out / "after.jsonl")[-1]["bFrame"] == identity["bFrame"]
+    if display:
+        released = invoke(out / "display-after.jsonl", BIN, "mirror-display-released", str(display)) == 0
+        verified = invoke(out / "after.jsonl", BIN, "identify", pid) == 0
+        unchanged = verified and rows(out / "after.jsonl")[-1]["bFrame"] == identity["bFrame"]
+        if not unchanged:
+            unchanged = invoke(out / "restore.jsonl", BIN, "behind-restore", pid, b,
+                               *map(str, identity["bFrame"])) == 0
+        restored = released and unchanged
+    page = rows(out / "page.jsonl")
+    a = max((r for r in page if r["role"] == "A"), key=lambda r: r["seq"])
+    target = sorted((r for r in page if r["role"] == "B"), key=lambda r: r["seq"])
+    b_page = target[-1]
+    observed = [r for r in rows(out / "watch.jsonl") if initial.get("t", 0) <= r["t"] <= stop]
+    humans = rows(out / "human.jsonl")
+    started = next((r["t"] for r in humans if r["kind"] == "human-key"), 0)
+    frames = {r["hash"] for r in rows(out / "mirror.jsonl") if r["kind"] == "mirror-frame" and start <= r["t"] <= stop}
+    relays = [r for r in rows(out / "mirror.jsonl") if r["kind"] == "mirror-relay"]
+    expected = {"click" if route == "ax" else "coordinate", "text", "scroll"}
+    overlap = (len(relays) == 3 and {r["op"] for r in relays} == expected
+               and all(started <= r["t"] <= stop and r["status"] == 0 for r in relays))
+    changes = sum(r["front"] != int(pid) or not r["aFocused"] or r["z"] != initial["z"]
+                  or (r["x"], r["y"]) != (initial["x"], initial["y"]) for r in observed)
+    a_clicks = sum(r["role"] == "A" and r["kind"] == "click" and started <= r["received"] <= stop for r in page)
+    clean = (len(observed) > 1 and not changes and a["human"] == "a" * 48 and a["focused"]
+             and not a_clicks
+             and not any(r["role"] == "A" and r["kind"] == "blur" and r["received"] >= initial["t"] for r in page))
+    text = b_page["value"] == " ".join(map(str, range(1, 51)))
+    scroll = b_page["maxScroll"] > 0 and b_page["scroll"] == b_page["maxScroll"]
+    effects = [next((r["received"] for r in target if r[key] == value), 0)
+               for key, value in (("clicks", 1), ("value", b_page["value"]), ("scroll", b_page["maxScroll"]))]
+    overlap = overlap and all(started <= t <= stop for t in effects)
+    passed = status == 0 and clean and overlap and restored and len(frames) >= 3 and text and scroll and b_page["clicks"] == 1
+    result = {"passed": passed, "status": status, "reason": reason, "humanClean": clean,
+              "anomalous": changes, "samples": len(observed), "overlap": overlap, "restored": restored, "aClicks": a_clicks,
+              "clicks": b_page["clicks"], "textExact": text, "scrolled": scroll, "frames": len(frames),
+              "extendedDisplay": display,
+              "relays": [[r["op"], r["status"]] for r in relays]}
+    (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(out.name, json.dumps(result), flush=True)
+
+
 def trial(out, command, force, enhanced=False, cover=False):
     out.mkdir()
     profile = ROOT / ".work" / f"takeover-chromium-{time.monotonic_ns()}"
@@ -410,6 +498,9 @@ def main():
     parser.add_argument("--key-control", nargs="+", choices=["enter", "tab", "shortcut"])
     parser.add_argument("--buffer-keys", nargs="+", choices=["forced", "idle", "forced-copy", "idle-copy"])
     parser.add_argument("--behind", nargs="+", choices=["occluded", "offscreen"])
+    parser.add_argument("--mirror", nargs="+", choices=["inplace-ax", "inplace-pid", "inplace-point",
+                                                      "occluded-ax", "occluded-pid", "occluded-point",
+                                                      "extended-ax", "extended-pid"])
     parser.add_argument("--takeover", type=int, metavar="REPS")
     parser.add_argument("--move-probe", nargs="+", choices=["display-only", "display-add", "ax-local", "ax-local-with-display",
                                                            "ax-cross", "ax-separate", "ax-restore-focus", "ax-restore-key", "ax-enforce-focus",
@@ -422,7 +513,7 @@ def main():
     parser.add_argument("--runtime-ax", action="store_true")
     parser.add_argument("--allow-synthetic-hid", action="store_true")
     args = parser.parse_args()
-    modes = (args.inputs, args.takeover, args.move_probe, args.key_control, args.buffer_keys, args.behind)
+    modes = (args.inputs, args.takeover, args.move_probe, args.key_control, args.buffer_keys, args.behind, args.mirror)
     if sum(mode is not None for mode in (*modes, args.enable)) != 1:
         parser.error("choose exactly one experiment")
     if any(mode is not None for mode in modes) and not args.allow_synthetic_hid:
@@ -443,6 +534,10 @@ def main():
         for i in range(args.reps):
             trial(args.out / f"{method}-{i + 1}", lambda out, pid: behind_trial(out, pid, method),
                   args.force_ax, args.runtime_ax, cover=method == "occluded")
+    for method in args.mirror or []:
+        for i in range(args.reps):
+            trial(args.out / f"{method}-{i + 1}", lambda out, pid: mirror_trial(out, pid, method),
+                  args.force_ax, args.runtime_ax, cover=method.startswith("occluded-"))
     for mode, methods in (("enable", args.enable), ("inputs", args.inputs), ("key-control", args.key_control)):
         for method in methods or []:
             for i in range(args.reps):

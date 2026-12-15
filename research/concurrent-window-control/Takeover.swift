@@ -225,6 +225,254 @@ private func resize(_ window: AXUIElement, _ size: CGSize) -> AXError {
     return set("AXSize", value, on: window)
 }
 
+@MainActor
+private final class MirrorView: NSView {
+    var image: NSImage? { didSet { needsDisplay = true } }
+    var click: ((CGPoint) -> Void)?
+    override var isFlipped: Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        image?.draw(in: bounds, from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: nil)
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        emit("mirror-pointer", ["inImage": bounds.contains(p), "agentTagged": event.cgEvent?.getIntegerValueField(.eventSourceUserData) == agentTag])
+        guard bounds.contains(p) else { return }
+        click?(CGPoint(x: p.x / bounds.width, y: p.y / bounds.height))
+    }
+}
+
+@MainActor
+private final class MirrorTextField: NSTextField {
+    var relay: ((String) -> Bool)?
+    override func setAccessibilityValue(_ accessibilityValue: Any?) {
+        if let value = accessibilityValue as? String, relay?(value) == true { stringValue = value }
+    }
+}
+
+@MainActor
+private final class ChromeMirror {
+    let panel: NSPanel
+    private let view: MirrorView
+    private let pair: ChromePair
+    private let a: Int
+    private let b: Int
+    private let window: AXUIElement
+    private let displayID: CGDirectDisplayID
+    private var frame: CGRect?
+    private var frameTime: UInt64 = 0
+    private var incrementPoint: CGPoint?
+
+    init(pair: ChromePair, a: Int, b: Int, window: AXUIElement, screen: NSScreen, displayID: CGDirectDisplayID) {
+        self.pair = pair
+        self.a = a
+        self.b = b
+        self.window = window
+        self.displayID = displayID
+        let display = screen.visibleFrame
+        panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 490, height: 540),
+                        styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        view = MirrorView(frame: CGRect(x: 0, y: 85, width: 490, height: 455))
+        panel.title = "Chrome B — Parachute mirror fixture"
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.isReleasedWhenClosed = false
+        view.click = { [weak self] in _ = self?.send("coordinate", point: $0) }
+        let increment = NSButton(title: "Increment Chrome B", target: self, action: #selector(click))
+        increment.frame = CGRect(x: 4, y: 8, width: 140, height: 32)
+        let scroll = NSButton(title: "Scroll Chrome B", target: self, action: #selector(scroll))
+        let scrollArea = NSScrollView(frame: view.frame)
+        scrollArea.setAccessibilityLabel("Chrome B scroll area")
+        scroll.frame = CGRect(x: 146, y: 8, width: 140, height: 32)
+        view.frame.origin = .zero
+        scrollArea.documentView = view
+        let text = MirrorTextField(frame: CGRect(x: 294, y: 12, width: 190, height: 24))
+        text.setAccessibilityLabel("Chrome B test text")
+        text.relay = { [weak self] in self?.send("text", text: $0) == true }
+        text.target = self
+        text.action = #selector(commitText(_:))
+        let hitTest = NSButton(title: "Test mirrored button position", target: self, action: #selector(hitTestIncrement))
+        hitTest.frame = CGRect(x: 4, y: 43, width: 232, height: 32)
+        for control in [increment, scrollArea, scroll, text, hitTest] as [NSView] { panel.contentView?.addSubview(control) }
+        panel.setFrameOrigin(CGPoint(x: display.maxX - 540, y: display.midY - 280))
+        panel.orderFrontRegardless()
+    }
+
+    func launch() {
+        let watchdog = Timer(timeInterval: 20, repeats: false) { _ in
+            emit("mirror-stop", ["reason": "watchdog"])
+            exit(0)
+        }
+        RunLoop.main.add(watchdog, forMode: .common)
+        Task { @MainActor in
+            await run()
+            NSApplication.shared.terminate(nil)
+        }
+        NSApplication.shared.run()
+    }
+
+    @objc private func click() { _ = send("click") }
+    @objc private func scroll() { _ = send("scroll") }
+    @objc private func commitText(_ field: NSTextField) { _ = send("text", text: field.stringValue) }
+    @objc private func hitTestIncrement() {
+        if let incrementPoint { _ = send("coordinate", point: incrementPoint) }
+    }
+
+    private func valid() -> Bool {
+        pair.humanFocus(a, b) && pair.windowID(window, includeOffscreen: true) == b
+    }
+
+    private func send(_ op: String, text: String? = nil, point: CGPoint? = nil) -> Bool {
+        func record(_ status: AXError, hit: String = "") -> Bool {
+            emit("mirror-relay", ["op": op, "status": status.rawValue, "hit": hit])
+            return status == .success
+        }
+        guard valid(), let web = element(window, ["AXWebArea"]) else { return record(.invalidUIElement) }
+        switch op {
+        case "coordinate", "click":
+            guard let button = element(web, ["AXButton"], label: "Fixture increment") else { return record(.noValue) }
+            if let point {
+                guard let frame, frame == rect(window),
+                      clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - frameTime < 800_000_000 else { return record(.cannotComplete) }
+                let p = CGPoint(x: frame.minX + point.x * frame.width, y: frame.minY + point.y * frame.height)
+                var hit: AXUIElement?
+                let status = AXUIElementCopyElementAtPosition(pair.app, Float(p.x), Float(p.y), &hit)
+                let label = hit.flatMap { attr("AXRole", of: $0) } ?? ""
+                var current = hit
+                for _ in 0..<4 {
+                    guard let entry = current, !CFEqual(entry, button) else { break }
+                    current = ax(entry, "AXParent").flatMap {
+                        CFGetTypeID($0) == AXUIElementGetTypeID() ? unsafeDowncast($0, to: AXUIElement.self) : nil
+                    }
+                }
+                guard status == .success, let current, CFEqual(current, button) else {
+                    emit("mirror-hit-miss", ["x": p.x, "y": p.y, "hitStatus": status.rawValue])
+                    return record(.noValue, hit: label)
+                }
+            }
+            guard valid(), actions(button).contains("AXPress") else { return record(.actionUnsupported) }
+            return record(perform("AXPress", button), hit: "AXButton")
+        case "text":
+            guard text == targetText, let field = element(web, ["AXTextField"], label: "Fixture text"),
+                  settable("AXValue", field), valid() else { return record(.illegalArgument) }
+            return record(set("AXValue", targetText as CFString, on: field))
+        case "scroll":
+            guard let bottom = element(web, ["AXButton"], label: "Fixture scroll destination"),
+                  actions(bottom).contains("AXScrollToVisible"), valid() else { return record(.actionUnsupported) }
+            return record(perform("AXScrollToVisible", bottom))
+        default: return record(.illegalArgument)
+        }
+    }
+
+    private func run() async {
+        let deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 20_000_000_000
+        defer { panel.orderOut(nil) }
+        var displayed = false
+        while clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline, valid() {
+            do {
+                let list = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+                guard let target = list.windows.first(where: { Int($0.windowID) == b && $0.owningApplication?.processID == pair.pid }),
+                      let original = rect(window) else { emit("mirror-stop", ["reason": "capture target missing"]); return }
+                let filter = SCContentFilter(desktopIndependentWindow: target)
+                let config = SCStreamConfiguration()
+                config.width = Int(original.width)
+                config.height = Int(original.height)
+                config.showsCursor = false
+                config.ignoreShadowsSingleWindow = true
+                let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                guard valid(), rect(window) == original else { break }
+                frame = original
+                frameTime = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                view.image = NSImage(cgImage: image, size: original.size)
+                let clock = CGRect(x: image.width - 116, y: image.height - 28, width: 108, height: 24)
+                if let crop = image.cropping(to: clock),
+                   let bitmap = CGContext(data: nil, width: crop.width, height: crop.height, bitsPerComponent: 8,
+                                          bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) {
+                    bitmap.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+                    if let bytes = bitmap.data {
+                        let data = Data(bytes: bytes, count: bitmap.bytesPerRow * bitmap.height)
+                        emit("mirror-frame", ["hash": SHA256.hash(data: data).description, "wid": b])
+                    }
+                }
+                if !displayed, let web = element(window, ["AXWebArea"]),
+                   let control = element(web, ["AXButton"], label: "Fixture increment"),
+                   let button = rect(control), original.contains(button),
+                   let panelRect = windows().first(where: { $0[kCGWindowNumber as String] as? Int == panel.windowNumber &&
+                       $0[kCGWindowOwnerPID as String] as? Int32 == getpid() }).flatMap(cgRect) {
+                    let normalized = CGPoint(x: (button.midX - original.minX) / original.width,
+                                             y: (button.midY - original.minY) / original.height)
+                    let logical = CGPoint(x: normalized.x * view.bounds.width, y: normalized.y * view.bounds.height)
+                    let appPoint = panel.convertPoint(toScreen: view.convert(logical, to: nil))
+                    let point = CGPoint(x: appPoint.x, y: CGDisplayBounds(CGMainDisplayID()).height - appPoint.y)
+                    if panelRect.contains(point), CGDisplayBounds(displayID).contains(panelRect) {
+                        incrementPoint = normalized
+                        emit("mirror-ready", ["wid": panel.windowNumber, "x": point.x, "y": point.y, "display": displayID,
+                                              "panelFrame": [panelRect.minX, panelRect.minY, panelRect.width, panelRect.height]])
+                        displayed = true
+                    }
+                }
+            } catch {
+                emit("mirror-stop", ["reason": String(describing: error)]); return
+            }
+            try? await Task.sleep(for: .milliseconds(190))
+        }
+        emit("mirror-stop", ["reason": "watchdog or target changed"])
+    }
+}
+
+@MainActor
+private func driveMirror(_ args: [String]) -> Bool {
+    guard args.count == 7, let chrome = Int32(args[1]), let pid = Int32(args[2]), let wid = Int(args[3]),
+          let x = Double(args[5]), let y = Double(args[6]), front() == chrome,
+          AXIsProcessTrusted(), labWindow(pid, wid, executable: "takeover") else { return false }
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.25)
+    let matches = (ax(app, "AXWindows") as? [AXUIElement] ?? []).filter {
+        attr("AXTitle", of: $0) == "Chrome B — Parachute mirror fixture"
+    }
+    guard matches.count == 1, let panel = matches.first, let frame = rect(panel),
+          windows().contains(where: { $0[kCGWindowNumber as String] as? Int == wid && cgRect($0) == frame })
+    else { return false }
+    if args[4] == "pid" {
+        let point = CGPoint(x: x, y: y)
+        guard frame.contains(point), CGPreflightPostEventAccess() else { return false }
+        for type: CGEventType in [.leftMouseDown, .leftMouseUp] {
+            guard front() == chrome, labWindow(pid, wid, executable: "takeover"),
+                  let event = CGEvent(mouseEventSource: CGEventSource(stateID: .privateState),
+                                      mouseType: type, mouseCursorPosition: point, mouseButton: .left) else { return false }
+            event.setIntegerValueField(.mouseEventClickState, value: 1)
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(wid))
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(wid))
+            event.setIntegerValueField(.eventSourceUserData, value: agentTag)
+            event.postToPid(pid)
+        }
+        emit("mirror-driver", ["op": "pid-click"])
+        usleep(140_000)
+    } else if ["ax", "point"].contains(args[4]) {
+        let label = args[4] == "ax" ? "Increment Chrome B" : "Test mirrored button position"
+        guard let button = element(panel, ["AXButton"], label: label),
+              front() == chrome else { return false }
+        let status = perform("AXPress", button)
+        emit("mirror-driver", ["op": args[4] == "ax" ? "click" : "point-test", "status": status.rawValue])
+        guard status == .success else { return false }
+        usleep(140_000)
+    } else { return false }
+    guard front() == chrome, labWindow(pid, wid, executable: "takeover") else {
+        emit("mirror-driver-target-changed", ["front": front()]); return false
+    }
+    guard let field = element(panel, ["AXTextField"], label: "Chrome B test text"),
+          let scroll = element(panel, ["AXButton"], label: "Scroll Chrome B") else {
+        emit("mirror-driver-controls-missing"); return false
+    }
+    let wrote = set("AXValue", targetText as CFString, on: field)
+    emit("mirror-driver", ["op": "text", "status": wrote.rawValue])
+    guard front() == chrome else { return false }
+    let scrolled = perform("AXPress", scroll)
+    emit("mirror-driver", ["op": "scroll", "status": scrolled.rawValue])
+    return wrote == .success && scrolled == .success
+}
+
 @main
 @MainActor
 struct Takeover {
@@ -232,6 +480,23 @@ struct Takeover {
         _ = NSApplication.shared
         _ = NSScreen.screens
         let args = Array(CommandLine.arguments.dropFirst())
+        if args.first == "mirror-drive" {
+            guard driveMirror(args) else { emit("mirror-driver-refused"); exit(4) }
+            return
+        }
+        if args.first == "mirror-display-released" {
+            guard args.count == 2, let id = UInt32(args[1]), id != CGMainDisplayID() else { exit(3) }
+            for _ in 0..<20 {
+                var displays = [CGDirectDisplayID](repeating: 0, count: 16)
+                var count: UInt32 = 0
+                if CGGetOnlineDisplayList(UInt32(displays.count), &displays, &count) == .success,
+                   count < displays.count, !displays.prefix(Int(count)).contains(id) {
+                    emit("mirror-display-released", ["did": id, "online": displays.prefix(Int(count)).map(Int.init)]); return
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            exit(4)
+        }
         if args == ["ime-env"] {
             let enabled = TISCreateInputSourceList([kTISPropertyInputSourceIsEnabled: true] as CFDictionary,
                                                    false).takeRetainedValue() as NSArray
@@ -287,12 +552,21 @@ struct Takeover {
             }
             return
         }
-        let includeOffscreen = ["place-behind", "behind-ax", "behind-capture", "behind-restore"].contains(args[0])
+        let includeOffscreen = ["place-behind", "behind-ax", "behind-capture", "behind-restore", "mirror-panel"].contains(args[0])
         guard let a = pair.windowID(aWindow), let b = pair.windowID(bWindow, includeOffscreen: includeOffscreen), a != b else {
             emit("refused", ["reason": "AX to CG window mapping not unique"])
             exit(3)
         }
         switch args[0] {
+        case "mirror-panel":
+            guard (3...4).contains(args.count), args[2] == "\(b)", pair.humanFocus(a, b),
+                  CGPreflightScreenCaptureAccess(), NSApplication.shared.setActivationPolicy(.accessory) else { exit(4) }
+            let displayID = args.count == 4 ? UInt32(args[3]) : CGMainDisplayID()
+            guard let displayID, CGDisplayIsActive(displayID) == 1, CGDisplayIsInMirrorSet(displayID) == 0,
+                  let screen = NSScreen.screens.first(where: {
+                      ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID
+                  }) else { exit(4) }
+            ChromeMirror(pair: pair, a: a, b: b, window: bWindow, screen: screen, displayID: displayID).launch()
         case "identify":
             guard let frame = rect(bWindow) else { exit(3) }
             emit("identified", ["a": a, "b": b, "targetPid": pid, "aFocused": pair.humanFocus(a, b),
