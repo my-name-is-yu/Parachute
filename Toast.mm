@@ -132,7 +132,8 @@ static Toast *shown;
         context.duration = .2;
         [self.panel.animator setFrame:self.home display:YES];
     }];
-    [self scheduleClose:MIN(_duration, 1.5)];
+    // Leaving the toast restarts the countdown; while the pointer is on it, stay open.
+    if (!NSMouseInRect(NSEvent.mouseLocation, _home, NO)) [self scheduleClose:MIN(_duration, 1.5)];
 }
 - (void)scheduleClose:(NSTimeInterval)delay {
     [_timer invalidate];
