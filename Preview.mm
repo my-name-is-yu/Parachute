@@ -87,6 +87,7 @@ static void fillOverlay(NSRect rect) {
 @property NSButton *fold, *hide, *stop;
 @property LiveBadge *badge;
 @property(weak) Toast *toast;
+@property NSMenuItem *stopBothItem;
 - (void)show:(Mode)mode;
 - (void)showControls:(BOOL)visible;
 @end
@@ -329,7 +330,10 @@ static void fillOverlay(NSRect rect) {
 - (void)addPairControls:(NSMenu *)menu other:(Preview *)other {
     _peer = other;
     [menu insertItemWithTitle:@"Start Both Cameras" action:@selector(startBoth:) keyEquivalent:@"" atIndex:0].target = self;
-    [menu insertItemWithTitle:@"Stop Both Cameras" action:@selector(stopBoth:) keyEquivalent:@"" atIndex:1].target = self;
+    // The global shortcut only ever stops, so it can be pressed without checking first.
+    _stopBothItem = [menu insertItemWithTitle:@"Stop Both Cameras" action:@selector(stopBoth:) keyEquivalent:@"p" atIndex:1];
+    _stopBothItem.keyEquivalentModifierMask = NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagCommand;
+    _stopBothItem.target = self;
     [menu insertItem:NSMenuItem.separatorItem atIndex:2];
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:@"Show Both Previews" action:@selector(showBoth:) keyEquivalent:@""].target = self;
@@ -384,6 +388,7 @@ static void fillOverlay(NSRect rect) {
 }
 - (BOOL)testPair:(Preview *)other {
     if (_panel || other.panel) return NO;
+    if (![_stopBothItem.keyEquivalent isEqual:@"p"]) return NO;
     [self showBoth:nil];
     NSRect original = other.panel.frame;
     BOOL ok = _panel.visible && other.panel.visible && !NSIntersectsRect(original,_panel.frame);
