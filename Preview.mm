@@ -110,7 +110,8 @@ static BOOL instant = NO;
     NSPoint point = [self.window convertPointToScreen:event.locationInWindow];
     double dx = point.x-start.x, dy = point.y-start.y;
     if (!moved && hypot(dx,dy)<3) return;
-    if (!moved) {
+    if (!moved && self.owner.motion) {
+        // Pick the preview up where the spring has carried it.
         [self.owner stopMotion];
         initial = self.owner.shown;
         start = point;
