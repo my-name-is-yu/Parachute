@@ -19,5 +19,6 @@
 | [表示とキー状態の切り分け](window-state-ablation.tar.gz) | 仮想画面の追加・画面内／画面間の移動、別 PID と AppKit の比較、SkyLight の負例、意味操作と直接キーの対照。 `external.jsonl`／`fixture.jsonl` は AppKit 内部、`page.jsonl` は Chrome の DOM、`watch.jsonl` は外部ポーリング。キーの本文は使い捨てフィクスチャの試験値のみ |
 | [最終ラウンド](final-round.tar.gz) | `key-buffer-final/` と `key-buffer-fresh/` は合成キーのコピー再送と再構築、`behind-final/` は配置照合の初期失敗、`behind-cover/` は同一画面の完全遮蔽／大半を画面外へ退避、`final-round-regression/` は位置固定 AX の再検証。撮影は時計領域のハッシュのみ、キーは試験値のみ |
 | [Chrome ミラーパネル](mirror-final.tar.gz) | `mirror-final/` は名前付き AX・補助 PID クリック・座標クリックの配置別比較、`mirror-hit/` は Chrome のアプリ AX を起点にした座標経路の追試、`mirror-initial/` と `mirror-round{2,3}/` は初期版の失敗を含む。`mirror-regression/` は直接 AX の対照。`mirror.jsonl` にパネル位置・時計領域ハッシュ・中継結果、`display-after.jsonl` に表示解放を記録 |
+| [画面間移動と Space](spaces-followup.tar.gz) | `spaces-preference/` は設定変更後の実 Space 構成、`spaces-separate/` と `spaces-separate-final/` は別 Space での一括・段階・先行割り当ての初回と追試。`topology.jsonl` は表示ごとの現在の Space、`agent.jsonl` は対象窓の Space・矩形・フォーカス、`display-after.jsonl` は表示解放 |
 
 生トレース（成功・不成功・中断を含む）: [timeline.tar.gz](timeline.tar.gz)。展開は任意の作業ディレクトリで `tar -xzf /path/to/timeline.tar.gz`。A/B.jsonl はアプリ内部、human.jsonl は HID 送信役、agent-*.jsonl は入力方式、observer.jsonl は外部観測。補助パネルは relay.jsonl。matrix の中断試行は生トレースに含まれるがスコア表の分母には入れない。

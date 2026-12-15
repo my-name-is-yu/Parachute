@@ -1,5 +1,6 @@
 import ApplicationServices
 import Darwin
+import Foundation
 
 private typealias Post = @convention(c) (pid_t, CGEvent) -> Void
 private typealias Connection = @convention(c) () -> UInt32
@@ -10,11 +11,46 @@ private typealias Record = @convention(c) (UnsafeRawPointer, UnsafeRawPointer) -
 private typealias WindowLocation = @convention(c) (CGEvent, Double, Double) -> Void
 private typealias StampField = @convention(c) (CGEvent, UInt32, Int64) -> Void
 private typealias Move = @convention(c) (UInt32, UInt32, UnsafePointer<CGPoint>) -> Int32
+private typealias ManagedSpaces = @convention(c) (UInt32) -> Unmanaged<CFArray>?
+private typealias WindowSpaces = @convention(c) (UInt32, Int32, CFArray) -> Unmanaged<CFArray>?
+private typealias MoveToSpace = @convention(c) (UInt32, CFArray, UInt64) -> Void
 
 private let skyPath = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
 
 private func load<F>(_ handle: UnsafeMutableRawPointer, _ name: String, _ type: F.Type) -> F? {
     dlsym(handle, name).map { unsafeBitCast($0, to: type) }
+}
+
+func skyDisplaySpaces() -> [[String: Any]]? {
+    guard let handle = dlopen(skyPath, RTLD_LAZY) else { return nil }
+    defer { dlclose(handle) }
+    guard let connection = load(handle, "CGSMainConnectionID", Connection.self),
+          let copy = load(handle, "CGSCopyManagedDisplaySpaces", ManagedSpaces.self)
+            ?? load(handle, "SLSCopyManagedDisplaySpaces", ManagedSpaces.self),
+          let displays = copy(connection())?.takeRetainedValue() as? [[String: Any]] else { return nil }
+    return displays.map { display in
+        let current = display["Current Space"] as? [String: Any]
+        return ["display": display["Display Identifier"] as? String ?? "",
+                "current": current?["id64"] as? UInt64 ?? 0,
+                "spaces": (display["Spaces"] as? [[String: Any]] ?? []).compactMap { $0["id64"] as? UInt64 }]
+    }
+}
+
+func skyWindowSpaces(_ window: UInt32) -> [UInt64]? {
+    guard let handle = dlopen(skyPath, RTLD_LAZY) else { return nil }
+    defer { dlclose(handle) }
+    guard let connection = load(handle, "CGSMainConnectionID", Connection.self),
+          let copy = load(handle, "SLSCopySpacesForWindows", WindowSpaces.self) else { return nil }
+    return copy(connection(), 0x7, [NSNumber(value: window)] as CFArray)?.takeRetainedValue() as? [UInt64]
+}
+
+func skyMoveToSpace(_ window: UInt32, _ space: UInt64) -> Bool {
+    guard let handle = dlopen(skyPath, RTLD_LAZY) else { return false }
+    defer { dlclose(handle) }
+    guard let connection = load(handle, "CGSMainConnectionID", Connection.self),
+          let move = load(handle, "SLSMoveWindowsToManagedSpace", MoveToSpace.self) else { return false }
+    move(connection(), [NSNumber(value: window)] as CFArray, space)
+    return true
 }
 
 func skyMove(_ window: UInt32, _ target: CGPoint, symbol: String) -> Int32? {

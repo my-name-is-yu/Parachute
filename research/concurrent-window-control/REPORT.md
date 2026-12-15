@@ -118,6 +118,12 @@ B の元の矩形は `[790,100,700,650]`。同じ macOS 25G83 VM で、(1) 仮�
 - **make-key を追加：** [cua の key record](https://github.com/trycua/cua/blob/c41cbc0c629bcf7eafea959a6ed4919b9717eecf/libs/cua-driver/rust/crates/platform-macos/src/input/skylight.rs) に従い、0x0d に 0x01/0x02 を追加した（B への defocus なし、前面変更要求なし）。A に送る復元では 3/3 で全 status 0、A は 4 字で停止したまま、B は移動後も AXFocusedWindow だった。
 - **状態を維持する介入：** B 移動直後から 450ms の観測で、見失った A へ 10ms 待機を挟んで繰り返し 0x0d を送った。3 試行で 29・28・28 回すべて status 0 でも A は各 4 字で停止、B が AXFocusedWindow のまま。前面 PID とポインタに異常はなく、B の矩形は全て復元した。このレコードを繰り返すだけでは A の入力経路を維持できない。
 
+### 画面間移動と Space の追試
+
+仮想画面を先に作り、同じ表示上で Chrome B の AXPosition を一括変更する試験と 12 段階に分ける試験を行った。段階移動では別画面に矩形がかかってからも A のフォーカスが維持され、3/3 で B の Space が変わった最初の段階観測で B がフォーカスされた。一括移動の 1 回では Space が変わった観測の後に B のフォーカスが現れたため、完全に同時とは言えない。別画面にまたがったことだけでは説明できず、Space の切替に関連するが、その切替自体が原因かは未確定。
+
+`spans-displays=true` を書き込み Dock を再起動しても、生きている GUI は別々の Space のままだった。共有 Space を検証できず、共有条件の入力試験は行っていない。ログアウト直後の自動ログインは確認できないため実行せず、設定を元の未設定に戻した。別 Space のまま `SLSMoveWindowsToManagedSpace` で Chrome B を先に割り当てる試みも、移動前の読み戻しで変更なし。引き続き B をその場に置く AX 操作が第一候補。[試行別結果](RESULTS.md#画面間移動と-space-の追試)
+
 ### キーを送らず同じ結果を起こす
 
 - **Enter の代替：** B の送信ボタンへの AXPress は実際にフォームを送信した。入力欄への AXConfirm は status 0 でもフォームになにも起きなかった。どちらの試行も A に合成 HID 48 字が届いた。

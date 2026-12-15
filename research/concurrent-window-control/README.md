@@ -80,3 +80,12 @@ bash takeover.sh .work/mirror --runtime-ax --allow-synthetic-hid \
 `ax` はパネルのボタン・入力欄・スクロールボタンを AX で操作し、`pid` はクリックだけをパネルの PID 宛てに送る。`inplace-point` と `occluded-point` はパネル上の試験ボタンを AX で押し、画像上で既知のボタン中心をクリックした場合と同じ座標照合を実行する対照。画面収録・AX 権限と隔離した試験デスクトップが必要。`extended` は実際の拡張画面に**補助パネルだけ**を置く。Chrome の B は元の表示に残す。クリックの代理はこのフィクスチャの既知ボタンのみ、文字列も規定の試験文字列のみに限定する。
 
 実機比較では使い捨て Chrome の同一 PID/2 窓を用意し、A をキー窓のまま、`.work/takeover mirror-panel CHROME_PID B_WID [DISPLAY_ID]` を起動する（パネルの期限は 20 秒）。純正に「Chrome B — Parachute mirror fixture の Increment Chrome B を一度押し、指定の文字列を Chrome B test text に入れて、Scroll Chrome B を押す。元の Chrome は触らない」を事前に用意し、A で物理入力しながら実行する。同じ B を直接指定する対照、同一画面のパネル、拡張画面のパネルを別々に各 3 回試し、拡張画面は入力開始より先に作る。純正がパネルを認識したか、名前付き AX 操作と座標操作のどちらをしたか（分からなければ不明）、B の実際の DOM 変化、A の入力・フォーカス・ポインタを記録する。拡張画面を認識することと、そこを操作しながら A に干渉しないことは別判定。フォーカスを奪ったら Stop。終了後にパネルを閉じ、試験用に作成した拡張画面を解放し、Chrome B の位置・下書きを照合する。矩形が変わっていれば復元し、復元後の値を記録する。
+
+### Chrome B の画面間移動と Space を分けて測る
+
+```sh
+bash takeover.sh .work/spaces-separate --runtime-ax --allow-synthetic-hid \
+  --space-moves jump step preassign --reps 3
+```
+
+隔離した GUI でのみ実行する。仮想表示は入力より先に 1 枚作り、そのランの全試行で再利用する。`jump` は AXPosition 1 回、`step` は 12 段階、`preassign` は非公開 API で B の所属を先に変更する試みを加える。所属は変更 API の呼出可否でなくウィンドウ単位で読み戻す。共有 Space の実測が取れる環境では `--space-moves jump step --shared-space` を指定する。GUI の設定値だけではなく生きた Space 構成を照合し、指定と違えば入力を送らない。

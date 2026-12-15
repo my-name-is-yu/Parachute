@@ -362,6 +362,74 @@ def move_experiment(out, pid, method):
     print(out.name, json.dumps(result), flush=True)
 
 
+def space_move_trial(out, pid, display, method):
+    status = None
+    reason = None
+    try:
+        with child(out / "watch.jsonl", BIN, "watch", pid):
+            wait_for(out / "watch.jsonl", lambda r: r["kind"] == "watch" and r["aFocused"])
+            with child(out / "human.jsonl", BIN, "human", pid) as human:
+                wait_for(out / "human.jsonl", lambda r: r["kind"] == "human-key" and r["i"] >= 3)
+                wid = rows(out / "identify.jsonl")[-1]["b"]
+                status = invoke(out / "agent.jsonl", BIN, "space-move", pid, str(wid), str(display["did"]), method)
+                human.wait(timeout=6)
+                time.sleep(0.2)
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        reason = str(error)
+    identity = rows(out / "identify.jsonl")[-1]
+    snapshots = {r["stage"]: r for r in rows(out / "agent.jsonl") if r["kind"] == "space-move"}
+    start = snapshots.get("start", {})
+    ended = snapshots.get("restored", {})
+    settled = snapshots.get("settled", {})
+    if not ended or ended.get("bFrame") != identity["bFrame"]:
+        invoke(out / "restore-fallback.jsonl", BIN, "restore", pid, str(identity["b"]),
+               *map(str, identity["bFrame"]))
+    ax_restored = invoke(out / "after.jsonl", BIN, "identify", pid) == 0
+    after = rows(out / "after.jsonl")[-1]
+    first = next((r for r in snapshots.values() if r.get("bSpaces") != start.get("bSpaces") or not r["aFocused"]), {})
+    a = sorted((r for r in rows(out / "page.jsonl") if r["role"] == "A"), key=lambda r: r["seq"])
+    fx, fy, fw, fh = settled.get("bFrame") or [0, 0, 0, 0]
+    reached = (display["x"] <= fx < fx + fw <= display["x"] + display["width"]
+               and display["y"] <= fy < fy + fh <= display["y"] + display["height"])
+    result = {"status": status, "reason": reason, "aText": a[-1]["human"],
+              "aBlur": sum(r["kind"] == "blur" and r["received"] >= start.get("t", 0) for r in a),
+              "reached": reached, "source": start.get("bSpaces"), "spaceAtPreassign": snapshots.get("preassign", {}).get("bSpaces"),
+              "spaceAtSettle": settled.get("bSpaces"), "firstTransition": first.get("stage"),
+              "aFocusedAtSettle": settled.get("aFocused"),
+              "restored": ax_restored and after.get("b") == identity["b"] and after.get("bFrame") == identity["bFrame"],
+              "spaceRestored": bool(start) and ended.get("bSpaces") == start.get("bSpaces")}
+    (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(out.name, json.dumps(result), flush=True)
+
+
+def space_moves(out, methods, reps, enhanced, force, shared):
+    display = None
+    try:
+        with child(out / "display.jsonl", ROOT / ".work/takeover-display", "240"):
+            display = wait_for(out / "display.jsonl", lambda r: r["kind"] == "virtual")
+            time.sleep(0.5)
+            if invoke(out / "topology.jsonl", BIN, "display-spaces") != 0:
+                raise RuntimeError("cannot query managed display Spaces")
+            topology = rows(out / "topology.jsonl")[-1]
+            displays = topology["displays"]
+            separate = topology["separate"]
+            current = {item["current"] for item in displays}
+            if not current or 0 in current or separate != (len(current) >= 2) or shared == separate:
+                print("space-moves refused: topology does not match requested regime", topology, flush=True)
+                return
+            for method in methods:
+                for i in range(reps):
+                    path = out / f"{method}-{i + 1}"
+                    try:
+                        trial(path, lambda p, pid: space_move_trial(p, pid, display, method), force, enhanced)
+                    except (RuntimeError, subprocess.TimeoutExpired) as error:
+                        (path / "result.json").write_text(json.dumps({"setupFailure": str(error)}) + "\n")
+                        print(path.name, "setup failure:", error, flush=True)
+    finally:
+        if display:
+            invoke(out / "display-after.jsonl", BIN, "mirror-display-released", str(display["did"]))
+
+
 def appkit_move(out):
     out.mkdir()
     with ExitStack() as stack:
@@ -505,6 +573,8 @@ def main():
     parser.add_argument("--move-probe", nargs="+", choices=["display-only", "display-add", "ax-local", "ax-local-with-display",
                                                            "ax-cross", "ax-separate", "ax-restore-focus", "ax-restore-key", "ax-enforce-focus",
                                                            "sl", "cgs", "appkit"])
+    parser.add_argument("--space-moves", nargs="+", choices=["jump", "step", "preassign"])
+    parser.add_argument("--shared-space", action="store_true")
     parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--virtual", action="store_true")
     parser.add_argument("--experiment-active-move", action="store_true")
@@ -513,7 +583,8 @@ def main():
     parser.add_argument("--runtime-ax", action="store_true")
     parser.add_argument("--allow-synthetic-hid", action="store_true")
     args = parser.parse_args()
-    modes = (args.inputs, args.takeover, args.move_probe, args.key_control, args.buffer_keys, args.behind, args.mirror)
+    modes = (args.inputs, args.takeover, args.move_probe, args.key_control, args.buffer_keys, args.behind, args.mirror,
+             args.space_moves)
     if sum(mode is not None for mode in (*modes, args.enable)) != 1:
         parser.error("choose exactly one experiment")
     if any(mode is not None for mode in modes) and not args.allow_synthetic_hid:
@@ -526,7 +597,11 @@ def main():
         parser.error("--experiment-active-move requires --virtual without --expect-handoff")
     if args.runtime_ax and (args.force_ax or args.enable):
         parser.error("--runtime-ax is a separate normal-launch condition")
+    if args.shared_space and (not args.space_moves or "preassign" in args.space_moves):
+        parser.error("--shared-space requires --space-moves without preassign")
     args.out.mkdir(parents=True, exist_ok=False)
+    if args.space_moves:
+        space_moves(args.out, args.space_moves, args.reps, args.runtime_ax, args.force_ax, args.shared_space)
     for method in args.buffer_keys or []:
         for i in range(args.reps):
             trial(args.out / f"{method}-{i + 1}", lambda out, pid: buffer_trial(out, pid, method), args.force_ax, args.runtime_ax)

@@ -480,6 +480,11 @@ struct Takeover {
         _ = NSApplication.shared
         _ = NSScreen.screens
         let args = Array(CommandLine.arguments.dropFirst())
+        if args == ["display-spaces"] {
+            guard let spaces = skyDisplaySpaces() else { exit(4) }
+            emit("display-spaces", ["separate": NSScreen.screensHaveSeparateSpaces, "displays": spaces])
+            return
+        }
         if args.first == "mirror-drive" {
             guard driveMirror(args) else { emit("mirror-driver-refused"); exit(4) }
             return
@@ -696,6 +701,61 @@ struct Takeover {
             }
             guard bufferKeys(pair, a, b, aWindow, bWindow, aField, bField,
                              idle: args[2].hasPrefix("idle"), copyReplay: args[2].hasSuffix("-copy")) else { exit(4) }
+        case "space-move":
+            guard args.count == 5, args[2] == "\(b)", let display = UInt32(args[3]),
+                  display != CGMainDisplayID(), CGDisplayIsActive(display) == 1,
+                  CGDisplayIsInMirrorSet(display) == 0, ["jump", "step", "preassign"].contains(args[4]),
+                  let original = rect(bWindow), pair.humanFocus(a, b),
+                  let start = skyWindowSpaces(UInt32(b)), start.count == 1,
+                  let uuid = CGDisplayCreateUUIDFromDisplayID(display)?.takeRetainedValue(),
+                  let displayUUID = CFUUIDCreateString(nil, uuid) as String?,
+                  let displays = skyDisplaySpaces(), let source = start.first else { exit(4) }
+            let separate = NSScreen.screensHaveSeparateSpaces
+            let target = displays.first { ($0["display"] as? String)?.caseInsensitiveCompare(displayUUID) == .orderedSame }?["current"] as? UInt64
+            guard !separate || target != nil else { exit(4) }
+            let bounds = CGDisplayBounds(display)
+            let destination = CGPoint(x: bounds.midX - original.width / 2, y: bounds.minY + 45)
+            func snapshot(_ stage: String, status: Int32 = 0) {
+                var state = pair.state(a, b)
+                state["stage"] = stage
+                state["status"] = status
+                state["aSpaces"] = skyWindowSpaces(UInt32(a))
+                state["bSpaces"] = skyWindowSpaces(UInt32(b))
+                state["bFrame"] = windowFrame(b, pid: pid, includeOffscreen: true)
+                    .map { [$0.minX, $0.minY, $0.width, $0.height] }
+                emit("space-move", state)
+            }
+            snapshot("start")
+            if args[4] == "preassign" {
+                guard separate, let target, target != 0, target != source,
+                      skyMoveToSpace(UInt32(b), target) else { exit(4) }
+                usleep(200_000)
+                snapshot("preassign")
+            }
+            let steps = args[4] == "step" ? 12 : 1
+            func sameTarget() -> Bool {
+                front() == pid && windowFrame(b, pid: pid, includeOffscreen: true) != nil
+                    && pair.window(titleB).map { CFEqual($0, bWindow) } == true
+            }
+            for i in 1...steps {
+                guard sameTarget() else { break }
+                let ratio = Double(i) / Double(steps)
+                let point = CGPoint(x: round(original.minX + (destination.x - original.minX) * ratio),
+                                    y: round(original.minY + (destination.y - original.minY) * ratio))
+                let status = position(bWindow, point)
+                usleep(80_000)
+                snapshot("step-\(i)", status: status.rawValue)
+            }
+            usleep(200_000)
+            snapshot("settled")
+            if sameTarget() {
+                if args[4] == "preassign", skyWindowSpaces(UInt32(b)) == target.map({ [$0] }) {
+                    _ = skyMoveToSpace(UInt32(b), source)
+                    usleep(200_000)
+                }
+                _ = restore(pair, b, bWindow, original)
+            }
+            snapshot("restored")
         case "move-probe":
             guard (5...6).contains(args.count), let destination = point(args[3...4]),
                   let original = rect(bWindow), pair.windowID(bWindow) == b else { exit(3) }

@@ -19,7 +19,9 @@
 @property(readonly) CGDirectDisplayID displayID;
 @end
 
-int main() {
+int main(int argc, const char *argv[]) {
+    int duration = argc == 2 ? atoi(argv[1]) : 32;
+    if (argc > 2 || duration < 1 || duration > 240) return 2;
     @autoreleasepool {
         CGVirtualDisplayDescriptor *descriptor = [NSClassFromString(@"CGVirtualDisplayDescriptor") new];
         if (!descriptor) return 3;
@@ -50,7 +52,7 @@ int main() {
         printf("{\"kind\":\"virtual\",\"did\":%u,\"x\":%.0f,\"y\":%.0f,\"width\":%.0f,\"height\":%.0f}\n",
                wid, bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
         fflush(stdout);
-        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:32]];
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:duration]];
         (void)display.displayID;
     }
 }
