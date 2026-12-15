@@ -1,8 +1,10 @@
 #import <AppKit/AppKit.h>
 #include "CameraState.h"
 
+// The camera-off screen on a virtual display and behind preview video.
 @interface CameraView : NSView
-@property(copy) NSString *sourceName;
+@property(nonatomic, copy) NSString *sourceName;
+@property(nonatomic) CameraState state;
 @end
 
 @interface Preview : NSObject
