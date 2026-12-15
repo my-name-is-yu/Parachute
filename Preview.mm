@@ -53,7 +53,13 @@ static std::vector<Place> places() {
     for (NSScreen *screen in NSScreen.screens) {
         CGDirectDisplayID display = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
         if (std::find(privateDisplays.begin(), privateDisplays.end(), display) != privateDisplays.end()) continue;
-        list.push_back({displayKey(display), screen.frame, screen.visibleFrame, display});
+        // Identical monitors without serial numbers share a key; number the later ones.
+        NSString *key = displayKey(display);
+        int same = 0;
+        for (const Place &place : list)
+            if ([place.key isEqualToString:key] || [place.key hasPrefix:[key stringByAppendingString:@"#"]]) same++;
+        if (same) key = [NSString stringWithFormat:@"%@#%d", key, same+1];
+        list.push_back({key, screen.frame, screen.visibleFrame, display});
     }
     if (list.empty()) {
         NSScreen *main = NSScreen.screens.firstObject;
@@ -717,7 +723,9 @@ struct Track {
     // A throw that would carry the preview onto another display lands there.
     if (!free && hypot(velocity.x,velocity.y) >= layout::intentSpeed) {
         CGPoint p = layout::projection(velocity);
-        [self enterDisplayAt:NSMakePoint(NSMidX(here)+p.x,NSMidY(here)+p.y)];
+        // Landing on a smaller display, it takes the size that fits there.
+        if ([self enterDisplayAt:NSMakePoint(NSMidX(here)+p.x,NSMidY(here)+p.y)] && _mode == Card)
+            here = NSInsetRect(here,(NSWidth(here)-NSWidth(_cardFrame))/2,(NSHeight(here)-NSHeight(_cardFrame))/2);
     }
     // Across displays, only a fling picks the corner, not the distance travelled.
     if (![_here isEqualToString:_grabbedOn]) moved = NSZeroPoint;
@@ -872,6 +880,7 @@ struct Track {
     if (pile) {
         [self joinDisplayOf:_peer];
         _iconFrame = _peer.iconFrame;
+        [self save];
     }
     else if (mode == Icon && !_peer.isIcon) _iconFrame = layout::avoid(_iconFrame,_peer.occupied,_area);
     NSRect frame = mode == Card ? _cardFrame : _iconFrame;
@@ -919,6 +928,8 @@ struct Track {
         }
     }
     [self place:_mode == Card ? _cardFrame : _iconFrame];
+    // Two cards that shared a corner on the old display land in the same corner here.
+    if (_mode == Card) [_peer yieldTo:_cardFrame];
 }
 // Local events go directly to this view. No system-wide input is posted.
 - (void)dragFrom:(NSPoint)start by:(NSPoint)delta clicks:(NSInteger)clicks {
