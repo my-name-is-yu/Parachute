@@ -3,6 +3,8 @@
 
 @interface CameraView : NSView
 @property(copy) NSString *sourceName;
+// Short explanation shown under the title while the camera is off.
+@property(nonatomic, copy) NSString *detail;
 @end
 
 @interface Preview : NSObject
@@ -11,6 +13,7 @@
 - (BOOL)testPair:(Preview *)other;
 - (BOOL)streaming;
 - (CameraState)state;
+- (NSString *)failureReason;
 - (void)onChange:(void (^)(void))handler;
 - (void)updateScreen:(NSScreen *)screen;
 - (BOOL)testModes;
