@@ -2,6 +2,8 @@
 #include "Cursor.hpp"
 #import "Preview.h"
 #import "Toast.h"
+#import "CameraState.h"
+#import "Glyphs.h"
 #import <AppKit/AppKit.h>
 #include <cstring>
 
@@ -172,7 +174,7 @@ int main(int argc, char **argv) {
         NSWindow *phoneWindow = makeWindow(target(ids.phone),@"iPhone");
         if (!macWindow || !phoneWindow) return 1;
         NSLog(@"Mac %u: %@, iPhone %u: %@",ids.mac,NSStringFromRect(macWindow.frame),ids.phone,NSStringFromRect(phoneWindow.frame));
-        NSStatusItem *item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+        NSStatusItem *item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
         item.menu = [NSMenu new];
         item.button.toolTip = @"Parachute";
         NSMenuItem *macItem = [item.menu addItemWithTitle:@"Mac" action:NULL keyEquivalent:@""];
@@ -188,8 +190,11 @@ int main(int argc, char **argv) {
         void (^update)(void) = ^{
             macItem.state = macPreview.streaming ? NSControlStateValueOn : NSControlStateValueOff;
             phoneItem.state = phonePreview.streaming ? NSControlStateValueOn : NSControlStateValueOff;
-            int count = macPreview.streaming + phonePreview.streaming;
-            item.button.title = count ? [NSString stringWithFormat:@"🪂 🟢%d", count] : @"🪂";
+            NSString *mac = cameraStateTitle(macPreview.state);
+            NSString *phone = cameraStateTitle(phonePreview.state);
+            item.button.toolTip = [NSString stringWithFormat:@"Mac — %@\niPhone — %@", mac, phone];
+            item.button.image = glyph::templateImage(macPreview.streaming || phonePreview.streaming ? glyph::ParachuteLive : glyph::Parachute,
+                18, [NSString stringWithFormat:@"Parachute, Mac %@, iPhone %@", mac, phone]);
         };
         [macPreview onChange:update];
         [phonePreview onChange:update];
