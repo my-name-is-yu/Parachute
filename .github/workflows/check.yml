@@ -23,11 +23,13 @@ jobs:
             done
             perl -e 'alarm 60; exec @ARGV' ./demo-$v setup x 2>&1 | tail -2
             perl -e 'alarm 60; exec @ARGV' ./demo-$v relaunch frames/$v-relaunch 2>&1 | tail -2
+            perl -e 'alarm 60; exec @ARGV' ./demo-$v stills stills/$v 2>&1 | tail -2
           done
       - name: Encode
         run: |
           brew install ffmpeg >/dev/null 2>&1 || true
           mkdir -p media
+          mkdir -p media/stills && cp -R stills/* media/stills/ || true
           for d in frames/*; do
             n=$(basename $d)
             ffmpeg -loglevel error -y -framerate 30 -i $d/%05d.jpg -vf "scale=960:-2" -c:v libx264 -crf 22 -pix_fmt yuv420p media/$n.mp4

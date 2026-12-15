@@ -225,6 +225,22 @@ static void startRecording(NSString *dir) {
 }
 static void stopRecording() { dispatch_source_cancel(recorder); wait(.2); }
 
+// A full-resolution still of a screen region around the given previews.
+static void still(NSString *path, NSRect region) {
+    CGRect main = CGDisplayBounds(CGMainDisplayID());
+    CGRect r = CGRectMake(region.origin.x, main.size.height-NSMaxY(region), region.size.width, region.size.height);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    CGImageRef img = CGWindowListCreateImage(r, kCGWindowListOptionOnScreenOnly, kCGNullWindowID, kCGWindowImageBestResolution);
+#pragma clang diagnostic pop
+    if (!img) return;
+    [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    CGImageDestinationRef d = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], CFSTR("public.png"), 1, NULL);
+    CGImageDestinationAddImage(d, img, nil);
+    CGImageDestinationFinalize(d);
+    CFRelease(d);
+    CGImageRelease(img);
+}
 static void live(Preview *p) {
     // Mark the camera as running without opening a device, so the icon shows its live state.
     [[p valueForKey:@"camera"] setValue:[AVCaptureSession new] forKey:@"session"];
@@ -283,6 +299,29 @@ int main(int argc, char **argv) {
             wait(.5);
             return 0;
         }
+        if ([scene isEqual:@"stills"]) {
+            // Corner close-ups: two icons with the Mac camera live, then one icon hovered.
+            show(mac, 1); show(phone, 1);
+            live(mac);
+            wait(.6);
+            show(mac, 2); show(phone, 2);
+            live(mac);
+            wait(.8);
+            NSRect corner = NSMakeRect(NSMaxX(vis)-200, NSMinY(vis), 200, 90);
+            still([dir stringByAppendingPathComponent:@"icons.png"], corner);
+            hover(phone, YES);
+            wait(.6);
+            still([dir stringByAppendingPathComponent:@"icon-hover.png"], corner);
+            hover(phone, NO);
+            show(mac, 1);
+            addVideo(mac);
+            wait(.6);
+            hover(mac, YES);
+            wait(.6);
+            NSRect f = panelOf(mac).frame;
+            still([dir stringByAppendingPathComponent:@"card-hover.png"], NSInsetRect(f,-10,-10));
+            return 0;
+        }
         wait(.8);
         startRecording(dir);
         wait(.4);
@@ -292,15 +331,15 @@ int main(int argc, char **argv) {
             wait(1.0);
             NSPoint c = center(mac);
             caption(@"Flick up and to the left");
-            flick(mac, c, NSMakePoint(c.x-70, c.y+60), .09);
+            flick(mac, c, NSMakePoint(c.x-110, c.y+90), .05);
             wait(1.3);
             c = center(mac);
             caption(@"Flick right");
-            flick(mac, c, NSMakePoint(c.x+80, c.y), .09);
+            flick(mac, c, NSMakePoint(c.x+120, c.y), .05);
             wait(1.3);
             c = center(mac);
             caption(@"Flick down");
-            flick(mac, c, NSMakePoint(c.x, c.y-70), .09);
+            flick(mac, c, NSMakePoint(c.x, c.y-110), .05);
             wait(1.3);
             caption(nil);
         } else if ([scene isEqual:@"tuck"]) {
