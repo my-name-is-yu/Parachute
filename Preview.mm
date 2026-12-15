@@ -353,6 +353,7 @@ static NSCursor *resizeCursor(BOOL left, BOOL right, BOOL bottom, BOOL top) {
     [NSUserDefaults.standardUserDefaults setObject:NSStringFromRect(_cardFrame) forKey:self.savedKey];
 }
 - (void)settleAt:(NSRect)to {
+    [self finishTransition];
     if (_mode == Card) {
         _cardFrame = to;
         _iconFrame = NSZeroRect;
