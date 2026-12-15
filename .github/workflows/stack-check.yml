@@ -1,0 +1,13 @@
+name: stack-check
+on:
+  push:
+    branches: [claude/project-thread-wflnoz]
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: make 2>&1 | tee build.log
+      - name: Self-test
+        run: perl -e 'alarm 120; exec @ARGV' make test
