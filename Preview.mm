@@ -707,6 +707,9 @@ static NSImage *controlGlyph(BOOL close) {
         CGEventSetDoubleValueField(ref,kCGScrollWheelEventFixedPtDeltaAxis2,d.x);
         NSEvent *e = [NSEvent eventWithCGEvent:ref];
         CFRelease(ref);
+        NSLog(@"scroll phase %lu momentum %lu precise %d dx %f dy %f inv %d", (unsigned long)e.phase,
+              (unsigned long)e.momentumPhase, e.hasPreciseScrollingDeltas, e.scrollingDeltaX, e.scrollingDeltaY,
+              e.directionInvertedFromDevice);
         return e;
     };
     [view scrollWheel:event(kCGScrollPhaseBegan,NSZeroPoint)];
