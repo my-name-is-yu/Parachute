@@ -8,9 +8,9 @@ shoot() { # name mode app [hover]
   defaults write local.parachute.camera PreviewMode.iPhone -int 0
   $3/Contents/MacOS/Parachute & pid=$!
   sleep 5
-  /tmp/click $4 || true
+  read x y w h < <(/tmp/click $4)
   sleep 1.5
-  screencapture -x -R 464,368,560,400 /tmp/media/$1.png
+  screencapture -x -R $((x+w+6-600)),$((y+h+6-440)),600,440 /tmp/media/$1.png
   kill $pid; sleep 2
 }
 shoot before-card 1 /tmp/base/Parachute.app
