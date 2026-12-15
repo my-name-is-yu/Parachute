@@ -60,7 +60,88 @@ def rows(path):
     return records(path)
 
 
-def trial(out, command, force, enhanced=False):
+def buffer_trial(out, pid, mode):
+    with child(out / "watch.jsonl", BIN, "watch", pid):
+        initial = wait_for(out / "watch.jsonl", lambda r: r["kind"] == "watch" and r["aFocused"])
+        with child(out / "agent.jsonl", BIN, "buffer-keys", pid, mode) as agent:
+            wait_for(out / "agent.jsonl", lambda r: r["kind"] in ("buffer-ready", "buffer-refused"))
+            status = None
+            human_status = None
+            if agent.poll() is None:
+                with child(out / "human.jsonl", BIN, "buffer-human", pid, mode.removesuffix("-copy")) as human:
+                    agent.wait(timeout=6)
+                    human_status = human.wait(timeout=6)
+            status = agent.wait(timeout=6)
+        time.sleep(0.25)
+    logs = rows(out / "agent.jsonl")
+    page = rows(out / "page.jsonl")
+    start = next((r["t"] for r in logs if r["kind"] == "buffer-start"), 0)
+    end = next((r for r in logs if r["kind"] == "buffer-end"), {})
+    window = [r for r in rows(out / "watch.jsonl") if start <= r["t"] <= end.get("t", 0)]
+    a, b = (max((r for r in page if r["role"] == role), key=lambda r: r["seq"]) for role in ("A", "B"))
+    expected = ("123456" * 6)[:32]
+    human_keys = [r for r in rows(out / "human.jsonl") if r["kind"] == "human-key"]
+    a_inputs = sorted((r for r in page if r["role"] == "A" and r["kind"] == "input"), key=lambda r: r["seq"])
+    a_exact = a["human"] == expected and [r["human"] for r in a_inputs] == [expected[:i] for i in range(1, 33)]
+    latency = max((r["received"] - h["t"] for h, r in zip(human_keys, a_inputs)), default=0) if a_exact else None
+    result = {"status": status, "humanStatus": human_status, "aText": a["human"], "aExactOrdered": a_exact,
+              "bText": b["value"], "bExact": b["value"] == "789",
+              "posted": end.get("posted"), "restored": end.get("restored"), "held": end.get("heldDown"),
+              "replayed": end.get("replayedDown"), "maxQueueMs": end.get("maxQueueMs"),
+              "maxHumanDeliveryMs": round(latency / 1e6, 3) if latency is not None else None,
+              "aLostFocus": any(not r["aFocused"] for r in window),
+              "focuses": sorted(set(r["focusedWindow"] for r in window)),
+              "frontChanged": any(r["front"] != initial["front"] for r in window),
+              "orderChanged": any(r["z"] != initial["z"] for r in window),
+              "pointerChanged": any((r["x"], r["y"]) != (initial["x"], initial["y"]) for r in window)}
+    (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(out.name, json.dumps(result), flush=True)
+
+
+def behind_trial(out, pid, mode):
+    identity = rows(out / "identify.jsonl")[-1]
+    b = str(identity["b"])
+    with ExitStack() as stack:
+        stack.enter_context(child(out / "watch.jsonl", BIN, "watch", pid))
+        initial = wait_for(out / "watch.jsonl", lambda r: r["kind"] == "watch" and r["aFocused"])
+        human = stack.enter_context(child(out / "human.jsonl", BIN, "human", pid))
+        start = wait_for(out / "human.jsonl", lambda r: r["kind"] == "human-key" and r["i"] == 3)["t"]
+        ax_status = capture_status = None
+        try:
+            placement_status = invoke(out / "placement.jsonl", BIN, "place-behind", pid, mode)
+            placement = next((r for r in rows(out / "placement.jsonl") if r["kind"] == "behind-placement"), {})
+            if placement_status == 0:
+                capture = stack.enter_context(child(out / "capture.jsonl", BIN, "behind-capture", pid, b))
+                ax_status = invoke(out / "agent.jsonl", BIN, "behind-ax", pid, b, timeout=5)
+                capture_status = capture.wait(timeout=5)
+        finally:
+            restore_status = invoke(out / "restore.jsonl", BIN, "behind-restore", pid, b,
+                                    *map(str, identity["bFrame"]))
+        human_status = human.wait(timeout=6)
+        time.sleep(0.2)
+    human_end = rows(out / "human.jsonl")[-1]["t"]
+    observe = [r for r in rows(out / "watch.jsonl") if start <= r["t"] <= human_end]
+    page = rows(out / "page.jsonl")
+    a, b = (max((r for r in page if r["role"] == role), key=lambda r: r["seq"]) for role in ("A", "B"))
+    capture_rows = [r for r in rows(out / "capture.jsonl") if r["kind"] == "behind-capture"]
+    hashes = set(r["hash"] for r in capture_rows if r["hash"] != "missing")
+    end = next((r for r in rows(out / "restore.jsonl") if r["kind"] == "takeover-restore"), {})
+    result = {"placementStatus": placement_status, "placement": placement.get("frame"),
+              "visibleArea": placement.get("visibleArea"), "occluded": placement.get("occluded"),
+              "axStatus": ax_status, "captureStatus": capture_status, "uniqueClockHashes": len(hashes),
+              "capturesDuringInput": sum(start <= r["t"] <= human_end for r in capture_rows),
+              "restored": restore_status == 0 and end.get("restored", False), "humanStatus": human_status,
+              "aExact": a["human"] == "a" * 48, "aLostFocus": any(not r["aFocused"] for r in observe),
+              "aBlur": any(r["role"] == "A" and r["kind"] == "blur" and start <= r["received"] <= human_end for r in page),
+              "frontChanged": any(r["front"] != initial["front"] for r in observe),
+              "pointerChanged": any((r["x"], r["y"]) != (initial["x"], initial["y"]) for r in observe),
+              "bClick": b["clicks"], "bTextExact": b["value"] == " ".join(map(str, range(1, 51))),
+              "bScrolled": b["maxScroll"] > 0 and b["scroll"] == b["maxScroll"]}
+    (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(out.name, json.dumps(result), flush=True)
+
+
+def trial(out, command, force, enhanced=False, cover=False):
     out.mkdir()
     profile = ROOT / ".work" / f"takeover-chromium-{time.monotonic_ns()}"
     flags = ["--no-first-run", "--no-default-browser-check", "--disable-background-networking",
@@ -74,7 +155,7 @@ def trial(out, command, force, enhanced=False):
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True)
             wait_for(out / "page.jsonl", lambda r: r["kind"] == "ready" and r["role"] == "A")
             pid = str(chrome.pid)
-            if invoke(out / "layout.jsonl", BIN, "layout", pid) != 0:
+            if invoke(out / "layout.jsonl", BIN, "layout", pid, *(["cover"] if cover else [])) != 0:
                 raise RuntimeError("layout failed")
             time.sleep(0.25)
             if invoke(out / "identify.jsonl", BIN, "identify", pid) != 0:
@@ -327,6 +408,8 @@ def main():
                                                        "cua", "cua-no-focus", "cua-no-primer", "focus-key", "make-key",
                                                        "submit", "field-confirm", "tab-focus", "enter", "tab", "shortcut", "ax-japanese"])
     parser.add_argument("--key-control", nargs="+", choices=["enter", "tab", "shortcut"])
+    parser.add_argument("--buffer-keys", nargs="+", choices=["forced", "idle", "forced-copy", "idle-copy"])
+    parser.add_argument("--behind", nargs="+", choices=["occluded", "offscreen"])
     parser.add_argument("--takeover", type=int, metavar="REPS")
     parser.add_argument("--move-probe", nargs="+", choices=["display-only", "display-add", "ax-local", "ax-local-with-display",
                                                            "ax-cross", "ax-separate", "ax-restore-focus", "ax-restore-key", "ax-enforce-focus",
@@ -339,9 +422,10 @@ def main():
     parser.add_argument("--runtime-ax", action="store_true")
     parser.add_argument("--allow-synthetic-hid", action="store_true")
     args = parser.parse_args()
-    if sum(mode is not None for mode in (args.enable, args.inputs, args.takeover, args.move_probe, args.key_control)) != 1:
-        parser.error("choose --enable, --inputs, --key-control, --takeover REPS or --move-probe")
-    if (args.inputs or args.takeover is not None or args.move_probe or args.key_control) and not args.allow_synthetic_hid:
+    modes = (args.inputs, args.takeover, args.move_probe, args.key_control, args.buffer_keys, args.behind)
+    if sum(mode is not None for mode in (*modes, args.enable)) != 1:
+        parser.error("choose exactly one experiment")
+    if any(mode is not None for mode in modes) and not args.allow_synthetic_hid:
         parser.error("input trials require --allow-synthetic-hid on an idle test desktop")
     if (args.takeover is not None and args.takeover < 1) or args.reps < 1:
         parser.error("REPS must be positive")
@@ -352,6 +436,13 @@ def main():
     if args.runtime_ax and (args.force_ax or args.enable):
         parser.error("--runtime-ax is a separate normal-launch condition")
     args.out.mkdir(parents=True, exist_ok=False)
+    for method in args.buffer_keys or []:
+        for i in range(args.reps):
+            trial(args.out / f"{method}-{i + 1}", lambda out, pid: buffer_trial(out, pid, method), args.force_ax, args.runtime_ax)
+    for method in args.behind or []:
+        for i in range(args.reps):
+            trial(args.out / f"{method}-{i + 1}", lambda out, pid: behind_trial(out, pid, method),
+                  args.force_ax, args.runtime_ax, cover=method == "occluded")
     for mode, methods in (("enable", args.enable), ("inputs", args.inputs), ("key-control", args.key_control)):
         for method in methods or []:
             for i in range(args.reps):

@@ -7,6 +7,7 @@
   input, textarea, [contenteditable] { display: block; font: inherit; width: min(530px, 100%); }
   [contenteditable] { border: 1px solid; min-height: 24px; }
   #gap { height: 650px; }
+  #clock { position: fixed; right: 6px; bottom: 4px; font: 14px monospace; background: white; color: black; }
 </style>
 <main></main>
 <script>
@@ -25,7 +26,9 @@ if (role === "A") {
     </form>
     <label>Fixture caret <textarea id="caret">head|tail</textarea></label>
     <div id="editable" role="textbox" aria-label="Fixture editable" contenteditable="true">head|tail</div>
-    <div id="gap" aria-hidden="true"></div><button id="bottom">Fixture scroll destination</button>`;
+    <div id="gap" aria-hidden="true"></div><button id="bottom">Fixture scroll destination</button><span id="clock" aria-hidden="true"></span>`;
+  const clock = document.getElementById("clock");
+  setInterval(() => { clock.textContent = String(Math.floor(performance.now())).padStart(8, "0"); }, 83);
 }
 let eventID = 0, clicks = 0, submissions = 0, shortcuts = 0, model = "start";
 const element = id => document.getElementById(id);

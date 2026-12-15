@@ -1,10 +1,14 @@
 import AppKit
 import ApplicationServices
 import Carbon
+import CryptoKit
 import Darwin
+import ScreenCaptureKit
 
 private let titleA = "Parachute Takeover A"
 private let titleB = "Parachute Takeover B"
+private let bufferedHumanTag: Int64 = 0x50415243
+private let replayHumanTag: Int64 = 0x50415244
 
 private typealias StampField = @convention(c) (CGEvent, UInt32, Int64) -> Void
 
@@ -137,9 +141,11 @@ private struct ChromePair {
         return matches.count == 1 ? matches.first : nil
     }
 
-    func windowID(_ candidate: AXUIElement) -> Int? {
+    func windowID(_ candidate: AXUIElement, includeOffscreen: Bool = false) -> Int? {
         guard let frame = rect(candidate) else { return nil }
-        let matches = windows().filter { row in
+        let candidates = includeOffscreen ?
+            (CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []) : windows()
+        let matches = candidates.filter { row in
             row[kCGWindowOwnerPID as String] as? Int32 == pid
                 && row[kCGWindowLayer as String] as? Int == 0 && cgRect(row) == frame
         }
@@ -222,7 +228,7 @@ private func resize(_ window: AXUIElement, _ size: CGSize) -> AXError {
 @main
 @MainActor
 struct Takeover {
-    static func main() {
+    static func main() async {
         _ = NSApplication.shared
         _ = NSScreen.screens
         let args = Array(CommandLine.arguments.dropFirst())
@@ -243,7 +249,7 @@ struct Takeover {
                                 styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.orderFrontRegardless()
             defer { panel.orderOut(nil) }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            try? await Task.sleep(for: .milliseconds(300))
             let id = panel.windowNumber
             guard let start = windowFrame(id, pid: getpid()) else {
                 emit("refused", ["reason": "self-move panel not visible", "id": id])
@@ -253,7 +259,7 @@ struct Takeover {
                 guard let origin = windowFrame(id, pid: getpid())?.origin else { exit(3) }
                 let destination = CGPoint(x: origin.x + 50, y: origin.y + 50)
                 let status = skyMove(UInt32(id), destination, symbol: symbol)
-                RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+                try? await Task.sleep(for: .milliseconds(300))
                 let actual = windowFrame(id, pid: getpid())?.origin
                 emit("sky-move-self", ["symbol": symbol, "status": status ?? -1, "moved": actual == destination])
             }
@@ -268,8 +274,10 @@ struct Takeover {
         if args[0] == "layout" {
             guard let screen = NSScreen.screens.first, screen.frame.width >= 1450 else { exit(3) }
             let primary = CGDisplayBounds(CGMainDisplayID())
-            for (window, x) in [(bWindow, 790.0), (aWindow, 40.0)] {
-                let size = resize(window, CGSize(width: 700, height: 650))
+            let wideA = args.count == 3 && args[2] == "cover"
+            for (window, x, size) in [(bWindow, 790.0, CGSize(width: 700, height: 650)),
+                                      (aWindow, 40.0, CGSize(width: wideA ? 800 : 700, height: wideA ? 730 : 650))] {
+                let size = resize(window, size)
                 usleep(250_000)
                 let moved = position(window, CGPoint(x: primary.minX + x, y: primary.minY + 100))
                 usleep(300_000)
@@ -279,7 +287,8 @@ struct Takeover {
             }
             return
         }
-        guard let a = pair.windowID(aWindow), let b = pair.windowID(bWindow), a != b else {
+        let includeOffscreen = ["place-behind", "behind-ax", "behind-capture", "behind-restore"].contains(args[0])
+        guard let a = pair.windowID(aWindow), let b = pair.windowID(bWindow, includeOffscreen: includeOffscreen), a != b else {
             emit("refused", ["reason": "AX to CG window mapping not unique"])
             exit(3)
         }
@@ -288,11 +297,48 @@ struct Takeover {
             guard let frame = rect(bWindow) else { exit(3) }
             emit("identified", ["a": a, "b": b, "targetPid": pid, "aFocused": pair.humanFocus(a, b),
                                 "bFrame": [frame.minX, frame.minY, frame.width, frame.height]])
-        case "restore":
+        case "restore", "behind-restore":
             guard args.count == 7, args[2] == "\(b)",
                   let desired = point(args[3...4]), let size = point(args[5...6]) else { exit(3) }
             let frame = CGRect(origin: desired, size: CGSize(width: size.x, height: size.y))
             guard restore(pair, b, bWindow, frame) else { exit(4) }
+        case "place-behind":
+            guard args.count == 3, ["occluded", "offscreen"].contains(args[2]), NSScreen.screens.count == 1,
+                  pair.humanFocus(a, b), let aFrame = rect(aWindow) else { exit(4) }
+            let bounds = CGDisplayBounds(CGMainDisplayID())
+            let occlude = args[2] == "occluded"
+            let destination = occlude ? CGPoint(x: aFrame.minX + 20, y: aFrame.minY + 20)
+                : CGPoint(x: bounds.maxX + 700, y: bounds.minY + 130)
+            let status = position(bWindow, destination)
+            var actual: CGRect?
+            for _ in 0..<8 {
+                usleep(60_000)
+                if let frame = rect(bWindow), pair.windowID(bWindow, includeOffscreen: true) == b {
+                    actual = frame
+                    break
+                }
+            }
+            guard let frame = actual else {
+                let frame = rect(bWindow)
+                let cg = windowFrame(b, pid: pid, includeOffscreen: true)
+                emit("behind-unmapped", ["status": status.rawValue, "requested": [destination.x, destination.y],
+                                         "axFrame": frame.map { [$0.minX, $0.minY, $0.width, $0.height] } ?? [],
+                                         "cgFrame": cg.map { [$0.minX, $0.minY, $0.width, $0.height] } ?? []])
+                exit(4)
+            }
+            let visible = frame.intersection(bounds)
+            emit("behind-placement", ["status": status.rawValue, "aFocused": pair.humanFocus(a, b),
+                                      "requested": [destination.x, destination.y],
+                                      "frame": [frame.minX, frame.minY, frame.width, frame.height],
+                                      "occluded": aFrame.contains(frame) && topAmong([a, b]).first == a,
+                                      "visibleArea": visible.isNull ? 0 : visible.width * visible.height])
+        case "behind-ax":
+            guard args.count == 3, args[2] == "\(b)",
+                  sequence(pair, a, b, bWindow, display: nil, requiresDisplay: false,
+                           experimentActiveMove: false, includeOffscreen: true) else { exit(4) }
+        case "behind-capture":
+            guard args.count == 3, args[2] == "\(b)", CGPreflightScreenCaptureAccess() else { exit(4) }
+            await captureBehind(pid, b)
         case "enable":
             guard args.count == 3 else { exit(2) }
             enable(pair, bWindow, args[2])
@@ -345,6 +391,37 @@ struct Takeover {
                 usleep(55_000)
             }
             emit("human-end")
+        case "buffer-human":
+            guard args.count == 3, ["forced", "idle"].contains(args[2]), CGPreflightPostEventAccess() else { exit(3) }
+            let source = CGEventSource(stateID: .privateState)
+            for i in 0..<32 {
+                if i == 8, args[2] == "idle" {
+                    emit("human-gap")
+                    usleep(1_250_000)
+                }
+                guard front() == pid else { exit(4) }
+                for down in [true, false] {
+                    guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { exit(3) }
+                    var letter = UniChar(49 + (i % 6))
+                    event.flags = []
+                    event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &letter)
+                    event.setIntegerValueField(.eventSourceUserData, value: bufferedHumanTag)
+                    if down { emit("human-key", ["i": i]) }
+                    event.post(tap: .cghidEventTap)
+                }
+                usleep(45_000)
+            }
+            emit("human-end")
+        case "buffer-keys":
+            guard args.count == 3, ["forced", "idle", "forced-copy", "idle-copy"].contains(args[2]), pair.humanFocus(a, b),
+                  let aWeb = element(aWindow, ["AXWebArea"]),
+                  let aField = element(aWeb, ["AXTextField"], label: "Human draft"),
+                  let bWeb = element(bWindow, ["AXWebArea"]),
+                  let bField = element(bWeb, ["AXTextField"], label: "Fixture text") else {
+                emit("buffer-refused", ["reason": "test windows or fields not ready"]); exit(4)
+            }
+            guard bufferKeys(pair, a, b, aWindow, bWindow, aField, bField,
+                             idle: args[2].hasPrefix("idle"), copyReplay: args[2].hasSuffix("-copy")) else { exit(4) }
         case "move-probe":
             guard (5...6).contains(args.count), let destination = point(args[3...4]),
                   let original = rect(bWindow), pair.windowID(bWindow) == b else { exit(3) }
@@ -425,9 +502,157 @@ struct Takeover {
         }
     }
 
-    private static func windowFrame(_ wid: Int, pid: pid_t) -> CGRect? {
-        windows().first { $0[kCGWindowNumber as String] as? Int == wid &&
+    private static func windowFrame(_ wid: Int, pid: pid_t, includeOffscreen: Bool = false) -> CGRect? {
+        let candidates = includeOffscreen ?
+            (CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []) : windows()
+        return candidates.first { $0[kCGWindowNumber as String] as? Int == wid &&
             $0[kCGWindowOwnerPID as String] as? Int32 == pid }.flatMap(cgRect)
+    }
+
+    private static func captureBehind(_ pid: pid_t, _ b: Int) async {
+        for i in 0..<3 {
+            do {
+                let list = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+                guard let window = list.windows.first(where: { Int($0.windowID) == b && $0.owningApplication?.processID == pid }) else {
+                    emit("behind-capture-missing", ["i": i]); continue
+                }
+                let config = SCStreamConfiguration()
+                config.width = Int(window.frame.width)
+                config.height = Int(window.frame.height)
+                config.showsCursor = false
+                config.ignoreShadowsSingleWindow = true
+                let filter = SCContentFilter(desktopIndependentWindow: window)
+                let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                let area = CGRect(x: image.width - 116, y: image.height - 28, width: 108, height: 24)
+                let bytes = image.cropping(to: area).flatMap { cropped -> Data? in
+                    guard let bitmap = CGContext(data: nil, width: cropped.width, height: cropped.height,
+                                                 bitsPerComponent: 8, bytesPerRow: 0,
+                                                 space: CGColorSpaceCreateDeviceRGB(),
+                                                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+                    bitmap.draw(cropped, in: CGRect(x: 0, y: 0, width: cropped.width, height: cropped.height))
+                    return bitmap.data.map { Data(bytes: $0, count: bitmap.bytesPerRow * bitmap.height) }
+                }
+                emit("behind-capture", ["i": i, "onScreen": window.isOnScreen,
+                                        "frame": [window.frame.minX, window.frame.minY, window.frame.width, window.frame.height],
+                                        "hash": bytes.map { SHA256.hash(data: $0).description } ?? "missing"])
+            } catch {
+                emit("behind-capture-error", ["i": i, "error": String(describing: error)])
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
+    private struct KeyBuffer {
+        var holding = false
+        var disabled = false
+        var lastHuman: UInt64?
+        var pending: [(CGEvent, UInt64)] = []
+    }
+
+    private static func bufferKeys(_ pair: ChromePair, _ a: Int, _ b: Int,
+                                   _ aWindow: AXUIElement, _ bWindow: AXUIElement,
+                                   _ aField: AXUIElement, _ bField: AXUIElement, idle: Bool, copyReplay: Bool) -> Bool {
+        guard CGPreflightPostEventAccess(), CGPreflightListenEventAccess() else { return false }
+        var buffer = KeyBuffer()
+        return withUnsafeMutablePointer(to: &buffer) { ptr in
+            let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
+            guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                    eventsOfInterest: CGEventMask(mask), callback: { _, type, event, data in
+                        let p = data!.assumingMemoryBound(to: KeyBuffer.self)
+                        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                            p.pointee.disabled = true
+                        }
+                        if !p.pointee.disabled, event.getIntegerValueField(.eventSourceUserData) == bufferedHumanTag {
+                            let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                            p.pointee.lastHuman = now
+                            if p.pointee.holding, let copy = event.copy() {
+                                p.pointee.pending.append((copy, now))
+                                return nil
+                            }
+                        }
+                        return Unmanaged.passUnretained(event)
+                    }, userInfo: ptr), let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else {
+                emit("buffer-refused", ["reason": "session event tap unavailable"]); return false
+            }
+            let loop = CFRunLoopGetCurrent()
+            CFRunLoopAddSource(loop, source, .defaultMode)
+            defer {
+                CGEvent.tapEnable(tap: tap, enable: false)
+                CFRunLoopRemoveSource(loop, source, .defaultMode)
+                CFMachPortInvalidate(tap)
+            }
+            func pump(_ seconds: Double) { CFRunLoopRunInMode(.defaultMode, seconds, false) }
+            @MainActor func stillTarget() -> Bool { front() == pair.pid }
+            @MainActor func focus(_ window: AXUIElement, _ field: AXUIElement, _ wid: Int) {
+                guard stillTarget(), pair.windowID(window) == wid else { return }
+                let main = set("AXMain", NSNumber(value: true), on: window)
+                let raise = perform("AXRaise", window)
+                let focused = set("AXFocused", NSNumber(value: true), on: field)
+                emit("flip-request", ["window": wid, "main": main.rawValue, "raise": raise.rawValue,
+                                      "focused": focused.rawValue])
+                pump(0.15)
+            }
+            emit("buffer-ready")
+            let deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 2_000_000_000
+            var age: UInt64?
+            while stillTarget(), !ptr.pointee.disabled, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline {
+                pump(0.01)
+                age = ptr.pointee.lastHuman.map { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - $0 }
+                if let age, idle ? age >= 180_000_000 : age < 25_000_000 { break }
+            }
+            guard !ptr.pointee.disabled, let age, idle ? age >= 180_000_000 : age < 25_000_000,
+                  pair.humanFocus(a, b) else {
+                emit("buffer-refused", ["reason": "requested input timing or focus unavailable"]); return false
+            }
+            ptr.pointee.holding = true
+            emit("buffer-start", ["humanAgeMs": Double(age) / 1e6])
+            focus(bWindow, bField, b)
+            let bState = pair.state(a, b)
+            emit("buffer-b", bState)
+            var posted = false
+            if !ptr.pointee.disabled, stillTarget(), bState["focusedWindow"] as? String == "B",
+               topAmong([a, b]).first == b {
+                posted = [UInt16(26), 28, 25].allSatisfy { postKey(pair.pid, code: $0) }
+                pump(0.12)
+            }
+            focus(aWindow, aField, a)
+            let restored = pair.humanFocus(a, b)
+            let pending = ptr.pointee.pending
+            ptr.pointee.holding = false
+            var maxDelay: UInt64 = 0
+            var replayed = 0
+            let replaySource = CGEventSource(stateID: .privateState)
+            if restored, !ptr.pointee.disabled {
+                for (original, held) in pending {
+                    guard stillTarget() else { break }
+                    let event: CGEvent
+                    if copyReplay {
+                        event = original
+                    } else {
+                        var length = 0
+                        var letter: UniChar = 0
+                        original.keyboardGetUnicodeString(maxStringLength: 1, actualStringLength: &length, unicodeString: &letter)
+                        guard length == 1, (49...54).contains(letter),
+                              let rebuilt = CGEvent(keyboardEventSource: replaySource, virtualKey: 0,
+                                                    keyDown: original.type == .keyDown) else { break }
+                        rebuilt.flags = []
+                        rebuilt.keyboardSetUnicodeString(stringLength: 1, unicodeString: &letter)
+                        event = rebuilt
+                    }
+                    event.setIntegerValueField(.eventSourceUserData, value: replayHumanTag)
+                    event.post(tap: .cghidEventTap)
+                    if event.type == .keyDown {
+                        replayed += 1
+                        maxDelay = max(maxDelay, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - held)
+                    }
+                }
+            }
+            emit("buffer-end", ["posted": posted, "restored": restored, "disabled": ptr.pointee.disabled,
+                                "copyReplay": copyReplay,
+                                "heldDown": pending.filter { $0.0.type == .keyDown }.count, "replayedDown": replayed,
+                                "maxQueueMs": Double(maxDelay) / 1e6])
+            return posted && restored && !ptr.pointee.disabled && replayed == pending.filter { $0.0.type == .keyDown }.count
+        }
     }
 
     private static func postKey(_ pid: pid_t, code: UInt16,
@@ -477,7 +702,8 @@ struct Takeover {
     }
 
     private static func sequence(_ pair: ChromePair, _ a: Int, _ b: Int, _ window: AXUIElement,
-                                 display: UInt32?, requiresDisplay: Bool, experimentActiveMove: Bool) -> Bool {
+                                 display: UInt32?, requiresDisplay: Bool, experimentActiveMove: Bool,
+                                 includeOffscreen: Bool = false) -> Bool {
         let deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 4_000_000_000
         func handoff(_ reason: String) -> Bool {
             emit("handoff", ["reason": reason, "hidAge": pair.age()])
@@ -494,7 +720,7 @@ struct Takeover {
         var okay = true
         func valid() -> Bool {
             let focus = pair.humanFocus(a, b)
-            let mapped = pair.windowID(window)
+            let mapped = pair.windowID(window, includeOffscreen: includeOffscreen)
             let inTime = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline
             if !(focus && mapped == b && inTime) {
                 emit("guard-failed", ["aFocused": focus, "mappedB": mapped ?? -1, "inTime": inTime,

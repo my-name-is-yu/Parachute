@@ -53,6 +53,15 @@ bash takeover.sh .work/key-actions --runtime-ax --allow-synthetic-hid --inputs s
 
 `appkit` は元の AppKit フィクスチャと ScreenCaptureKit を使うので画面収録も許可する。人間役の入力は合成入力で、Chrome の操作について実入力や IME の共存を保証する試験ではない。`--key-control` は陽性対照を試すため、試験用 B を AXRaise して AXFocused を設定してから HID を送る。デスクトップの監視ログとローカルページの発火・フォーカス記録を見て判定する。意図的に干渉を起こすこれらの経路は `--takeover` に組み込んでいない。
 
+入力を止めない退避と、キー切り替えの反証試験：
+
+```sh
+bash takeover.sh .work/key-buffer --runtime-ax --allow-synthetic-hid --buffer-keys forced idle --reps 3
+bash takeover.sh .work/behind --runtime-ax --allow-synthetic-hid --behind occluded offscreen --reps 3
+```
+
+隔離した試験デスクトップでのみ使う。前者は AX と入力監視・投稿が必要で、試験専用タグ付きの合成キーだけ保留する（無印の物理入力は保留も記録もしない）。人間役の入力間隔中に切り替える `forced` と、作った休止を検出してから切り替える `idle` を比較する。`forced-copy idle-copy` は CGEvent を作り直さずコピーを再送する対照。後者は画面収録も必要で、実際の位置と撮影内の時計画素を採点し、B の位置・サイズを戻す。`offscreen` は画面外を要求するが、実位置は OS の制限に従う。いずれも `takeover` の自動フォールバックではない。
+
 ## 実機で純正 Skydive を比較する
 
 1. 通常のアカウントで [Skydive の提供条件](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac) を満たす Mac を用意。ChatGPT の版、Skydive の表示、権限、OS ビルド、画面, Spaces 設定を記録。Codex Computer Use は別行にする。実データではなくこの fixture とテスト用 Chrome タブだけを使う。音声経路は後から試し、最初は固定文を貼る。
