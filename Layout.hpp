@@ -5,7 +5,8 @@
 
 namespace layout {
 constexpr double iconSize = 48;
-constexpr double margin = 12, pileOffset = 8;
+// A pile spreads to this offset while the pointer is on it, so the icon behind can be clicked.
+constexpr double margin = 12, pileOffset = 8, spreadOffset = 30;
 constexpr double smallWidth = 320, largeWidth = 560;
 inline CGRect fit(CGRect rect, CGRect area) {
     rect.origin.x = std::clamp(rect.origin.x, CGRectGetMinX(area),
@@ -14,29 +15,25 @@ inline CGRect fit(CGRect rect, CGRect area) {
         std::max(CGRectGetMinY(area), CGRectGetMaxY(area) - rect.size.height));
     return rect;
 }
-inline CGRect resize(CGRect initial, CGRect area, bool left, bool bottom, double dx, double dy) {
+// A 16:9 rect of the given width, anchored at the corner opposite left/bottom and kept inside the area.
+inline CGRect anchored(CGRect initial, CGRect area, bool left, bool bottom, double width) {
     const double x = left ? CGRectGetMaxX(initial) : CGRectGetMinX(initial);
     const double y = bottom ? CGRectGetMaxY(initial) : CGRectGetMinY(initial);
     const double maxW = left ? x - CGRectGetMinX(area) : CGRectGetMaxX(area) - x;
     const double maxH = bottom ? y - CGRectGetMinY(area) : CGRectGetMaxY(area) - y;
     const double limit = std::max(1., std::min(maxW, maxH * 16/9));
-    const double delta = ((left ? -dx : dx) + (bottom ? -dy : dy)*9/16) / (1+81./256);
-    const double w = std::clamp(initial.size.width + delta, std::min(192.,limit), limit);
+    const double w = std::clamp(width, std::min(192.,limit), limit);
     const double h = w*9/16;
     return CGRectMake(left ? x-w : x, bottom ? y-h : y, w,h);
 }
-// Resize from one edge while keeping 16:9. The opposite edge and the vertical
-// (or horizontal) side named by left/bottom stay anchored.
+inline CGRect resize(CGRect initial, CGRect area, bool left, bool bottom, double dx, double dy) {
+    const double delta = ((left ? -dx : dx) + (bottom ? -dy : dy)*9/16) / (1+81./256);
+    return anchored(initial, area, left, bottom, initial.size.width + delta);
+}
+// Resize from one edge. A side edge (horizontal) follows dx, a top or bottom edge follows dy.
 inline CGRect resizeEdge(CGRect initial, CGRect area, bool horizontal, bool left, bool bottom, double dx, double dy) {
     const double delta = horizontal ? (left ? -dx : dx) : (bottom ? -dy : dy)*16/9;
-    const double x = left ? CGRectGetMaxX(initial) : CGRectGetMinX(initial);
-    const double y = bottom ? CGRectGetMaxY(initial) : CGRectGetMinY(initial);
-    const double maxW = left ? x - CGRectGetMinX(area) : CGRectGetMaxX(area) - x;
-    const double maxH = bottom ? y - CGRectGetMinY(area) : CGRectGetMaxY(area) - y;
-    const double limit = std::max(1., std::min(maxW, maxH * 16/9));
-    const double w = std::clamp(initial.size.width + delta, std::min(192.,limit), limit);
-    const double h = w*9/16;
-    return CGRectMake(left ? x-w : x, bottom ? y-h : y, w,h);
+    return anchored(initial, area, left, bottom, initial.size.width + delta);
 }
 // The corner of the area nearest to the rect's center, inset by the margin.
 inline CGRect snap(CGRect rect, CGRect area) {
@@ -51,13 +48,12 @@ inline CGRect snap(CGRect rect, CGRect area) {
 inline CGRect avoid(CGRect rect, CGRect other, CGRect area) {
     if (CGRectIsEmpty(other) || !CGRectIntersectsRect(rect, other)) return rect;
     // Prefer the side toward the screen middle; take another side if that one does not fit.
-    const double gap = margin;
     const bool top = CGRectGetMidY(rect) > CGRectGetMidY(area);
     const bool right = CGRectGetMidX(rect) > CGRectGetMidX(area);
     CGRect inward = rect, outward = rect, beside = rect;
-    inward.origin.y = top ? CGRectGetMinY(other) - gap - rect.size.height : CGRectGetMaxY(other) + gap;
-    outward.origin.y = top ? CGRectGetMaxY(other) + gap : CGRectGetMinY(other) - gap - rect.size.height;
-    beside.origin.x = right ? CGRectGetMinX(other) - gap - rect.size.width : CGRectGetMaxX(other) + gap;
+    inward.origin.y = top ? CGRectGetMinY(other) - margin - rect.size.height : CGRectGetMaxY(other) + margin;
+    outward.origin.y = top ? CGRectGetMaxY(other) + margin : CGRectGetMinY(other) - margin - rect.size.height;
+    beside.origin.x = right ? CGRectGetMinX(other) - margin - rect.size.width : CGRectGetMaxX(other) + margin;
     const CGRect order[] = {fit(inward, area), fit(outward, area), fit(beside, area)};
     for (const CGRect &c : order)
         if (!CGRectIntersectsRect(c, other)) return c;
@@ -66,23 +62,29 @@ inline CGRect avoid(CGRect rect, CGRect other, CGRect area) {
 // Generous, size-relative corners for a card (drawn with the continuous corner curve).
 inline double cornerRadius(double height) { return std::clamp(height*.12, 16., 30.); }
 // Icons gather in one pile: the one behind peeks out a little toward the screen middle.
-inline CGRect behind(CGRect front, CGRect area) {
+inline CGRect behind(CGRect front, CGRect area, double offset = pileOffset) {
     const bool top = CGRectGetMidY(front) > CGRectGetMidY(area);
-    return fit(CGRectOffset(front, 0, top ? -pileOffset : pileOffset), area);
+    return fit(CGRectOffset(front, 0, top ? -offset : offset), area);
 }
 // Where a thrown preview would come to rest, using the scroll view deceleration
 // rate. A throw that is mostly along one axis ignores the other axis, so a
 // sideways flick does not also flip the preview to the opposite edge.
+// One axis wins outright once it is this many times the other.
+constexpr double axisLock = 2.5;
+inline int dominantAxis(double x, double y) { return x > axisLock*y ? 0 : y > axisLock*x ? 1 : -1; }
 inline CGPoint projection(CGPoint velocity) {
     constexpr double rate = .998, scale = rate / (1 - rate) / 1000;
     const double x = std::fabs(velocity.x), y = std::fabs(velocity.y);
-    if (x > 2.5*y) velocity.y = 0;
-    else if (y > 2.5*x) velocity.x = 0;
+    const int axis = dominantAxis(x, y);
+    if (axis == 0) velocity.y = 0;
+    else if (axis == 1) velocity.x = 0;
     return CGPointMake(velocity.x*scale, velocity.y*scale);
 }
 // A gesture counts as meant along an axis once it is either fast or long enough,
 // so a short deliberate swipe still sends a preview to the next corner.
 constexpr double intentSpeed = 400, intentDistance = 40;
+// Seconds the pointer must rest on a preview before a two-finger swipe moves it.
+constexpr double restBeforeSwipe = .3;
 // -1, 0 or 1 for each axis: the side a gesture points to, if it clearly points to one.
 inline CGPoint intent(CGPoint velocity, CGPoint moved) {
     auto axis = [](double v, double d) {
@@ -94,8 +96,9 @@ inline CGPoint intent(CGPoint velocity, CGPoint moved) {
     // When one axis clearly dominates, drift on the other does not count.
     const double sx = std::max(std::fabs(velocity.x)/intentSpeed, std::fabs(moved.x)/intentDistance);
     const double sy = std::max(std::fabs(velocity.y)/intentSpeed, std::fabs(moved.y)/intentDistance);
-    if (sx > 2.5*sy) side.y = 0;
-    else if (sy > 2.5*sx) side.x = 0;
+    const int lock = dominantAxis(sx, sy);
+    if (lock == 0) side.y = 0;
+    else if (lock == 1) side.x = 0;
     return side;
 }
 // The corner a preview released with this velocity, after moving this far, should
@@ -134,6 +137,10 @@ inline bool pulledOut(CGRect icon, CGPoint velocity, CGRect area) {
     const double quarter = CGRectGetWidth(area)/4;
     return x > CGRectGetMinX(area) + quarter && x < CGRectGetMaxX(area) - quarter;
 }
+// Pinching a card below this width collapses it to an icon; spreading an icon
+// by this much magnification opens it. Both sit past the smallest card size,
+// so the size scale runs icon, small, large in one gesture.
+constexpr double collapseWidth = 200, openSpread = .3;
 // The nearer of the small and large widths, compared by ratio.
 inline double detent(double width) {
     return std::log(width/smallWidth) < std::log(largeWidth/width) ? smallWidth : largeWidth;

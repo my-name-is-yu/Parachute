@@ -1,45 +1,68 @@
 # Parachute
 
-A macOS menu bar app that shows the built-in Mac camera and an iPhone Continuity Camera on separate virtual displays. A small floating preview can be shown on your main screen when you need it.
+Parachute is a macOS menu bar app that puts your Mac camera and your iPhone (through Continuity Camera) on two separate virtual displays. Either camera can then be shared like any other screen, and a small floating preview shows what is on each display.
 
-## Launch
+## Requirements
 
-Run on a Mac with the Xcode Command Line Tools installed.
+- macOS 14 or later
+- Xcode Command Line Tools (`xcode-select --install`)
+- An iPhone set up for Continuity Camera, if you want to use it
+
+## Build and run
 
 ```sh
-make && open Parachute.app
+make run
 ```
 
-On launch, the app creates two 1280×720 extended displays, "Parachute Mac" and "Parachute iPhone". Cameras start off and previews start hidden. macOS asks for permission the first time a camera is used.
+This builds `Parachute.app` in the repository folder, signs it for local use, and opens it. The app has no Dock icon; it lives in the menu bar.
 
-## Connecting and stopping
+## Usage
 
-- Choose a camera from 🪂 → **Mac** or **iPhone**. If the iPhone is not detected, make Continuity Camera available and then reopen the menu.
-- **Start Both Cameras** connects both cameras at once without changing preview visibility. If there are several candidates, choose each camera individually.
-- When video is received, the menu bar shows 🟢 and the number of active cameras. If a camera disconnects, only its video is cleared.
-- **Stop Camera** in each submenu, or **Stop Both Cameras**, clears the video. **Quit Parachute** stops the cameras and removes the virtual displays.
+On launch, Parachute adds two 1280 × 720 displays named "Parachute Mac" and "Parachute iPhone". Both cameras start off and both previews start hidden. macOS asks for camera access the first time a camera starts.
 
-## Previews
+### Cameras
 
-**Show Both Previews**, **Collapse Both Previews**, and **Hide Both Previews** change both previews at once. Each preview can also be changed from the Mac and iPhone submenus.
+Open the menu bar item and choose **Mac** or **iPhone** to pick a camera. **Start Both Cameras** starts each camera when there is exactly one candidate for it. **Stop Camera** in a submenu, or **Stop Both Cameras**, clears the video on that display. If the iPhone is not listed, make sure Continuity Camera is available and open the menu again.
 
-Drag, throw, or swipe a preview to move it. When you let go, it glides into the corner it was heading for; a short swipe is enough to send it to the next corner, stacking next to the other preview if that corner is taken. Hold Command while letting go to leave it exactly where it is. On a trackpad, two fingers move a preview without clicking, and pinching resizes it, settling on the small or large size.
+### Previews
 
-Drag its edges or corners to resize it at 16:9, or double-click it to switch between small and large. "−" collapses it to an icon, and so does pushing it past the left or right edge of the screen. Collapsed previews always gather in one pile, wherever they were collapsed: the newest icon in front and the other peeking out behind it. Dragging the pile moves both, and when the front one opens, the one behind takes its place. An icon has a red ring while its camera is live; hover it to see the camera name and a close mark. Click an icon, or pull it toward the middle of the screen, to open it again. "×" hides the preview. Each preview's position, size, and whether it is shown, collapsed, or hidden are remembered across launches.
+**Show Both Previews**, **Collapse Both Previews**, and **Hide Both Previews** change both previews at once; each submenu also has its own controls.
 
-**Hiding a preview does not stop video on the virtual display.** During screen sharing, others may still see it. Stop the camera if you want the video to stop.
+Drag or throw a preview to move it. When you let go, it glides into the corner it was heading for, next to the other preview if that corner is taken. Drag an edge or corner to resize it, or double-click it to switch between small and large.
 
-## Display layout and cursor
+Hover over a preview to show its controls: "−" collapses it to an icon and "×" hides it. Collapsed previews always gather in one pile; point at the pile to spread it so the icon behind can be clicked, and click an icon to open it again. An icon has a red ring while its camera is live. Positions, sizes, and whether each preview is shown, collapsed, or hidden are kept across launches.
 
-On launch, the virtual displays are placed so they do not share an edge with any other display. They still appear in macOS Displays settings.
-After the cursor stops moving for half a second, checks slow from every 25 ms to every 200 ms. When the cursor enters a camera display, it is moved back to its last working position. If that position is unavailable, it is moved to the center of the built-in display. In an emergency, **Control + Option + Command + R** also moves it back to the center.
+- Hold Command while letting go to leave a preview exactly where it is.
+- On a trackpad, rest the pointer on a preview, then swipe with two fingers to move it. Pinch to resize it; pinch past the small size to collapse it, and spread an icon to open it.
+- Push a preview past the left or right edge to collapse it, and push an icon past the edge to hide it. Pull an icon toward the middle to open it.
+
+Hiding a preview does not stop the camera. The virtual display keeps showing video, so anyone you are sharing it with can still see it. Stop the camera to stop the video.
+
+### Cursor
+
+The virtual displays are placed so that they do not touch any real display. If the cursor still ends up on one, Parachute moves it back to where it was. Press **Control-Option-Command-R** at any time to move the cursor to the center of the built-in display.
+
+### Quit
+
+**Quit Parachute** stops both cameras and removes the virtual displays.
+
+## Privacy
+
+Parachute has no network code. Camera frames are drawn only on its two virtual displays and its previews; whether anyone else sees them depends on what you choose to share in your meeting app.
 
 ## Development
 
-Built with C++17, Objective-C++, and standard macOS frameworks. Virtual display creation depends on a private CoreGraphics API, so it may stop working after an OS update.
+The app is written in Objective-C++ (C++17) against AppKit, AVFoundation and CoreGraphics, and is built with a plain Makefile.
 
-Quit the app, then run the following to check virtual display creation, camera candidate enumeration, composite frame rendering, and preview move, throw, resize, pinch, collapse, and show/collapse/hide-all behavior. No real camera is started.
+Run the self-test after quitting the app:
 
 ```sh
-make && ./Parachute.app/Contents/MacOS/Parachute --self-test
+make test
 ```
+
+It creates the virtual displays, lists camera candidates, renders a synthetic frame, and exercises the preview controls. It does not start a real camera. The same check runs on every push in GitHub Actions.
+
+### Known limitations
+
+- Virtual displays are created with `CGVirtualDisplay`, a private CoreGraphics API. A macOS update may break it.
+- The displays still appear in System Settings > Displays.
