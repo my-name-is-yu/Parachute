@@ -34,7 +34,7 @@ let eventID = 0, clicks = 0, submissions = 0, shortcuts = 0, model = "start";
 const element = id => document.getElementById(id);
 const valid = raw => {
   if (typeof raw !== "string") return undefined;
-  return /^(?:[a0-9 ]*|head[|#]+tail|start|sample[0-9]+|にほんご比較)$/.test(raw) ? raw : "<other>";
+  return /^(?:[a0-9 ]*|k|ka|ｋ|か|head[|#]+tail|start|sample[0-9]+|にほんご比較)$/.test(raw) ? raw : "<other>";
 };
 const values = () => ({
   human: valid(element("human")?.value), value: valid(element("value")?.value),
@@ -53,6 +53,7 @@ function push(kind, event) {
     row.command = event.metaKey;
     row.composing = event.isComposing;
   }
+  if (event?.type.startsWith("composition")) row.compositionData = valid(event.data);
   fetch(location.pathname + "/event", {method: "POST", body: JSON.stringify(row), keepalive: true}).catch(() => {});
 }
 element("click")?.addEventListener("click", () => {

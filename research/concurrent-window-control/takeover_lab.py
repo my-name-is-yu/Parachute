@@ -229,6 +229,76 @@ def mirror_trial(out, pid, mode):
     print(out.name, json.dumps(result), flush=True)
 
 
+def ime_trial(out, pid, mode):
+    if invoke(out / "source-before.jsonl", BIN, "ime-state") != 0:
+        raise RuntimeError("cannot read original keyboard input source")
+    previous = rows(out / "source-before.jsonl")[-1]
+    b = str(rows(out / "identify.jsonl")[-1]["b"])
+    ready = None
+    marked = None
+    restored = False
+    reason = None
+    try:
+        with ExitStack() as stack:
+            stack.enter_context(child(out / "watch.jsonl", BIN, "watch", pid))
+            wait_for(out / "watch.jsonl", lambda r: r["kind"] == "watch" and r["aFocused"])
+            if mode == "relay":
+                mirror = stack.enter_context(child(out / "mirror.jsonl", BIN, "mirror-panel", pid, b))
+                ready = wait_for(out / "mirror.jsonl", lambda r: r["kind"] in ("mirror-ready", "mirror-stop"))
+                if ready["kind"] != "mirror-ready":
+                    raise RuntimeError(ready["reason"])
+            if invoke(out / "source-select.jsonl", BIN, "ime-select", pid) != 0:
+                raise RuntimeError("Kotoeri selection did not verify")
+            if invoke(out / "compose.jsonl", BIN, "ime-key", pid, "compose") != 0:
+                raise RuntimeError("compose keys refused")
+            marked = wait_for(out / "page.jsonl", lambda r: r["role"] == "A" and r["kind"] == "input"
+                              and r["eventTarget"] == "human" and r["inputType"] == "insertCompositionText"
+                              and r["human"] == "か")
+            if mode == "relay":
+                if invoke(out / "agent.jsonl", BIN, "mirror-drive", pid, str(mirror.pid), str(ready["wid"]),
+                          "ax", str(ready["x"]), str(ready["y"])) != 0:
+                    raise RuntimeError("relay driver refused")
+            else:
+                time.sleep(0.45)
+            if invoke(out / "confirm.jsonl", BIN, "ime-key", pid, "confirm") != 0:
+                raise RuntimeError("confirm key refused")
+            wait_for(out / "page.jsonl", lambda r: r["role"] == "A" and r["kind"] == "compositionend")
+            time.sleep(0.2)
+    except (RuntimeError, subprocess.TimeoutExpired) as error:
+        reason = str(error)
+    finally:
+        restored = invoke(out / "source-after.jsonl", BIN, "ime-restore", previous["current"],
+                          *("enabled" if previous[key] else "disabled" for key in ("parentEnabled", "paletteEnabled"))) == 0
+    page = rows(out / "page.jsonl")
+    a, b_page = (sorted((r for r in page if r["role"] == role), key=lambda r: r["seq"]) for role in ("A", "B"))
+    confirm = next((r["t"] for r in rows(out / "confirm.jsonl") if r["kind"] == "ime-key"), 0)
+    ending = [r for r in a if r["kind"] == "compositionend"]
+    composed = (bool(marked) and any(r["kind"] == "compositionstart" and r["seq"] < marked["seq"] for r in a)
+                and any(r.get("compositionData") == "か" and r["kind"] == "compositionupdate"
+                        and r["seq"] < marked["seq"] for r in a))
+    confirmed = (composed and len(ending) == 1 and ending[0].get("compositionData") == "か"
+                 and confirm > marked["received"] and ending[0]["received"] >= confirm and a[-1]["human"] == "か")
+    watch = [r for r in rows(out / "watch.jsonl")
+             if marked and ending and marked["received"] <= r["t"] <= ending[-1]["received"]]
+    clean = (len(watch) >= 2 and all(r["aFocused"] and r["z"] == watch[0]["z"]
+                                    and (r["x"], r["y"]) == (watch[0]["x"], watch[0]["y"]) for r in watch)
+             and not any(marked and r["seq"] >= marked["seq"] and r["kind"] in ("blur", "click") for r in a))
+    relays = [r for r in rows(out / "mirror.jsonl") if r["kind"] == "mirror-relay"]
+    destination = b_page[-1]
+    relay_ok = (mode == "control" and not destination["clicks"] and not destination["value"]) or (
+        mode == "relay" and bool(marked) and len(relays) == 3 and {r["op"] for r in relays} == {"click", "text", "scroll"}
+        and all(r["status"] == 0 and marked["received"] <= r["t"] < confirm for r in relays)
+        and destination["clicks"] == 1 and destination["value"] == " ".join(map(str, range(1, 51)))
+        and destination["scroll"] == destination["maxScroll"] > 0)
+    result = {"passed": not reason and confirmed and clean and relay_ok and restored, "reason": reason,
+              "composed": composed, "confirmed": confirmed, "aText": a[-1]["human"], "clean": clean,
+              "relay": relay_ok, "restored": restored, "samples": len(watch)}
+    (out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    print(out.name, json.dumps(result, ensure_ascii=False), flush=True)
+    if not restored:
+        raise RuntimeError("input source restoration failed; aborting suite")
+
+
 def trial(out, command, force, enhanced=False, cover=False):
     out.mkdir()
     profile = ROOT / ".work" / f"takeover-chromium-{time.monotonic_ns()}"
@@ -575,6 +645,7 @@ def main():
                                                            "sl", "cgs", "appkit"])
     parser.add_argument("--space-moves", nargs="+", choices=["jump", "step", "preassign"])
     parser.add_argument("--shared-space", action="store_true")
+    parser.add_argument("--ime", nargs="+", choices=["control", "relay"])
     parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--virtual", action="store_true")
     parser.add_argument("--experiment-active-move", action="store_true")
@@ -584,7 +655,7 @@ def main():
     parser.add_argument("--allow-synthetic-hid", action="store_true")
     args = parser.parse_args()
     modes = (args.inputs, args.takeover, args.move_probe, args.key_control, args.buffer_keys, args.behind, args.mirror,
-             args.space_moves)
+             args.space_moves, args.ime)
     if sum(mode is not None for mode in (*modes, args.enable)) != 1:
         parser.error("choose exactly one experiment")
     if any(mode is not None for mode in modes) and not args.allow_synthetic_hid:
@@ -602,6 +673,10 @@ def main():
     args.out.mkdir(parents=True, exist_ok=False)
     if args.space_moves:
         space_moves(args.out, args.space_moves, args.reps, args.runtime_ax, args.force_ax, args.shared_space)
+    for method in args.ime or []:
+        for i in range(args.reps):
+            trial(args.out / f"{method}-{i + 1}", lambda out, pid: ime_trial(out, pid, method),
+                  args.force_ax, args.runtime_ax)
     for method in args.buffer_keys or []:
         for i in range(args.reps):
             trial(args.out / f"{method}-{i + 1}", lambda out, pid: buffer_trial(out, pid, method), args.force_ax, args.runtime_ax)

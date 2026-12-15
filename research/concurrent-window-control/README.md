@@ -89,3 +89,11 @@ bash takeover.sh .work/spaces-separate --runtime-ax --allow-synthetic-hid \
 ```
 
 隔離した GUI でのみ実行する。仮想表示は入力より先に 1 枚作り、そのランの全試行で再利用する。`jump` は AXPosition 1 回、`step` は 12 段階、`preassign` は非公開 API で B の所属を先に変更する試みを加える。所属は変更 API の呼出可否でなくウィンドウ単位で読み戻す。共有 Space の実測が取れる環境では `--space-moves jump step --shared-space` を指定する。GUI の設定値だけではなく生きた Space 構成を照合し、指定と違えば入力を送らない。
+
+### A の日本語変換中に B を操作する
+
+```sh
+bash takeover.sh .work/ime --runtime-ax --allow-synthetic-hid --ime control relay --reps 3
+```
+
+隔離した GUI でのみ実行する。Kotoeri のローマ字入力を一時的に有効化し、A に合成 HID の K、A を送って未確定の「か」を DOM で確認する。`control` は操作なし、`relay` は確認後に補助パネルの AX で B のクリック・テキスト・スクロールを操作する。A に Return を送るまで変換が終わらず、「か」が確定することを採点する。各試行の終了時に元の入力ソース、Kotoeri、五十音パレットを復元する。強制終了で復元できなかった場合は `source-before.jsonl` に従って `.work/takeover ime-restore SOURCE_ID KOTOERI_STATE PALETTE_STATE` を実行する。各状態は `enabled` または `disabled`。

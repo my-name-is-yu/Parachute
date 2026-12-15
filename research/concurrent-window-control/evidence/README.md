@@ -20,5 +20,6 @@
 | [最終ラウンド](final-round.tar.gz) | `key-buffer-final/` と `key-buffer-fresh/` は合成キーのコピー再送と再構築、`behind-final/` は配置照合の初期失敗、`behind-cover/` は同一画面の完全遮蔽／大半を画面外へ退避、`final-round-regression/` は位置固定 AX の再検証。撮影は時計領域のハッシュのみ、キーは試験値のみ |
 | [Chrome ミラーパネル](mirror-final.tar.gz) | `mirror-final/` は名前付き AX・補助 PID クリック・座標クリックの配置別比較、`mirror-hit/` は Chrome のアプリ AX を起点にした座標経路の追試、`mirror-initial/` と `mirror-round{2,3}/` は初期版の失敗を含む。`mirror-regression/` は直接 AX の対照。`mirror.jsonl` にパネル位置・時計領域ハッシュ・中継結果、`display-after.jsonl` に表示解放を記録 |
 | [画面間移動と Space](spaces-followup.tar.gz) | `spaces-preference/` は設定変更後の実 Space 構成、`spaces-separate/` と `spaces-separate-final/` は別 Space での一括・段階・先行割り当ての初回と追試。`topology.jsonl` は表示ごとの現在の Space、`agent.jsonl` は対象窓の Space・矩形・フォーカス、`display-after.jsonl` は表示解放 |
+| [日本語 IME 中の AX 中継](ime-followup.tar.gz) | `ime-run/` は初回の失敗を含む。`ime-final/` は選択後の待機を加えた再実験、`ime-palette/` は五十音パレットの復元も照合。DOM の変換イベントは `page.jsonl`、入力ソースの変更・復元は `source-{before,select,after}.jsonl`、B の中継は `mirror.jsonl` |
 
 生トレース（成功・不成功・中断を含む）: [timeline.tar.gz](timeline.tar.gz)。展開は任意の作業ディレクトリで `tar -xzf /path/to/timeline.tar.gz`。A/B.jsonl はアプリ内部、human.jsonl は HID 送信役、agent-*.jsonl は入力方式、observer.jsonl は外部観測。補助パネルは relay.jsonl。matrix の中断試行は生トレースに含まれるがスコア表の分母には入れない。

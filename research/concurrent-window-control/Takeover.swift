@@ -9,6 +9,25 @@ private let titleA = "Parachute Takeover A"
 private let titleB = "Parachute Takeover B"
 private let bufferedHumanTag: Int64 = 0x50415243
 private let replayHumanTag: Int64 = 0x50415244
+private let kotoeri = "com.apple.inputmethod.Kotoeri.RomajiTyping"
+private let hiragana = kotoeri + ".Japanese"
+private let kanaPalette = "com.apple.50onPaletteIM"
+
+private func inputSource(_ id: String) -> TISInputSource? {
+    let criteria = [kTISPropertyInputSourceID: id] as CFDictionary
+    return (TISCreateInputSourceList(criteria, true)?.takeRetainedValue() as? [TISInputSource])?.first
+}
+
+private func currentInputSource() -> String? {
+    guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+          let value = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
+    return Unmanaged<CFString>.fromOpaque(value).takeUnretainedValue() as String
+}
+
+private func sourceEnabled(_ source: TISInputSource) -> Bool {
+    guard let value = TISGetInputSourceProperty(source, kTISPropertyInputSourceIsEnabled) else { return false }
+    return Unmanaged<CFBoolean>.fromOpaque(value).takeUnretainedValue() == kCFBooleanTrue
+}
 
 private typealias StampField = @convention(c) (CGEvent, UInt32, Int64) -> Void
 
@@ -502,6 +521,30 @@ struct Takeover {
             }
             exit(4)
         }
+        if args == ["ime-state"] {
+            guard let current = currentInputSource() else { exit(4) }
+            emit("ime-state", ["current": current, "available": inputSource(hiragana) != nil,
+                               "parentEnabled": inputSource(kotoeri).map(sourceEnabled) == true,
+                               "paletteEnabled": inputSource(kanaPalette).map(sourceEnabled) == true])
+            return
+        }
+        if args.first == "ime-restore" {
+            guard args.count == 4, args[2...3].allSatisfy({ ["enabled", "disabled"].contains($0) }),
+                  let original = inputSource(args[1]), let parent = inputSource(kotoeri) else { exit(4) }
+            let selection = currentInputSource() == args[1] ? noErr : TISSelectInputSource(original)
+            let disable = args[2] == "disabled" && sourceEnabled(parent) ? TISDisableInputSource(parent) : noErr
+            let palette = inputSource(kanaPalette)
+            let paletteDisable = args[3] == "disabled" && palette.map(sourceEnabled) == true
+                ? palette.map(TISDisableInputSource) ?? noErr : noErr
+            let current = currentInputSource() ?? ""
+            let enabled = sourceEnabled(parent)
+            let paletteEnabled = palette.map(sourceEnabled) == true
+            emit("ime-restore", ["selection": selection, "disable": disable, "current": current, "parentEnabled": enabled,
+                                 "paletteDisable": paletteDisable, "paletteEnabled": paletteEnabled])
+            guard selection == noErr, disable == noErr, paletteDisable == noErr, current == args[1],
+                  enabled == (args[2] == "enabled"), paletteEnabled == (args[3] == "enabled") else { exit(4) }
+            return
+        }
         if args == ["ime-env"] {
             let enabled = TISCreateInputSourceList([kTISPropertyInputSourceIsEnabled: true] as CFDictionary,
                                                    false).takeRetainedValue() as NSArray
@@ -644,6 +687,35 @@ struct Takeover {
         case "tap":
             guard args.count == 3, ["tap-listen", "tap-rewrite"].contains(args[2]), CGPreflightListenEventAccess(),
                   tapKeys(pid: pid, window: b, rewrite: args[2] == "tap-rewrite") else { exit(4) }
+        case "ime-select":
+            guard args.count == 2, pair.humanFocus(a, b), let parent = inputSource(kotoeri) else { exit(4) }
+            let enable = sourceEnabled(parent) ? noErr : TISEnableInputSource(parent)
+            guard enable == noErr, let mode = inputSource(hiragana) else {
+                emit("ime-select", ["enable": enable, "modeAvailable": false])
+                exit(4)
+            }
+            let select = TISSelectInputSource(mode)
+            if select == noErr { try? await Task.sleep(for: .milliseconds(700)) }
+            let current = currentInputSource() ?? ""
+            emit("ime-select", ["enable": enable, "select": select, "current": current,
+                                "parentEnabled": sourceEnabled(parent)])
+            guard select == noErr, current == hiragana else { exit(4) }
+        case "ime-key":
+            guard args.count == 3, ["compose", "confirm"].contains(args[2]), CGPreflightPostEventAccess(),
+                  currentInputSource() == hiragana else { exit(4) }
+            let source = CGEventSource(stateID: .privateState)
+            let keys = args[2] == "compose" ? [kVK_ANSI_K, kVK_ANSI_A] : [kVK_Return]
+            for code in keys {
+                guard pair.humanFocus(a, b) else { emit("ime-key-refused", pair.state(a, b)); exit(4) }
+                for down in [true, false] {
+                    guard let event = CGEvent(keyboardEventSource: source, virtualKey: UInt16(code), keyDown: down) else { exit(4) }
+                    event.flags = []
+                    event.setIntegerValueField(.eventSourceUserData, value: humanTag)
+                    if down { emit("ime-key", ["code": code, "phase": args[2]]) }
+                    event.post(tap: .cghidEventTap)
+                }
+                usleep(100_000)
+            }
         case "human":
             guard CGPreflightPostEventAccess(), args.count == 2 ||
                     (args.count == 4 && Int32(args[2]) != nil && Int(args[3]) != nil) else { exit(3) }
