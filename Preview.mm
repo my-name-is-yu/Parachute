@@ -697,8 +697,12 @@ static NSImage *controlGlyph(BOOL close) {
 // Two-finger scrolling on the trackpad, built from Quartz events with phases.
 - (void)swipe:(NSPoint)delta {
     NSView *view = _panel.contentView;
+    // 10 ms apart, like a quick swipe.
+    CGEventTimestamp now = (CGEventTimestamp)(NSProcessInfo.processInfo.systemUptime*1e9);
+    int step = 0;
     auto event = [&](int phase, NSPoint d) {
         CGEventRef ref = CGEventCreateScrollWheelEvent(nullptr,kCGScrollEventUnitPixel,2,0,0);
+        CGEventSetTimestamp(ref,now + (CGEventTimestamp)(step++)*10000000);
         CGEventSetIntegerValueField(ref,kCGScrollWheelEventIsContinuous,1);
         CGEventSetIntegerValueField(ref,kCGScrollWheelEventScrollPhase,phase);
         CGEventSetDoubleValueField(ref,kCGScrollWheelEventPointDeltaAxis1,d.y);
@@ -707,13 +711,11 @@ static NSImage *controlGlyph(BOOL close) {
         CGEventSetDoubleValueField(ref,kCGScrollWheelEventFixedPtDeltaAxis2,d.x);
         NSEvent *e = [NSEvent eventWithCGEvent:ref];
         CFRelease(ref);
-        NSLog(@"scroll phase %lu momentum %lu precise %d dx %f dy %f inv %d", (unsigned long)e.phase,
-              (unsigned long)e.momentumPhase, e.hasPreciseScrollingDeltas, e.scrollingDeltaX, e.scrollingDeltaY,
-              e.directionInvertedFromDevice);
         return e;
     };
     [view scrollWheel:event(kCGScrollPhaseBegan,NSZeroPoint)];
     NSEvent *probe = event(kCGScrollPhaseChanged,delta);
+    step--;
     // Fingers move the preview the same way whether or not scrolling is natural.
     double sign = probe.directionInvertedFromDevice ? 1 : -1;
     [view scrollWheel:event(kCGScrollPhaseChanged,NSMakePoint(sign*delta.x/2,-sign*delta.y/2))];
