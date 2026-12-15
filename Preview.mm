@@ -378,8 +378,10 @@ static NSImage *controlGlyph(BOOL close) {
     NSRect mine = self.occupied;
     if (NSIsEmptyRect(mine) || !NSIntersectsRect(mine,rect)) return;
     NSRect to = layout::avoid(mine,rect,_area);
-    if (_mode == Card) _cardFrame = to;
-    else {
+    if (_mode == Card) {
+        _cardFrame = to;
+        _iconFrame = NSZeroRect;
+    } else {
         _iconFrame = to;
         _cardFrame = layout::swapSize(to,_cardFrame.size,_area);
     }
