@@ -148,16 +148,16 @@ enum Mode { Hidden, Card, Icon };
     _card.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
     _card.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
     [surface addSubview:_card];
-    _fold = [self control:glyph::Collapse title:@"Collapse to Icon" x:74 action:@selector(foldCard:)];
-    _hide = [self control:glyph::Close title:@"Hide Preview" x:44 action:@selector(hideCard:)];
+    _fold = [self control:glyph::Collapse title:@"Collapse to Icon" x:58 action:@selector(foldCard:)];
+    _hide = [self control:glyph::Close title:@"Hide Preview" x:30 action:@selector(hideCard:)];
 }
 - (NSButton *)control:(glyph::Kind)kind title:(NSString *)title x:(double)x action:(SEL)action {
-    NSButton *button = [NSButton buttonWithImage:glyph::controlImage(kind,24,title) target:self action:action];
+    NSButton *button = [NSButton buttonWithImage:glyph::controlImage(kind,title) target:self action:action];
     button.toolTip = title;
     button.bordered = NO;
     button.imageScaling = NSImageScaleNone;
     NSRect b = _panel.contentView.bounds;
-    button.frame = NSMakeRect(b.size.width-x,b.size.height-32,24,24);
+    button.frame = NSMakeRect(b.size.width-x,b.size.height-8-glyph::controlSize,glyph::controlSize,glyph::controlSize);
     button.autoresizingMask = NSViewMinXMargin|NSViewMinYMargin;
     [_panel.contentView addSubview:button];
     return button;
@@ -263,7 +263,17 @@ enum Mode { Hidden, Card, Icon };
     [self.peer.camera stop];
 }
 - (BOOL)streaming { return _camera.streaming; }
-- (void)onChange:(void (^)(void))handler { _camera.changed = handler; }
+- (CameraState)state { return _camera.state; }
+// Updates that belong to the preview itself, run before the app-wide handler.
+- (void)cameraChanged {
+}
+- (void)onChange:(void (^)(void))handler {
+    __weak Preview *weak = self;
+    _camera.changed = ^{
+        [weak cameraChanged];
+        if (handler) handler();
+    };
+}
 - (BOOL)testPair:(Preview *)other {
     if (_panel || other.panel) return NO;
     [self showBoth:nil];

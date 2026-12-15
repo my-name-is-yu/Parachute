@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#include "CameraState.h"
 
 @interface CameraView : NSView
 @property(copy) NSString *sourceName;
@@ -9,6 +10,7 @@
 - (void)addPairControls:(NSMenu *)menu other:(Preview *)other;
 - (BOOL)testPair:(Preview *)other;
 - (BOOL)streaming;
+- (CameraState)state;
 - (void)onChange:(void (^)(void))handler;
 - (void)updateScreen:(NSScreen *)screen;
 - (BOOL)testModes;

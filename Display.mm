@@ -1,6 +1,7 @@
 #import <Carbon/Carbon.h>
 #include "Cursor.hpp"
 #import "Preview.h"
+#import "Toast.h"
 #import <AppKit/AppKit.h>
 #include <cstring>
 
@@ -131,6 +132,15 @@ static NSWindow *makeWindow(NSScreen *screen, NSString *name) {
     return window;
 }
 
+static bool testToast() {
+    __block bool pressed = false;
+    Toast *toast = [Toast showText:@"Self-test" button:@"Stop Camera" action:^{ pressed = true; }
+                              near:NSEvent.mouseLocation duration:5];
+    if (!toast.panel.visible || toast.panel.keyWindow || Toast.current != toast) return false;
+    [toast.button performClick:nil];
+    return pressed && !toast.panel.visible && !Toast.current;
+}
+
 static bool ready(Displays ids) {
     return isolated(target(ids.mac)) && isolated(target(ids.phone));
 }
@@ -196,6 +206,8 @@ int main(int argc, char **argv) {
             check.remember(CGMainDisplayID(),CGPointMake(1,0));
             ok = backedOff && !check.idle() && check.excluded(ids.mac) && check.excluded(ids.phone) && !check.excluded(CGMainDisplayID())
                 && [macPreview testPair:phonePreview] && [macPreview testModes] && [phonePreview testModes]
+                && macPreview.state == CameraState::Off && phonePreview.state == CameraState::Off
+                && testToast()
                 && [front isEqual:NSWorkspace.sharedWorkspace.frontmostApplication]
                 && macWindow.visible && phoneWindow.visible && macWindow.screen == target(ids.mac) && phoneWindow.screen == target(ids.phone);
             printf("Self-test: %s\n",ok ? "PASS" : "FAIL");

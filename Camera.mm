@@ -79,6 +79,7 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
 }
 - (void)stopCamera:(id)sender { [self stop]; }
 - (void)stop {
+    _failureReason = nil;
     generation++;
     [watchdog invalidate];
     watchdog = nil;
@@ -99,6 +100,8 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
 }
 - (void)fail:(NSString *)reason {
     [self stop];
+    _failureReason = [reason copy];
+    if (_changed) _changed();
     message.title = reason;
     NSLog(@"%@",reason);
 }
@@ -219,7 +222,12 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     [self render:sample];
 }
 - (BOOL)streaming { return session && !pending; }
+- (CameraState)state {
+    if (selected) return pending ? CameraState::Starting : CameraState::Live;
+    return _failureReason ? CameraState::Failed : CameraState::Off;
+}
 - (BOOL)testRenderingIn:(NSView *)host {
+    // Rebuild twice to check that reopening the menu does not duplicate entries.
     [self menuNeedsUpdate:sourceMenu];
     [self menuNeedsUpdate:sourceMenu];
     NSMutableSet *ids = [NSMutableSet set];
