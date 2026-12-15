@@ -1,4 +1,5 @@
 #import "Camera.h"
+#import "Glyphs.h"
 #import "Preview.h"
 #include "Layout.hpp"
 
@@ -98,7 +99,8 @@ enum Mode { Hidden, Card, Icon };
     if (self.owner.mode != Icon) return;
     [[NSColor colorWithWhite:.11 alpha:.96] setFill];
     NSRectFill(rect);
-    [(self.owner.phone ? @"📱" : @"💻") drawAtPoint:NSMakePoint(8,7) withAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:28]}];
+    [[NSColor colorWithWhite:1 alpha:.9] setStroke];
+    glyph::draw(self.owner.phone ? glyph::Phone : glyph::Laptop, NSInsetRect(self.bounds, 11, 11));
 }
 @end
 
@@ -146,18 +148,16 @@ enum Mode { Hidden, Card, Icon };
     _card.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
     _card.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
     [surface addSubview:_card];
-    _fold = [self control:@"minus.circle.fill" title:@"Collapse to Icon" x:74 action:@selector(foldCard:)];
-    _hide = [self control:@"xmark.circle.fill" title:@"Hide" x:44 action:@selector(hideCard:)];
+    _fold = [self control:glyph::Collapse title:@"Collapse to Icon" x:58 action:@selector(foldCard:)];
+    _hide = [self control:glyph::Close title:@"Hide Preview" x:30 action:@selector(hideCard:)];
 }
-- (NSButton *)control:(NSString *)symbol title:(NSString *)title x:(double)x action:(SEL)action {
-    NSButton *button = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:title]
-        target:self action:action];
+- (NSButton *)control:(glyph::Kind)kind title:(NSString *)title x:(double)x action:(SEL)action {
+    NSButton *button = [NSButton buttonWithImage:glyph::controlImage(kind,title) target:self action:action];
     button.toolTip = title;
     button.bordered = NO;
-    button.contentTintColor = NSColor.whiteColor;
-    button.imageScaling = NSImageScaleProportionallyUpOrDown;
+    button.imageScaling = NSImageScaleNone;
     NSRect b = _panel.contentView.bounds;
-    button.frame = NSMakeRect(b.size.width-x,b.size.height-32,24,24);
+    button.frame = NSMakeRect(b.size.width-x,b.size.height-8-glyph::controlSize,glyph::controlSize,glyph::controlSize);
     button.autoresizingMask = NSViewMinXMargin|NSViewMinYMargin;
     [_panel.contentView addSubview:button];
     return button;
@@ -263,7 +263,17 @@ enum Mode { Hidden, Card, Icon };
     [self.peer.camera stop];
 }
 - (BOOL)streaming { return _camera.streaming; }
-- (void)onChange:(void (^)(void))handler { _camera.changed = handler; }
+- (CameraState)state { return _camera.state; }
+// Updates that belong to the preview itself, run before the app-wide handler.
+- (void)cameraChanged {
+}
+- (void)onChange:(void (^)(void))handler {
+    __weak Preview *weak = self;
+    _camera.changed = ^{
+        [weak cameraChanged];
+        if (handler) handler();
+    };
+}
 - (BOOL)testPair:(Preview *)other {
     if (_panel || other.panel) return NO;
     [self showBoth:nil];
@@ -280,6 +290,5 @@ enum Mode { Hidden, Card, Icon };
     _camera.changed = nil;
     [_camera stop];
     [_panel orderOut:nil];
-
 }
 @end

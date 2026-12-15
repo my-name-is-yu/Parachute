@@ -1,7 +1,13 @@
-APP = Parachute.app
-BIN = $(APP)/Contents/MacOS/Parachute
-FRAMEWORKS = AppKit CoreGraphics QuartzCore AVFoundation CoreMedia CoreVideo Carbon
-OBJECTS = Display.o Preview.o Camera.o
+APP := Parachute.app
+BIN := $(APP)/Contents/MacOS/Parachute
+OBJECTS := Display.o Preview.o Camera.o Toast.o
+FRAMEWORKS := AppKit AVFoundation Carbon CoreGraphics CoreMedia CoreVideo QuartzCore
+
+CXX := clang++
+CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -fobjc-arc -MMD -MP
+LDFLAGS := -fobjc-arc $(addprefix -framework ,$(FRAMEWORKS)) -Wl,-sectcreate,__TEXT,__info_plist,Info.plist
+
+.PHONY: all run test clean
 
 all: $(BIN)
 
@@ -12,9 +18,18 @@ $(BIN): parachute Info.plist
 	codesign --force --sign - $(APP)
 
 parachute: $(OBJECTS) Info.plist
-	clang++ -fobjc-arc $(OBJECTS) $(addprefix -framework ,$(FRAMEWORKS)) -Wl,-sectcreate,__TEXT,__info_plist,Info.plist -o $@
+	$(CXX) $(OBJECTS) $(LDFLAGS) -o $@
 
 %.o: %.mm Makefile
-	clang++ -std=c++17 -O2 -Wall -Wextra -fobjc-arc -MMD -MP -c $< -o $@
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+run: $(BIN)
+	open $(APP)
+
+test: $(BIN)
+	$(BIN) --self-test
+
+clean:
+	rm -rf $(APP) parachute *.o *.d
 
 -include $(OBJECTS:.o=.d)
