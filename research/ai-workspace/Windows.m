@@ -153,6 +153,15 @@ int main(int argc, const char **argv) {
         pid_t pid = atoi(argv[2]);
         if (pid < 2) return 2;
         NSString *op = @(argv[1]);
+        if ([op isEqual:@"quit-probe"] && argc==3) {
+            NSRunningApplication *app=[NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            if (![app.bundleIdentifier isEqual:@"com.google.Chrome"]) return 3;
+            id ax=CFBridgingRelease(AXUIElementCreateApplication(pid));
+            for (id win in Read(ax,kAXWindowsAttribute))
+                if ([Read(win,kAXTitleAttribute) hasPrefix:@"Parachute profile test"])
+                    return ![app terminate];
+            return 3;
+        }
         if ([op isEqual:@"watch"] && argc==6) return Watch(pid,atoi(argv[3]),atoi(argv[4]),atoi(argv[5]));
         if (argc==4 && [@[@"chrome-make",@"chrome-agent",@"chrome-background"] containsObject:op])
             return ChromeProbe(op,pid,atoi(argv[3]));
@@ -233,6 +242,36 @@ int main(int argc, const char **argv) {
             match = win;
         }
         if (!match) return 3;
+        if ([op isEqual:@"close-probe"] && [@(argv[3]) isEqual:@"Parachute Lab B"]) {
+            id button=Read(match,kAXCloseButtonAttribute);
+            return !button || AXUIElementPerformAction((__bridge AXUIElementRef)button,kAXPressAction)!=0;
+        }
+        if ([op isEqual:@"ax-probe"] && [@(argv[3]) hasPrefix:@"Parachute Lab B"]) {
+            AXUIElementSetAttributeValue((__bridge AXUIElementRef)app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+            usleep(250000);
+            NSMutableArray *pending=[NSMutableArray arrayWithObject:match], *results=[NSMutableArray new];
+            for (int i=0;pending.count && i<200;i++) {
+                id node=pending.lastObject;
+                [pending removeLastObject];
+                AXUIElementRef element=(__bridge AXUIElementRef)node;
+                NSString *role=Read(node,kAXRoleAttribute);
+                if ([@[@"AXWebArea",@"AXTextField",@"AXButton"] containsObject:role ?: @""]) {
+                    CFArrayRef parameterized=NULL, actions=NULL;
+                    AXUIElementCopyParameterizedAttributeNames(element,&parameterized);
+                    AXUIElementCopyActionNames(element,&actions);
+                    NSMutableDictionary *item=[@{@"role":role,
+                        @"parameterized":CFBridgingRelease(parameterized) ?: @[],
+                        @"actions":CFBridgingRelease(actions) ?: @[]} mutableCopy];
+                    if ([role isEqual:@"AXButton"] && [Read(node,kAXTitleAttribute) isEqual:@"Search synthetic"])
+                        item[@"press"]=@(AXUIElementPerformAction(element,kAXPressAction));
+                    [results addObject:item];
+                }
+                NSArray *children=Read(node,kAXChildrenAttribute);
+                if (children) [pending addObjectsFromArray:children];
+            }
+            Print(results);
+            return 0;
+        }
         if ([op isEqual:@"place"] && argc == 6) {
             CGPoint point = CGPointMake(atof(argv[4]), atof(argv[5]));
             AXValueRef v = AXValueCreate(kAXValueCGPointType,&point);

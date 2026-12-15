@@ -120,8 +120,10 @@ int main(int argc, const char **argv) {
         pid_t pid = atoi(argv[3]), front = atoi(argv[5]);
         CGWindowID wid = atoi(argv[4]);
         BOOL human = [op isEqual:@"human"];
-        if (mode < 0 || mode > 7 || pid < 2 || front < 2 || (mode == 0 ? pid != front : pid == front) ||
+        BOOL routeProbe=[op isEqual:@"route-probe"] && argc==9 && [@(argv[6]) isEqual:@"Parachute Route B"];
+        if (mode < 0 || mode > 7 || pid < 2 || front < 2 || (mode == 0 || routeProbe ? pid != front : pid == front) ||
             (human && mode != 0 && argc != 9)) return 2;
+        if ([op isEqual:@"route-probe"] && (!routeProbe || mode>3)) return 2;
         NSString *title = argc >= 9 ? @(argv[6]) : human ? @"Parachute Workspace Human Fixture" : @"Parachute Workspace Agent Fixture";
         CGRect box = Target(pid, wid, title);
         if (CGRectIsNull(box) || front != Front()) {
@@ -152,7 +154,10 @@ int main(int argc, const char **argv) {
         CGEventFlags flags = 0;
         CGKeyCode keys[48] = {0};
         NSString *unicode = nil;
-        if (human) {
+        if (routeProbe) {
+            keys[0]=kVK_ANSI_Q;
+            count=1;
+        } else if (human) {
             CGKeyCode alphabet[] = {18, 19, 20, 21, 23, 22};
             count = 48;
             for (NSUInteger i = 0; i < count; i++) keys[i] = alphabet[i % 6];
@@ -226,6 +231,7 @@ int main(int argc, const char **argv) {
             if (count) {
                 e = CGEventCreateKeyboardEvent(source, keys[i / 2], !(i % 2));
                 CGEventSetFlags(e, flags);
+                if (routeProbe) CGEventSetIntegerValueField(e,kCGKeyboardEventKeyboardType,40);
                 if (unicode) {
                     UniChar chars[1024];
                     [unicode getCharacters:chars range:NSMakeRange(0,unicode.length)];
@@ -244,7 +250,7 @@ int main(int argc, const char **argv) {
             }
             if (!e) { status = 4; break; }
             BOOL pointerEvent = !count;
-            BOOL rawKey = [op isEqual:@"unicode"] || argc == 10;
+            BOOL rawKey = [op isEqual:@"unicode"] || argc == 10 || routeProbe;
             Event(sky, e, pid, wid, (int)(pointerEvent || rawKey ? mode : MIN(mode, 2)), p,
                   i == 0 ? 2 : 3, [op isEqual:@"double"] && i >= 3 ? 2 : 1, group);
             CFRelease(e);

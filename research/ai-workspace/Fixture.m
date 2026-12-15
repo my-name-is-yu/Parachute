@@ -61,6 +61,16 @@ static void Row(NSString *kind, NSDictionary *fields) {
 }
 @end
 
+@interface RouteText : NSTextView
+@property(nonatomic, copy) NSString *role;
+@end
+@implementation RouteText
+- (void)keyDown:(NSEvent *)event {
+    Row(@"route-key",@{@"role":self.role,@"window":@(event.windowNumber),@"code":@(event.keyCode)});
+    [super keyDown:event];
+}
+@end
+
 @interface Fixture : NSObject <NSApplicationDelegate, NSTextViewDelegate>
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) NSWindow *child;
@@ -104,7 +114,11 @@ static void Row(NSString *kind, NSDictionary *fields) {
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     [self.window setFrameOrigin:NSMakePoint(NSMinX(area)+70, NSMinY(area)+80)];
     self.window.title = self.human ? @"Parachute Workspace Human Fixture" : @"Parachute Workspace Agent Fixture";
-    self.text = [[NSTextView alloc] initWithFrame:NSMakeRect(20, 20, 500, 55)];
+    if ([self.probe isEqual:@"key-routing"]) {
+        RouteText *a=[[RouteText alloc] initWithFrame:NSMakeRect(20,20,500,55)];
+        a.role=@"A";
+        self.text=a;
+    } else self.text = [[NSTextView alloc] initWithFrame:NSMakeRect(20, 20, 500, 55)];
     self.text.delegate = self;
     [self.window.contentView addSubview:self.text];
     if (!self.human) {
@@ -141,7 +155,23 @@ static void Row(NSString *kind, NSDictionary *fields) {
     Row(@"ready", @{@"pid": @(getpid()), @"wid": @(self.window.windowNumber),
         @"display": self.window.screen.deviceDescription[@"NSScreenNumber"] ?: @0});
     if (self.imeClient) [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(probeIME:) userInfo:nil repeats:NO];
-    if (self.probe) [NSTimer scheduledTimerWithTimeInterval:self.human ? .75 : 1.5 repeats:NO block:^(NSTimer *timer) {
+    if ([self.probe isEqual:@"key-routing"]) {
+        self.child=[[NSWindow alloc] initWithContentRect:NSMakeRect(NSMinX(area)+650,NSMinY(area)+80,280,140)
+            styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+        self.child.title=@"Parachute Route B";
+        RouteText *b=[[RouteText alloc] initWithFrame:NSMakeRect(10,10,250,70)];
+        b.role=@"B";
+        [self.child.contentView addSubview:b];
+        [self.child makeFirstResponder:b];
+        [self.child orderFrontRegardless];
+        Row(@"route-ready",@{@"wid":@(self.child.windowNumber),@"key":@(NSApp.keyWindow.windowNumber)});
+        [NSTimer scheduledTimerWithTimeInterval:.3 repeats:NO block:^(NSTimer *timer) {
+            NSEvent *event=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+                timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.child.windowNumber
+                context:nil characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:kVK_ANSI_X];
+            [NSApp postEvent:event atStart:NO];
+        }];
+    } else if (self.probe) [NSTimer scheduledTimerWithTimeInterval:self.human ? .75 : 1.5 repeats:NO block:^(NSTimer *timer) {
         if ([self.probe hasPrefix:@"yield:"]) {
             pid_t pid=(pid_t)[[self.probe substringFromIndex:6] intValue];
             NSRunningApplication *target=[NSRunningApplication runningApplicationWithProcessIdentifier:pid];
