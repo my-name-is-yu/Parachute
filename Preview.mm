@@ -5,43 +5,6 @@
 #import "Toast.h"
 #include "Layout.hpp"
 
-@implementation CameraView
-- (void)drawRect:(NSRect)rect {
-    [[NSColor colorWithWhite:0.09 alpha:1] setFill];
-    NSRectFill(rect);
-    NSString *label = [self.sourceName stringByAppendingString:@"  ·  Camera Off"];
-    NSDictionary *style = @{NSFontAttributeName:[NSFont systemFontOfSize:self.bounds.size.width / 20 weight:NSFontWeightMedium],
-                            NSForegroundColorAttributeName:NSColor.whiteColor};
-    NSSize size = [label sizeWithAttributes:style];
-    double y = NSMidY(self.bounds)-size.height/2;
-    if (self.detail.length) {
-        NSMutableParagraphStyle *centered = [NSMutableParagraphStyle new];
-        centered.alignment = NSTextAlignmentCenter;
-        // The card is always dark, so resolve the secondary label color for dark appearance.
-        __block NSColor *secondary = nil;
-        [[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua] performAsCurrentDrawingAppearance:^{
-            secondary = [NSColor colorWithCGColor:NSColor.secondaryLabelColor.CGColor];
-        }];
-        NSDictionary *small = @{NSFontAttributeName:[NSFont systemFontOfSize:MAX(11., self.bounds.size.width / 40)],
-                                NSForegroundColorAttributeName:secondary,
-                                NSParagraphStyleAttributeName:centered};
-        NSRect box = NSInsetRect(self.bounds, self.bounds.size.width / 10, 0);
-        box.size.height = ceil([self.detail boundingRectWithSize:box.size options:NSStringDrawingUsesLineFragmentOrigin
-            attributes:small].size.height);
-        double gap = size.height * .3;
-        box.origin.y = NSMidY(self.bounds) - (size.height + gap + box.size.height)/2;
-        y = NSMaxY(box) + gap;
-        [self.detail drawWithRect:box options:NSStringDrawingUsesLineFragmentOrigin attributes:small];
-    }
-    [label drawAtPoint:NSMakePoint(NSMidX(self.bounds)-size.width/2, y) withAttributes:style];
-}
-- (void)setDetail:(NSString *)detail {
-    if (detail == _detail || [detail isEqual:_detail]) return;
-    _detail = [detail copy];
-    self.needsDisplay = YES;
-}
-@end
-
 enum Mode { Hidden, Card, Icon };
 
 // Text on top of video, sized and filled like the glyph controls beside it.
@@ -107,7 +70,7 @@ static void fillOverlay(NSRect rect) {
 @property(weak) NSMenuItem *captureItem;
 @property Mode mode;
 @property NSRect area, cardFrame, iconFrame;
-@property CameraView *card;
+@property CameraView *display, *card;
 @property NSButton *fold, *hide, *stop, *settings;
 @property LiveBadge *badge;
 @property(weak) Toast *toast;
@@ -194,6 +157,7 @@ static void fillOverlay(NSRect rect) {
     _cardFrame = NSMakeRect(NSMaxX(_area)-w-12, NSMinY(_area)+12,w,w*9/16);
     _phone = phone;
     if (phone) _cardFrame.origin.y += _cardFrame.size.height + 12;
+    _display = display;
     _sourceName = display.sourceName;
     _menu = menu;
     _camera = [[Camera alloc] initWithDisplay:display menu:menu phone:phone];
@@ -229,6 +193,7 @@ static void fillOverlay(NSRect rect) {
     _panel.contentView = surface;
     _card = [[CameraView alloc] initWithFrame:surface.bounds];
     _card.sourceName = _sourceName;
+    _card.state = _camera.state;
     _card.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
     _card.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
     [surface addSubview:_card];
@@ -420,6 +385,7 @@ static void fillOverlay(NSRect rect) {
     if (_camera.state != CameraState::Live && _toast == Toast.current) [_toast close];
     [self showControls:!_hide.hidden];
     [self refreshFailure];
+    _display.state = _card.state = _camera.state;
 }
 - (void)onChange:(void (^)(void))handler {
     __weak Preview *weak = self;
