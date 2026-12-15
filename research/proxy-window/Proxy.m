@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import "Video.h"
 
 static id Read(AXUIElementRef element, NSString *name) {
     CFTypeRef result = NULL;
@@ -78,6 +79,7 @@ static NSRect WindowBounds(NSDictionary *row) {
 @property(nonatomic) AXObserverRef observer;
 @property(nonatomic) BOOL stopped;
 @property(nonatomic) NSUInteger nodes;
+@property(nonatomic) BOOL metrics;
 - (void)watch:(AXUIElementRef)element;
 - (void)unwatch:(AXUIElementRef)element;
 - (BOOL)valid;
@@ -231,7 +233,10 @@ static NSDictionary<NSString *, NSString *> *Selectors(void) {
         _observing = YES;
     }
     _checked = now;
-    if (changed) Log(@"branch-diff", @{@"depth": @(_depth), @"children": @(next.count)});
+    if (changed || _mirror.metrics)
+        Log(changed ? @"branch-diff" : @"branch-refresh",
+            @{@"depth": @(_depth), @"children": @(next.count), @"origin": @(_mirror.wid),
+              @"elapsedMs": @((NSProcessInfo.processInfo.systemUptime - now) * 1000)});
     return _cached;
 }
 - (void)invalidate {
@@ -427,38 +432,43 @@ static NSDictionary<NSString *, NSString *> *Selectors(void) {
 }
 @end
 
-int main(int argc, const char **argv) {
-    @autoreleasepool {
-        if (argc < 2 || !AXIsProcessTrusted()) {
-            fprintf(stderr, "usage: proxy WINDOW_ID [--pass-through] [--native-hit] [--test-input] [--first-mouse] [--app-click]\n");
-            return 2;
-        }
-        NSMutableSet *options = [NSMutableSet set];
-        for (int i = 2; i < argc; i++) [options addObject:@(argv[i])];
-        if (![options isSubsetOfSet:[NSSet setWithArray:@[@"--pass-through", @"--native-hit", @"--test-input", @"--first-mouse", @"--app-click"]]])
-            return 2;
-        if ([options containsObject:@"--app-click"] && ![options containsObject:@"--test-input"]) return 2;
-        char *end;
-        unsigned long idNumber = strtoul(argv[1], &end, 10);
-        if (end == argv[1] || *end || idNumber == 0 || idNumber > UINT32_MAX) return 2;
+@interface ProxySession : NSObject
+@property(nonatomic, strong) PassivePanel *panel;
+@property(nonatomic, strong) ProxyVideo *video;
+@property(nonatomic, strong) Mirror *mirror;
+- (void)close;
+@end
+@implementation ProxySession
+- (void)close {
+    [_video stop];
+    [_panel orderOut:nil];
+    _mirror.stopped = YES;
+    if (_mirror.observer) {
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(_mirror.observer), kCFRunLoopCommonModes);
+        CFRelease(_mirror.observer);
+        _mirror.observer = NULL;
+    }
+}
+@end
+
+static ProxySession *OpenProxy(CGWindowID wid, NSScreen *screen, NSSet *options) {
         Mirror *mirror = [Mirror new];
-        mirror.wid = (CGWindowID)idNumber;
+        mirror.wid = wid;
+        mirror.metrics = [options containsObject:@"--metrics"];
         NSDictionary *window = Window(mirror.wid);
         mirror.pid = [window[(__bridge NSString *)kCGWindowOwnerPID] intValue];
         NSRect frame = WindowBounds(window);
-        if (mirror.pid <= 1 || NSIsEmptyRect(frame) || ![window[(__bridge NSString *)kCGWindowLayer] isEqual:@0]) return 3;
+        if (mirror.pid <= 1 || NSIsEmptyRect(frame) || ![window[(__bridge NSString *)kCGWindowLayer] isEqual:@0]) return nil;
         mirror.app = CFBridgingRelease(AXUIElementCreateApplication(mirror.pid));
         AXUIElementSetMessagingTimeout(Ref(mirror.app), 0.15);
         for (id item in Read(Ref(mirror.app), @"AXWindows")) {
             if (!NSEqualRects(frame, Bounds(Ref(item)))) continue;
-            if (mirror.origin) return 3;
+            if (mirror.origin) return nil;
             mirror.origin = item;
         }
-        if (!mirror.origin) return 3;
+        if (!mirror.origin) return nil;
         ProxyApplication *application = (ProxyApplication *)[ProxyApplication sharedApplication];
         application.inputDiagnostics = [options containsObject:@"--test-input"];
-        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-        NSScreen *screen = NSScreen.screens.firstObject;
         NSRect display = screen.visibleFrame;
         CGFloat scale = MIN(0.8, MIN(NSWidth(display) * 0.44 / NSWidth(frame), NSHeight(display) * 0.7 / NSHeight(frame)));
         NSRect rect = NSMakeRect(NSMaxX(display) - NSWidth(frame) * scale - 25, NSMinY(display) + 30,
@@ -495,11 +505,71 @@ int main(int argc, const char **argv) {
         [panel orderFrontRegardless];
         Log(@"ready", @{@"pid": @(NSProcessInfo.processInfo.processIdentifier), @"wid": @(panel.windowNumber),
                          @"origin": @(mirror.wid), @"observerStatus": @(observation)});
-        [NSApp run];
-        if (observer) {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), kCFRunLoopCommonModes);
-            CFRelease(observer);
+        ProxySession *session = [ProxySession new];
+        session.panel = panel;
+        session.mirror = mirror;
+        if ([options containsObject:@"--video"]) {
+            BOOL metrics = mirror.metrics;
+            session.video = [[ProxyVideo alloc] initWithView:surface window:wid owner:mirror.pid
+                report:^(NSString *kind, NSDictionary *row) {
+                    if (metrics || ![kind isEqualToString:@"video-frame"]) {
+                        NSMutableDictionary *data = [row mutableCopy];
+                        data[@"origin"] = @(wid);
+                        Log(kind, data);
+                    }
+                }];
+            [session.video start];
         }
+        return session;
+}
+
+int main(int argc, const char **argv) {
+    @autoreleasepool {
+        if (argc < 2 || !AXIsProcessTrusted()) {
+            fprintf(stderr, "usage: proxy WINDOW_ID [--video] [--metrics] [--display=ID] [--also=WINDOW_ID] [--pass-through] [--native-hit] [--test-input] [--first-mouse] [--app-click]\n");
+            return 2;
+        }
+        NSMutableSet *options = [NSMutableSet set];
+        NSMutableArray<NSString *> *windows = [NSMutableArray arrayWithObject:@(argv[1])];
+        unsigned displayID = 0;
+        for (int i = 2; i < argc; i++) {
+            NSString *option = @(argv[i]);
+            if ([option hasPrefix:@"--also="]) [windows addObject:[option substringFromIndex:7]];
+            else if ([option hasPrefix:@"--display="]) displayID = (unsigned)[[option substringFromIndex:10] intValue];
+            else [options addObject:option];
+        }
+        if (![options isSubsetOfSet:[NSSet setWithArray:@[@"--video", @"--metrics", @"--pass-through", @"--native-hit",
+                                                        @"--test-input", @"--first-mouse", @"--app-click"]]]) return 2;
+        if ([options containsObject:@"--app-click"] && (![options containsObject:@"--test-input"] || windows.count != 1)) return 2;
+        [ProxyApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        NSScreen *screen = NSScreen.screens.firstObject;
+        if (displayID) {
+            screen = nil;
+            for (NSScreen *candidate in NSScreen.screens)
+                if ([candidate.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == displayID) screen = candidate;
+            if (!screen || CGDisplayIsInMirrorSet(displayID)) return 3;
+        }
+        NSMutableArray<ProxySession *> *sessions = [NSMutableArray array];
+        for (NSString *window in windows) {
+            char *end;
+            const char *identifier = window.UTF8String;
+            unsigned long wid = strtoul(identifier, &end, 10);
+            ProxySession *session = end != identifier && !*end && wid && wid <= UINT32_MAX ?
+                OpenProxy((CGWindowID)wid, screen, options) : nil;
+            if (!session) {
+                for (ProxySession *opened in sessions) [opened close];
+                return 3;
+            }
+            [sessions addObject:session];
+            if (sessions.count > 1) {
+                session.panel.title = [NSString stringWithFormat:@"Parachute AX Proxy %lu", (unsigned long)sessions.count];
+                NSPoint origin = session.panel.frame.origin;
+                [session.panel setFrameOrigin:NSMakePoint(origin.x - 200 * (sessions.count - 1), origin.y + 80)];
+            }
+        }
+        [NSApp run];
+        for (ProxySession *session in sessions) [session close];
     }
     return 0;
 }

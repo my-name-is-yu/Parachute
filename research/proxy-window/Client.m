@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <dlfcn.h>
 
 static id Read(id element, NSString *name) {
     CFTypeRef result = NULL;
@@ -73,10 +74,29 @@ static int TextProbe(id node, NSString *method, pid_t front) {
     return 2;
 }
 
+static int SpaceProbe(CGWindowID wid) {
+    void *sky = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY | RTLD_LOCAL);
+    if (!sky) return 3;
+    int (*connection)(void) = dlsym(sky, "CGSMainConnectionID");
+    CFArrayRef (*spaces)(int, uint32_t, CFArrayRef) = dlsym(sky, "SLSCopySpacesForWindows");
+    if (!connection || !spaces) { dlclose(sky); return 3; }
+    NSArray *assigned = CFBridgingRelease(spaces(connection(), 7, (__bridge CFArrayRef)@[@(wid)]));
+    NSArray *onScreen = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
+    BOOL visible = NO;
+    for (NSDictionary *row in onScreen)
+        if ([row[(__bridge NSString *)kCGWindowNumber] isEqual:@(wid)]) { visible = YES; break; }
+    NSData *result = [NSJSONSerialization dataWithJSONObject:@{@"spaces": assigned ?: @[], @"onScreen": @(visible)} options:0 error:NULL];
+    dlclose(sky);
+    printf("%s\n", [[NSString alloc] initWithData:result encoding:NSUTF8StringEncoding].UTF8String);
+    return assigned.count ? 0 : 4;
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc < 3 || !AXIsProcessTrusted()) return 2;
         NSString *mode = @(argv[1]), *target = @(argv[2]);
+        if ([mode isEqual:@"space-state"] && argc == 3)
+            return SpaceProbe((CGWindowID)strtoul(argv[2], NULL, 10));
         if ([mode isEqual:@"wid"]) {
             if (argc != 4) return 2;
             NSString *title = @(argv[3]);
@@ -118,6 +138,31 @@ int main(int argc, const char **argv) {
         }
         NSArray *windows = Read(app, @"AXWindows");
         id window = nil;
+        if ([mode isEqual:@"video-place"] && argc >= 4 &&
+            [[NSRunningApplication runningApplicationWithProcessIdentifier:target.intValue].bundleIdentifier isEqual:@"com.google.Chrome"]) {
+            NSString *placement = @(argv[3]);
+            BOOL fullscreen = [placement isEqual:@"enter-space"] || [placement isEqual:@"exit-space"];
+            NSString *fixture = fullscreen ? @"Parachute Takeover A" : @"Parachute Takeover B";
+            for (id item in windows) {
+                NSString *title = Read(item, @"AXTitle");
+                if (![title isEqual:fixture] && ![title hasPrefix:[fixture stringByAppendingString:@" - "]]) continue;
+                if (window) return 3;
+                window = item;
+            }
+            if (!window) return 3;
+            if (fullscreen && argc == 4) return !!Write(window, @"AXFullScreen", @([placement isEqual:@"enter-space"]));
+            if ([placement isEqual:@"front"] && argc == 4)
+                return !!AXUIElementPerformAction((__bridge AXUIElementRef)window, CFSTR("AXRaise"));
+            if ([placement isEqual:@"minimize"] && argc == 4) return !!Write(window, @"AXMinimized", @YES);
+            if ([placement isEqual:@"display"] && argc == 5) {
+                CGDirectDisplayID did = (CGDirectDisplayID)strtoul(argv[4], NULL, 10);
+                if (!CGDisplayIsActive(did) || CGDisplayIsMain(did) || CGDisplayIsInMirrorSet(did)) return 4;
+                CGRect bounds = CGDisplayBounds(did);
+                CGPoint position = CGPointMake(CGRectGetMinX(bounds) + 20, CGRectGetMinY(bounds) + 60);
+                return !!Write(window, @"AXPosition", CFBridgingRelease(AXValueCreate(kAXValueCGPointType, &position)));
+            }
+            return 2;
+        }
         if ([mode isEqual:@"find-origin"] && argc == 6) {
             for (id candidate in windows) if (Named(candidate, @(argv[3]))) window = candidate;
             BOOL found = Find(window, @(argv[4]), @(argv[5])) != nil;
