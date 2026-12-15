@@ -129,9 +129,9 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     output.alwaysDiscardsLateVideoFrames = YES;
     if (![session canAddOutput:output]) { [self fail:@"Cannot add video output"]; return; }
     [session addOutput:output];
-    // Preserve the built-in camera's native 420v. Without explicit dimensions
+    // Preserve native 420v on Mac and Continuity cameras. Without explicit dimensions
     // macOS can deliver 1080p even with the 720p session preset.
-    if (!isPhone && [session.sessionPreset isEqual:AVCaptureSessionPreset1280x720] &&
+    if ([session.sessionPreset isEqual:AVCaptureSessionPreset1280x720] &&
         CMFormatDescriptionGetMediaSubType(device.activeFormat.formatDescription) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange &&
         [output.availableVideoCVPixelFormatTypes containsObject:@(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)]) {
         output.videoSettings = @{
