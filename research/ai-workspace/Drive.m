@@ -102,7 +102,9 @@ static void Event(void *sky, CGEventRef e, pid_t pid, CGWindowID wid, int mode, 
         if (mode >= 3) {
             if (!stamp) exit(5);
             const uint32_t fields[] = {0, 1, 3, 7, 40, 51, 58, 91, 92};
-            const int64_t values[] = {phase, clicks, 0, 3, pid, wid, group, wid, wid};
+            const int64_t values[] = {phase, clicks, 0,
+                CGEventGetIntegerValueField(e,kCGMouseEventSubtype)==kCGEventMouseSubtypeTabletPoint ? 1 : 3,
+                pid, wid, group, wid, wid};
             for (NSUInteger i = 0; i < sizeof(fields)/sizeof(fields[0]); i++) stamp(e, fields[i], values[i]);
         }
         location(e, local.x, local.y);
@@ -120,10 +122,19 @@ int main(int argc, const char **argv) {
         pid_t pid = atoi(argv[3]), front = atoi(argv[5]);
         CGWindowID wid = atoi(argv[4]);
         BOOL human = [op isEqual:@"human"];
-        BOOL routeProbe=[op isEqual:@"route-probe"] && argc==9 && [@(argv[6]) isEqual:@"Parachute Route B"];
-        if (mode < 0 || mode > 7 || pid < 2 || front < 2 || (mode == 0 || routeProbe ? pid != front : pid == front) ||
+        BOOL routeProbe=[op isEqual:@"route-probe"] && (argc==9 || argc==10) && [@(argv[6]) isEqual:@"Parachute Route B"];
+        BOOL sameMouse=[op hasPrefix:@"same-"] && argc==10 &&
+            [@[@"Parachute Lab B",@"Parachute Route B"] containsObject:@(argv[6])];
+        if (mode < 0 || mode > 7 || pid < 2 || front < 2 || (mode == 0 || routeProbe || sameMouse ? pid != front : pid == front) ||
             (human && mode != 0 && argc != 9)) return 2;
         if ([op isEqual:@"route-probe"] && (!routeProbe || mode>3)) return 2;
+        NSString *variant = (sameMouse || (routeProbe && argc==10)) ? @(argv[9]) : @"";
+        if (sameMouse) {
+            if (mode<1 || mode>3 || ![@[@"plain",@"move",@"hover",@"tablet",@"hid-source",@"session-source"] containsObject:variant]) return 2;
+            op=[op substringFromIndex:5];
+            if (![@[@"click",@"drag",@"scroll",@"right"] containsObject:op]) return 2;
+        }
+        if (routeProbe && variant.length && (mode!=3 || ![variant isEqual:@"window-focus"])) return 2;
         NSString *title = argc >= 9 ? @(argv[6]) : human ? @"Parachute Workspace Human Fixture" : @"Parachute Workspace Agent Fixture";
         CGRect box = Target(pid, wid, title);
         if (CGRectIsNull(box) || front != Front()) {
@@ -168,11 +179,11 @@ int main(int argc, const char **argv) {
         } else if ([op isEqual:@"combo"] && argc==10) {
             if (!ParseCombo(@(argv[9]),keys,&flags)) return 2;
             count=1;
-        } else if ([op isEqual:@"drag"] && argc==10) {
+        } else if ([op isEqual:@"drag"] && argc==10 && !sameMouse) {
             char tail;
             if (sscanf(argv[9],"%lf,%lf%c",&dx,&dy,&tail)!=2 || !isfinite(dx) || !isfinite(dy)) return 2;
             if (!CGRectContainsPoint((CGRect){CGPointZero,box.size},CGPointMake(local.x+dx,local.y+dy))) return 3;
-        } else if ([op isEqual:@"scroll"] && argc==10) {
+        } else if ([op isEqual:@"scroll"] && argc==10 && !sameMouse) {
             char tail;
             if (sscanf(argv[9],"%d%c",&scroll,&tail)!=1 || scroll < -2000 || scroll > 2000 || !scroll) return 2;
         } else if ([op isEqual:@"ascii"] && argc == 10) {
@@ -205,9 +216,15 @@ int main(int argc, const char **argv) {
             count = 1;
         }
         if (!count && ![@[@"click", @"field", @"double", @"right", @"drag", @"scroll"] containsObject:op]) return 2;
-        CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
+        CGEventSourceStateID sourceID = [variant isEqual:@"hid-source"] ? kCGEventSourceStateHIDSystemState :
+            [variant isEqual:@"session-source"] ? kCGEventSourceStateCombinedSessionState : kCGEventSourceStatePrivate;
+        CGEventSourceRef source = CGEventSourceCreate(sourceID);
         if (!source) return 4;
         int focusStatus = -999;
+        if (routeProbe && variant.length) {
+            focusStatus = Focus(sky,pid,wid,YES);
+            usleep(50000);
+        }
         BOOL left = [op isEqual:@"click"] || [op isEqual:@"drag"] || (argc >= 9 && [op isEqual:@"field"]);
         BOOL prime = (mode == 4 || mode == 6) && left;
         if ((mode == 4 || mode == 5 || mode == 7) && (left || (argc >= 9 && count && !human))) {
@@ -219,6 +236,7 @@ int main(int argc, const char **argv) {
                            [op isEqual:@"scroll"] ? 2 : 3;
         int status = 0;
         for (NSUInteger i = 0; i < steps; i++) {
+            if (sameMouse && i==0 && ![@[@"move",@"hover"] containsObject:variant]) continue;
             if (Front() != front || !CGRectEqualToRect(Target(pid, wid, title), box)) { status = 3; break; }
             CGEventRef e;
             CGPoint p = local;
@@ -249,11 +267,14 @@ int main(int argc, const char **argv) {
                 CGEventSetIntegerValueField(e, kCGMouseEventClickState, [op isEqual:@"double"] && i >= 3 ? 2 : 1);
             }
             if (!e) { status = 4; break; }
+            if ([variant isEqual:@"tablet"])
+                CGEventSetIntegerValueField(e,kCGMouseEventSubtype,kCGEventMouseSubtypeTabletPoint);
             BOOL pointerEvent = !count;
             BOOL rawKey = [op isEqual:@"unicode"] || argc == 10 || routeProbe;
             Event(sky, e, pid, wid, (int)(pointerEvent || rawKey ? mode : MIN(mode, 2)), p,
                   i == 0 ? 2 : 3, [op isEqual:@"double"] && i >= 3 ? 2 : 1, group);
             CFRelease(e);
+            if (sameMouse && i==0 && [variant isEqual:@"hover"]) usleep(160000);
             if (prime && !i) {
                 CGPoint off = CGPointMake(-1, -1);
                 for (NSUInteger j = 0; j < 2 && Front() == front && CGRectEqualToRect(Target(pid, wid, title), box); j++) {

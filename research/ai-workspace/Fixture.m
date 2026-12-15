@@ -61,6 +61,30 @@ static void Row(NSString *kind, NSDictionary *fields) {
 }
 @end
 
+static void RouteWindowEvent(NSWindow *window, NSEvent *event) {
+    if (event.type == NSEventTypeKeyDown)
+        Row(@"route-window", @{@"wid":@(window.windowNumber), @"eventWindow":@(event.windowNumber),
+            @"key":@(window.isKeyWindow), @"code":@(event.keyCode)});
+}
+
+@interface RouteWindow : NSWindow
+@end
+@implementation RouteWindow
+- (void)sendEvent:(NSEvent *)event {
+    RouteWindowEvent(self,event);
+    [super sendEvent:event];
+}
+@end
+
+@interface RoutePanel : NSPanel
+@end
+@implementation RoutePanel
+- (void)sendEvent:(NSEvent *)event {
+    RouteWindowEvent(self,event);
+    [super sendEvent:event];
+}
+@end
+
 @interface RouteText : NSTextView
 @property(nonatomic, copy) NSString *role;
 @end
@@ -110,11 +134,12 @@ static void Row(NSString *kind, NSDictionary *fields) {
         if ([item.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == displayID) screen = item;
     if (!screen) exit(3);
     NSRect area = screen.visibleFrame;
-    self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(70, 80, 540, 320)
+    BOOL routing = [self.probe hasPrefix:@"key-routing"];
+    self.window = [routing ? [RouteWindow alloc] : [NSWindow alloc] initWithContentRect:NSMakeRect(70, 80, 540, 320)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     [self.window setFrameOrigin:NSMakePoint(NSMinX(area)+70, NSMinY(area)+80)];
     self.window.title = self.human ? @"Parachute Workspace Human Fixture" : @"Parachute Workspace Agent Fixture";
-    if ([self.probe isEqual:@"key-routing"]) {
+    if (routing) {
         RouteText *a=[[RouteText alloc] initWithFrame:NSMakeRect(20,20,500,55)];
         a.role=@"A";
         self.text=a;
@@ -155,14 +180,22 @@ static void Row(NSString *kind, NSDictionary *fields) {
     Row(@"ready", @{@"pid": @(getpid()), @"wid": @(self.window.windowNumber),
         @"display": self.window.screen.deviceDescription[@"NSScreenNumber"] ?: @0});
     if (self.imeClient) [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(probeIME:) userInfo:nil repeats:NO];
-    if ([self.probe isEqual:@"key-routing"]) {
-        self.child=[[NSWindow alloc] initWithContentRect:NSMakeRect(NSMinX(area)+650,NSMinY(area)+80,280,140)
+    if (routing) {
+        BOOL panel = [self.probe isEqual:@"key-routing-panel"];
+        self.child=[panel ? [RoutePanel alloc] : [RouteWindow alloc] initWithContentRect:NSMakeRect(NSMinX(area)+650,NSMinY(area)+80,280,140)
             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+        if (panel) ((NSPanel *)self.child).becomesKeyOnlyIfNeeded=YES;
         self.child.title=@"Parachute Route B";
+        for (NSString *name in @[NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification])
+            [nc addObserverForName:name object:self.child queue:nil usingBlock:^(NSNotification *note) {
+                Row(note.name,@{@"role":@"B"});
+            }];
         RouteText *b=[[RouteText alloc] initWithFrame:NSMakeRect(10,10,250,70)];
         b.role=@"B";
         [self.child.contentView addSubview:b];
         [self.child makeFirstResponder:b];
+        Canvas *canvas=[[Canvas alloc] initWithFrame:NSMakeRect(10,80,250,55)];
+        [self.child.contentView addSubview:canvas];
         [self.child orderFrontRegardless];
         Row(@"route-ready",@{@"wid":@(self.child.windowNumber),@"key":@(NSApp.keyWindow.windowNumber)});
         [NSTimer scheduledTimerWithTimeInterval:.3 repeats:NO block:^(NSTimer *timer) {
@@ -170,6 +203,7 @@ static void Row(NSString *kind, NSDictionary *fields) {
                 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.child.windowNumber
                 context:nil characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:kVK_ANSI_X];
             [NSApp postEvent:event atStart:NO];
+            if ([self.probe isEqual:@"key-routing-direct"]) [self.child sendEvent:event];
         }];
     } else if (self.probe) [NSTimer scheduledTimerWithTimeInterval:self.human ? .75 : 1.5 repeats:NO block:^(NSTimer *timer) {
         if ([self.probe hasPrefix:@"yield:"]) {

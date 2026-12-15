@@ -17,6 +17,73 @@ static void Print(id value) {
     fflush(stdout);
 }
 
+static id FindAX(id node, NSString *role, NSString *label, int depth) {
+    if ([Read(node,kAXRoleAttribute) isEqual:role] &&
+        (!label || [Read(node,kAXTitleAttribute) isEqual:label] || [Read(node,kAXDescriptionAttribute) isEqual:label]))
+        return node;
+    if (depth)
+        for (id child in Read(node,kAXChildrenAttribute)) {
+            id match=FindAX(child,role,label,depth-1);
+            if (match) return match;
+        }
+    return nil;
+}
+
+static int SameAX(id app, id window, NSString *action) {
+    AXError enhanced=AXUIElementSetAttributeValue((__bridge AXUIElementRef)window,CFSTR("AXEnhancedUserInterface"),kCFBooleanTrue);
+    AXError appEnhanced=AXUIElementSetAttributeValue((__bridge AXUIElementRef)app,CFSTR("AXEnhancedUserInterface"),kCFBooleanTrue);
+    id web=nil;
+    for (int i=0;i<12 && !web;i++) {
+        web=FindAX(window,@"AXWebArea",nil,12);
+        if (!web) usleep(90000);
+    }
+    id field=FindAX(web,@"AXTextField",@"Synthetic draft",8);
+    id button=FindAX(web,@"AXButton",@"Search synthetic",8);
+    CFArrayRef webParams=NULL, fieldParams=NULL, fieldActions=NULL;
+    if (web) AXUIElementCopyParameterizedAttributeNames((__bridge AXUIElementRef)web,&webParams);
+    if (field) {
+        AXUIElementCopyParameterizedAttributeNames((__bridge AXUIElementRef)field,&fieldParams);
+        AXUIElementCopyActionNames((__bridge AXUIElementRef)field,&fieldActions);
+    }
+    NSArray *wp=CFBridgingRelease(webParams) ?: @[], *fp=CFBridgingRelease(fieldParams) ?: @[];
+    NSArray *fa=CFBridgingRelease(fieldActions) ?: @[];
+    AXError status=kAXErrorNoValue;
+    id label=nil;
+    if (web && field && [@[@"value",@"selected",@"replace",@"insert"] containsObject:action]) {
+        AXUIElementRef element=(__bridge AXUIElementRef)field;
+        if ([action isEqual:@"value"] || [action isEqual:@"selected"])
+            status=AXUIElementSetAttributeValue(element,[action isEqual:@"value"] ? kAXValueAttribute : kAXSelectedTextAttribute,CFSTR("synthetic AX"));
+        else {
+            NSString *name=[action isEqual:@"replace"] ? @"AXReplaceRangeWithText" : @"AXInsertText";
+            if (![fp containsObject:name] && [wp containsObject:name]) element=(__bridge AXUIElementRef)web;
+            if ([fp containsObject:name] || [wp containsObject:name]) {
+                CFTypeRef returned=NULL;
+                CFRange range=CFRangeMake(0,0);
+                id rangeValue=CFBridgingRelease(AXValueCreate(kAXValueCFRangeType,&range));
+                id parameter=[action isEqual:@"replace"] ?
+                    @{@"AXReplacementRange":rangeValue,@"AXReplacementText":@"synthetic AX"} : @"synthetic AX";
+                status=AXUIElementCopyParameterizedAttributeValue(element,(__bridge CFStringRef)name,
+                    (__bridge CFTypeRef)parameter,&returned);
+                if (returned) CFRelease(returned);
+            }
+        }
+    } else if ([action isEqual:@"submit"] && button) {
+        status=AXUIElementPerformAction((__bridge AXUIElementRef)button,kAXPressAction);
+    } else if ([action isEqual:@"reload"]) {
+        id toolbar=FindAX(window,@"AXToolbar",nil,8);
+        id reload=FindAX(toolbar,@"AXButton",@"Reload this page",8);
+        if (reload) status=AXUIElementPerformAction((__bridge AXUIElementRef)reload,kAXPressAction);
+        label=@(reload!=nil);
+    } else if ([action isEqual:@"cancel"] && web) {
+        status=AXUIElementPerformAction((__bridge AXUIElementRef)window,kAXCancelAction);
+    }
+    Print(@{@"windowEnhanced":@(enhanced),@"appEnhanced":@(appEnhanced),@"web":@(web!=nil),@"field":@(field!=nil),
+        @"button":@(button!=nil),@"webParams":wp,@"fieldParams":fp,@"fieldActions":fa,
+        @"status":@(status),@"labelFound":label ?: NSNull.null,
+        @"token":@([Read(field,kAXValueAttribute) isEqual:@"synthetic AX"])});
+    return 0;
+}
+
 static pid_t SLPSFront(int (*get)(ProcessSerialNumber *)) {
     ProcessSerialNumber front={0};
     pid_t pid=-1;
@@ -242,6 +309,8 @@ int main(int argc, const char **argv) {
             match = win;
         }
         if (!match) return 3;
+        if ([op isEqual:@"same-ax"] && argc==5 && [@(argv[3]) isEqual:@"Parachute Lab B"])
+            return SameAX(app,match,@(argv[4]));
         if ([op isEqual:@"close-probe"] && [@(argv[3]) isEqual:@"Parachute Lab B"]) {
             id button=Read(match,kAXCloseButtonAttribute);
             return !button || AXUIElementPerformAction((__bridge AXUIElementRef)button,kAXPressAction)!=0;
