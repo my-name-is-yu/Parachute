@@ -21,7 +21,6 @@ enum Grip { Move, Corner, Side, Edge };
 
 // The panel is larger than the visible preview so edges are easy to grab.
 static const double pad = 6, edgeGrip = 10, cornerGrip = 22;
-static const double cardRadius = 13, iconRadius = 24;
 // Self-tests apply every change at once and never touch saved positions.
 static BOOL instant = NO;
 
@@ -340,7 +339,7 @@ static NSImage *controlGlyph(BOOL close) {
     _body.wantsLayer = YES;
     _body.layer.masksToBounds = YES;
     _body.layer.cornerCurve = kCACornerCurveContinuous;
-    _body.layer.cornerRadius = cardRadius;
+    _body.layer.cornerRadius = layout::cornerRadius(_cardFrame.size.height);
     _body.layer.borderWidth = 1;
     _body.layer.borderColor = [NSColor colorWithWhite:1 alpha:.24].CGColor;
     _body.layer.backgroundColor = [NSColor colorWithWhite:.11 alpha:.96].CGColor;
@@ -398,7 +397,15 @@ static NSImage *controlGlyph(BOOL close) {
 - (void)foldCard:(id)sender { [self show:Icon]; }
 - (void)hideCard:(id)sender { [self show:Hidden]; }
 - (NSRect)shown { return NSInsetRect(_panel.frame,pad,pad); }
-- (void)place:(NSRect)frame { [_panel setFrame:NSInsetRect(frame,-pad,-pad) display:YES]; }
+- (void)place:(NSRect)frame {
+    [_panel setFrame:NSInsetRect(frame,-pad,-pad) display:YES];
+    [self updateCorners];
+}
+// Corners grow with the card and become a circle as it turns into an icon.
+- (void)updateCorners {
+    double h = NSHeight(self.shown), card = layout::cornerRadius(h);
+    _body.layer.cornerRadius = MIN(card + (h/2-card)*self.iconness, h/2);
+}
 - (NSRect)occupied {
     if (!_panel.visible || _mode == Hidden) return NSZeroRect;
     return _mode == Card ? _cardFrame : _iconFrame;
@@ -408,7 +415,7 @@ static NSImage *controlGlyph(BOOL close) {
 - (void)morph:(double)icon {
     _card.alphaValue = 1-icon;
     _glyph.alphaValue = icon;
-    _body.layer.cornerRadius = cardRadius + (iconRadius-cardRadius)*icon;
+    [self updateCorners];
 }
 - (void)stopMotion {
     [_motion invalidate];
@@ -773,6 +780,17 @@ static NSImage *controlGlyph(BOOL close) {
     return (fabs(NSMinX(r)-NSMinX(a)) < .01 || fabs(NSMaxX(r)-NSMaxX(a)) < .01) &&
            (fabs(NSMinY(r)-NSMinY(a)) < .01 || fabs(NSMaxY(r)-NSMaxY(a)) < .01);
 }
+// Whether this preview's window is in front of the other's on screen.
+- (BOOL)isAbove:(Preview *)other {
+    NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly,kCGNullWindowID));
+    NSUInteger mine = NSNotFound, theirs = NSNotFound;
+    for (NSUInteger i=0; i<list.count; i++) {
+        NSInteger number = [list[i][(id)kCGWindowNumber] integerValue];
+        if (number == _panel.windowNumber) mine = i;
+        if (number == other.panel.windowNumber) theirs = i;
+    }
+    return mine != NSNotFound && theirs != NSNotFound && mine < theirs;
+}
 + (BOOL)testLayout {
     CGRect area = CGRectMake(0,0,1000,700), card = CGRectMake(600,100,320,180);
     // A flick up from the lower right lands in the upper right, ignoring a small sideways drift.
@@ -815,6 +833,8 @@ static NSImage *controlGlyph(BOOL close) {
     CGRect wide = CGRectMake(0,0,1400,600), right = CGRectMake(828,12,560,315);
     CGRect side = layout::avoid(right,right,wide);
     if (CGRectIntersectsRect(side,right) || CGRectGetMinY(side) != 12 || !CGRectContainsRect(wide,side)) return NO;
+    // Corners grow with the card, within limits.
+    if (std::fabs(layout::cornerRadius(180)-21.6) > 1e-9 || layout::cornerRadius(100) != 16 || layout::cornerRadius(400) != 30) return NO;
     // Pinches settle on the nearer size, by ratio.
     if (layout::detent(400) != layout::smallWidth || layout::detent(450) != layout::largeWidth) return NO;
     // A spring that starts with the throw's speed moves ahead of one that starts at rest.
@@ -974,12 +994,13 @@ static NSImage *controlGlyph(BOOL close) {
     NSRect a = self.shown, b = other.shown;
     ok = ok && _mode == Icon && other.mode == Icon && _behind && !other.behind &&
         NSMaxX(b) == NSMaxX(_area)-layout::margin && NSMinY(b) == NSMinY(_area)+layout::margin &&
-        NSEqualRects(a,NSOffsetRect(b,0,layout::pileOffset)) && other.panel.orderedIndex < _panel.orderedIndex;
+        NSEqualRects(a,NSOffsetRect(b,0,layout::pileOffset)) && [other isAbove:self];
     // Dragging the pile carries both icons.
     [other dragFrom:NSMakePoint(24,24) by:NSMakePoint(-NSWidth(_area),NSHeight(_area))];
     ok = ok && NSMinX(other.shown) == NSMinX(_area)+layout::margin && NSMaxY(other.shown) == NSMaxY(_area)-layout::margin &&
         NSEqualRects(self.shown,NSOffsetRect(other.shown,0,-layout::pileOffset));
-    if (!ok) NSLog(@"Pile failed: %@ %@ -> %@ %@", NSStringFromRect(a), NSStringFromRect(b),
+    if (!ok) NSLog(@"Pile failed (%d %d %d): %@ %@ -> %@ %@", _behind, other.behind, [other isAbove:self],
+                   NSStringFromRect(a), NSStringFromRect(b),
                    NSStringFromRect(self.shown), NSStringFromRect(other.shown));
     // Opening the front icon brings the one behind forward.
     [other show:Card];

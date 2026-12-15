@@ -63,6 +63,8 @@ inline CGRect avoid(CGRect rect, CGRect other, CGRect area) {
         if (!CGRectIntersectsRect(c, other)) return c;
     return order[0];
 }
+// Generous, size-relative corners for a card (drawn with the continuous corner curve).
+inline double cornerRadius(double height) { return std::clamp(height*.12, 16., 30.); }
 // Icons gather in one pile: the one behind peeks out a little toward the screen middle.
 inline CGRect behind(CGRect front, CGRect area) {
     const bool top = CGRectGetMidY(front) > CGRectGetMidY(area);
