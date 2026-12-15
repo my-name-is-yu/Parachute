@@ -9,7 +9,7 @@ import subprocess
 import threading
 import time
 
-from run import ROOT, child, invoke, records, spans, wait_for
+from run import FIXTURE, PROBE, ROOT, child, invoke, records, spans, wait_for
 
 BIN = ROOT / ".work/takeover"
 CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -93,6 +93,8 @@ def experiment(out, pid, mode, method):
         wait_for(out / "watch.jsonl", lambda r: r["kind"] == "watch")
         if mode == "enable":
             status = invoke(out / "agent.jsonl", BIN, mode, pid, method, timeout=6)
+        elif mode == "key-control":
+            status = invoke(out / "agent.jsonl", BIN, mode, pid, method)
         elif mode == "inputs":
             with ExitStack() as stack:
                 if method in ("tap-listen", "tap-rewrite"):
@@ -110,10 +112,131 @@ def experiment(out, pid, mode, method):
     page = rows(out / "page.jsonl")
     a = max((r for r in page if r["role"] == "A"), key=lambda r: r["seq"])
     b = max((r for r in page if r["role"] == "B"), key=lambda r: r["seq"])
-    print(f"{out.name} status={status} web={any(r.get('web') for r in agent)} "
-          f"A={a.get('human', '')} B={ {key: b.get(key) for key in ('clicks', 'scroll', 'value', 'caret', 'editable', 'model')} }",
-          flush=True)
+    keys = [f"{r['role']}:{r['testKey']}" for r in page if r.get("testKey") not in (None, "other")]
+    result = {"status": status, "aText": a.get("human", ""), "keys": keys,
+              "b": {key: b.get(key) for key in ("clicks", "scroll", "value", "caret", "editable", "model",
+                                                 "submissions", "shortcuts", "active", "focused")}}
+    if mode == "enable":
+        result["web"] = any(r.get("web") for r in agent)
+    elif mode == "inputs":
+        samples = [r for r in rows(out / "watch.jsonl") if agent and r["t"] >= agent[0]["t"]]
+        result["aFocusMaintained"] = bool(samples) and all(r["aFocused"] for r in samples)
+    (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(out.name, json.dumps(result, ensure_ascii=False), flush=True)
     return status
+
+
+def move_experiment(out, pid, method):
+    with ExitStack() as stack:
+        display = None
+        if method not in ("ax-local", "display-add"):
+            stack.enter_context(child(out / "display.jsonl", ROOT / ".work/takeover-display"))
+            display = wait_for(out / "display.jsonl", lambda r: r["kind"] == "virtual")
+            time.sleep(0.5)
+            if invoke(out / "virtual-layout.jsonl", BIN, "layout", pid) != 0:
+                raise RuntimeError("layout failed")
+        if invoke(out / "preflight.jsonl", BIN, "identify", pid) != 0:
+            raise RuntimeError("movement preflight failed")
+        identity = rows(out / "preflight.jsonl")[-1]
+        bx, by, bw, _ = identity["bFrame"]
+        other = []
+        if method == "ax-separate":
+            stack.enter_context(child(out / "external.jsonl", FIXTURE, "A"))
+            fixture = wait_for(out / "external.jsonl", lambda r: r["kind"] == "ready")
+            wait_for(out / "external.jsonl", lambda r: r["kind"] == "ui" and r["key"])
+            other = [str(fixture["pid"]), str(fixture["wid"])]
+        stack.enter_context(child(out / "watch.jsonl", BIN, "move-watch", pid, *other))
+        initial = wait_for(out / "watch.jsonl", lambda r: r["kind"] == "watch" and r["aFocused"])
+        human = stack.enter_context(child(out / "human.jsonl", BIN, "human", pid, *other))
+        begin = wait_for(out / "human.jsonl", lambda r: r["kind"] == "human-key" and r["i"] == 3)
+        coords = [bx - 70, by + 80] if method.startswith("ax-local") or display is None else [
+            display["x"] + (display["width"] - bw) / 2, display["y"] + 45]
+        route = "ax" if method.startswith("ax-") else "display-only" if method == "display-add" else method
+        extra = [method.removeprefix("ax-")] if method in ("ax-restore-focus", "ax-restore-key", "ax-enforce-focus") else []
+        try:
+            if method == "display-add":
+                stack.enter_context(child(out / "display.jsonl", ROOT / ".work/takeover-display"))
+                wait_for(out / "display.jsonl", lambda r: r["kind"] == "virtual")
+            status = invoke(out / "agent.jsonl", BIN, "move-probe", pid, route, *map(str, coords), *extra, timeout=5)
+            human_status = human.wait(timeout=6)
+            time.sleep(0.2)
+        finally:
+            logs = rows(out / "agent.jsonl")
+            start = next((r for r in logs if r["kind"] == "move-probe-start"), {})
+            end = next((r for r in logs if r["kind"] == "move-probe-end"), {})
+            if start and start.get("bCG") != end.get("bCG"):
+                invoke(out / "restore-fallback.jsonl", BIN, "restore", pid, str(identity["b"]),
+                       *map(str, identity["bFrame"]), timeout=4)
+    agent = rows(out / "agent.jsonl")
+    human = rows(out / "human.jsonl")
+    watch = [r for r in rows(out / "watch.jsonl") if r["t"] >= begin["t"]]
+    settled = next(r for r in agent if r["kind"] == "move-probe-settled")
+    end = next(r for r in agent if r["kind"] == "move-probe-end")
+    first_bad = next((r for r in watch if not r["aFocused"]), {})
+    a = None
+    if other:
+        a = next(r for r in reversed(rows(out / "external.jsonl")) if r["kind"] == "ui")
+    else:
+        a = max((r for r in rows(out / "page.jsonl") if r["role"] == "A"), key=lambda r: r["seq"])
+    result = {"method": method, "status": status, "moveStatus": settled["status"], "aFocusedAtSettle": settled["aFocused"],
+              "aObservedKeyLoss": bool(first_bad), "bFocusAtFirstLoss": first_bad.get("focusedWindow") == "B",
+              "aKeys": sum(r["kind"] == "human-key" for r in human), "aReceived": len(a.get("human", a.get("value", ""))),
+              "humanStatus": human_status, "frontChanged": any(r["front"] != initial["front"] for r in watch),
+              "pointerChanged": any((r["x"], r["y"]) != (initial["x"], initial["y"]) for r in watch),
+              "orderChanged": any(r["z"] != initial["z"] for r in watch),
+              "maxGapMs": round(max((r["t"] - l["t"] for l, r in zip(watch, watch[1:])), default=0) / 1e6, 3),
+              "observedKeyLossMs": spans(watch, lambda r: not r["aFocused"]),
+              "bOriginal": start["bCG"], "bAtSettle": settled["bCG"], "bRestored": end["bCG"] == start["bCG"]}
+    if other:
+        result["aFocusedAtSettle"] = min(watch, key=lambda r: abs(r["t"] - settled["t"]))["aFocused"]
+    (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(out.name, json.dumps(result), flush=True)
+
+
+def appkit_move(out):
+    out.mkdir()
+    with ExitStack() as stack:
+        def launch(log, *cmd):
+            return stack.enter_context(child(out / log, *cmd))
+        launch("display.jsonl", ROOT / ".work/takeover-display")
+        display = wait_for(out / "display.jsonl", lambda r: r["kind"] == "virtual")
+        launch("fixture.jsonl", FIXTURE, "same")
+        ready = {role: wait_for(out / "fixture.jsonl", lambda r: r["kind"] == "ready" and r["role"] == role)
+                 for role in ("A", "B")}
+        a, b = ready["A"], ready["B"]
+        wait_for(out / "fixture.jsonl", lambda r: r["kind"] == "ui" and r["role"] == "A" and r["key"])
+        launch("watch.jsonl", PROBE, "observe", str(a["wid"]), str(b["wid"]), "5")
+        wait_for(out / "watch.jsonl", lambda r: r["kind"] == "sample")
+        human = launch("human.jsonl", PROBE, "human", str(a["pid"]), str(a["wid"]), str(b["wid"]), *map(str, a["entry"]))
+        first = wait_for(out / "human.jsonl", lambda r: r["kind"] == "human-send")
+        time.sleep(.15)
+        dest = [display["x"] + 100, display["y"] + 100]
+        def move(log, target):
+            return invoke(out / log, ROOT / ".work/display-probe", "move", str(b["pid"]), str(b["wid"]), *map(str, target))
+        try:
+            status = move("move.jsonl", dest)
+            time.sleep(.2)
+            dx, dy = (dest[i] - b["frame"][i] for i in range(2))
+            invoke(out / "moved.jsonl", ROOT / ".work/display-probe", "capture", str(b["pid"]), str(b["wid"]),
+                   str(b["clock"][0] + dx), str(b["clock"][1] + dy), timeout=8)
+        finally:
+            move("restore.jsonl", b["frame"][:2])
+        invoke(out / "restored.jsonl", ROOT / ".work/display-probe", "capture", str(b["pid"]), str(b["wid"]),
+               *map(str, b["clock"]), timeout=8)
+        human_status = human.wait(timeout=5)
+    trace = rows(out / "fixture.jsonl")
+    typing = [r for r in rows(out / "human.jsonl") if r.get("event") == 10]
+    a_states = [r for r in trace if r["kind"] == "ui" and r["role"] == "A"]
+    b_states = [r for r in trace if r["kind"] == "ui" and r["role"] == "B"]
+    moved = next((r for r in rows(out / "moved.jsonl") if r["kind"] == "capture"), {})
+    restored = next((r for r in rows(out / "restored.jsonl") if r["kind"] == "capture"), {})
+    result = {"status": status, "humanStatus": human_status, "aTyped": len(typing),
+              "aReceived": len(a_states[-1]["value"]), "aLostKey": any(not r["key"] for r in a_states if r["t"] > first["t"]),
+              "bGainedKey": any(r["key"] for r in b_states if r["t"] > first["t"]),
+              "moved": [moved.get("x"), moved.get("y")] == dest,
+              "restored": [restored.get("x"), restored.get("y")] == b["frame"][:2]}
+    (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(out.name, json.dumps(result), flush=True)
 
 
 def takeover(out, pid, virtual, by_id, expect_handoff, experiment_active_move):
@@ -201,8 +324,14 @@ def main():
     parser.add_argument("--enable", nargs="+", choices=["baseline", "enhanced", "manual", "observer", "observer-manual"])
     parser.add_argument("--inputs", nargs="+", choices=["ax", "focus", "selection", "scroll", "press", "confirm",
                                                        "key", "key-fields", "tap-listen", "tap-rewrite",
-                                                       "cua", "cua-no-focus", "cua-no-primer"])
+                                                       "cua", "cua-no-focus", "cua-no-primer", "focus-key", "make-key",
+                                                       "submit", "field-confirm", "tab-focus", "enter", "tab", "shortcut", "ax-japanese"])
+    parser.add_argument("--key-control", nargs="+", choices=["enter", "tab", "shortcut"])
     parser.add_argument("--takeover", type=int, metavar="REPS")
+    parser.add_argument("--move-probe", nargs="+", choices=["display-only", "display-add", "ax-local", "ax-local-with-display",
+                                                           "ax-cross", "ax-separate", "ax-restore-focus", "ax-restore-key", "ax-enforce-focus",
+                                                           "sl", "cgs", "appkit"])
+    parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--virtual", action="store_true")
     parser.add_argument("--experiment-active-move", action="store_true")
     parser.add_argument("--expect-handoff", action="store_true")
@@ -210,11 +339,11 @@ def main():
     parser.add_argument("--runtime-ax", action="store_true")
     parser.add_argument("--allow-synthetic-hid", action="store_true")
     args = parser.parse_args()
-    if sum(mode is not None for mode in (args.enable, args.inputs, args.takeover)) != 1:
-        parser.error("choose --enable, --inputs or --takeover REPS")
-    if (args.inputs or args.takeover is not None) and not args.allow_synthetic_hid:
+    if sum(mode is not None for mode in (args.enable, args.inputs, args.takeover, args.move_probe, args.key_control)) != 1:
+        parser.error("choose --enable, --inputs, --key-control, --takeover REPS or --move-probe")
+    if (args.inputs or args.takeover is not None or args.move_probe or args.key_control) and not args.allow_synthetic_hid:
         parser.error("input trials require --allow-synthetic-hid on an idle test desktop")
-    if args.takeover is not None and args.takeover < 1:
+    if (args.takeover is not None and args.takeover < 1) or args.reps < 1:
         parser.error("REPS must be positive")
     if (args.virtual or args.expect_handoff) and args.takeover is None:
         parser.error("--virtual and --expect-handoff require --takeover")
@@ -223,9 +352,18 @@ def main():
     if args.runtime_ax and (args.force_ax or args.enable):
         parser.error("--runtime-ax is a separate normal-launch condition")
     args.out.mkdir(parents=True, exist_ok=False)
-    for mode, methods in (("enable", args.enable), ("inputs", args.inputs)):
+    for mode, methods in (("enable", args.enable), ("inputs", args.inputs), ("key-control", args.key_control)):
         for method in methods or []:
-            trial(args.out / method, lambda out, pid: experiment(out, pid, mode, method), args.force_ax, args.runtime_ax)
+            for i in range(args.reps):
+                name = method if args.reps == 1 else f"{method}-{i + 1}"
+                trial(args.out / name, lambda out, pid: experiment(out, pid, mode, method), args.force_ax, args.runtime_ax)
+    for method in args.move_probe or []:
+        for i in range(args.reps):
+            out = args.out / f"{method}-{i + 1}"
+            if method == "appkit":
+                appkit_move(out)
+            else:
+                trial(out, lambda run_out, pid: move_experiment(run_out, pid, method), args.force_ax, args.runtime_ax)
     if args.takeover:
         passed = [trial(args.out / f"takeover-{i + 1}", lambda out, pid: takeover(
             out, pid, args.virtual, i % 2 == 0, args.expect_handoff, args.experiment_active_move),

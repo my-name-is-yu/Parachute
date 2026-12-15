@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 import Darwin
 
 private let titleA = "Parachute Takeover A"
@@ -154,9 +155,14 @@ private struct ChromePair {
 
     func state(_ a: Int, _ b: Int) -> [String: Any] {
         let pointer = CGEvent(source: nil)?.location ?? .zero
-        return ["front": front(), "aFocused": humanFocus(a, b), "z": topAmong([a, b]),
-                "x": pointer.x, "y": pointer.y,
-                "focusedWindow": focusedWindow(app).flatMap { attr("AXTitle", of: $0) }?.hasPrefix(titleB) == true ? "B" : "not-B"]
+        let name = focusedWindow(app).flatMap { attr("AXTitle", of: $0) }
+        let frontPID = front()
+        let order = topAmong([a, b])
+        let isA = name == titleA || name?.hasPrefix(titleA + " - ") == true
+        return ["front": frontPID, "aFocused": frontPID == pid && order.first == a && isA, "z": order,
+                "x": pointer.x, "y": pointer.y, "focusedWindow": name.map {
+                    isA ? "A" : $0.hasPrefix(titleB) ? "B" : "other"
+                } ?? "unavailable"]
     }
 
     func age() -> Double {
@@ -220,6 +226,40 @@ struct Takeover {
         _ = NSApplication.shared
         _ = NSScreen.screens
         let args = Array(CommandLine.arguments.dropFirst())
+        if args == ["ime-env"] {
+            let enabled = TISCreateInputSourceList([kTISPropertyInputSourceIsEnabled: true] as CFDictionary,
+                                                   false).takeRetainedValue() as NSArray
+            let ids = enabled.compactMap { source -> String? in
+                guard let pointer = TISGetInputSourceProperty((source as! TISInputSource), kTISPropertyInputSourceID)
+                else { return nil }
+                return Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String
+            }
+            emit("ime-env", ["enabled": ids])
+            return
+        }
+        if args == ["sky-move-self"] {
+            guard NSApplication.shared.setActivationPolicy(.accessory) else { exit(3) }
+            let panel = NSPanel(contentRect: CGRect(x: 120, y: 120, width: 240, height: 180),
+                                styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.orderFrontRegardless()
+            defer { panel.orderOut(nil) }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            let id = panel.windowNumber
+            guard let start = windowFrame(id, pid: getpid()) else {
+                emit("refused", ["reason": "self-move panel not visible", "id": id])
+                exit(3)
+            }
+            for symbol in ["SLSMoveWindow", "CGSMoveWindow"] {
+                guard let origin = windowFrame(id, pid: getpid())?.origin else { exit(3) }
+                let destination = CGPoint(x: origin.x + 50, y: origin.y + 50)
+                let status = skyMove(UInt32(id), destination, symbol: symbol)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+                let actual = windowFrame(id, pid: getpid())?.origin
+                emit("sky-move-self", ["symbol": symbol, "status": status ?? -1, "moved": actual == destination])
+            }
+            _ = skyMove(UInt32(id), start.origin, symbol: "SLSMoveWindow")
+            return
+        }
         guard args.count >= 2, let pid = Int32(args[1]), let pair = ChromePair(pid),
               let aWindow = pair.window(titleA), let bWindow = pair.window(titleB) else {
             emit("refused", ["reason": "requires Chrome AX and two unique Parachute fixture windows"])
@@ -256,20 +296,43 @@ struct Takeover {
         case "enable":
             guard args.count == 3 else { exit(2) }
             enable(pair, bWindow, args[2])
-        case "watch":
+        case "watch", "move-watch":
+            let watchMove = args[0] == "move-watch"
+            guard args.count == 2 || (watchMove && args.count == 4 && Int32(args[2]) != nil && Int(args[3]) != nil) else { exit(2) }
+            let otherPID = args.count == 4 ? Int32(args[2])! : nil
+            let otherID = args.count == 4 ? Int(args[3])! : nil
+            if let otherPID, let otherID, !labWindow(otherPID, otherID) { exit(3) }
             let deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 10_000_000_000
             while clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline {
-                emit("watch", pair.state(a, b))
+                var state = pair.state(a, b)
+                if let otherPID, let otherID {
+                    state["aFocused"] = fixtureAIsKey(otherPID, otherID, b)
+                    state["z"] = topAmong([otherID, b])
+                }
+                if watchMove {
+                    state["bAX"] = rect(bWindow).map { [$0.minX, $0.minY, $0.width, $0.height] } ?? []
+                    state["bCG"] = windowFrame(b, pid: pid).map { [$0.minX, $0.minY, $0.width, $0.height] } ?? []
+                }
+                emit("watch", state)
                 usleep(5_000)
             }
         case "tap":
             guard args.count == 3, ["tap-listen", "tap-rewrite"].contains(args[2]), CGPreflightListenEventAccess(),
                   tapKeys(pid: pid, window: b, rewrite: args[2] == "tap-rewrite") else { exit(4) }
         case "human":
-            guard CGPreflightPostEventAccess() else { exit(3) }
+            guard CGPreflightPostEventAccess(), args.count == 2 ||
+                    (args.count == 4 && Int32(args[2]) != nil && Int(args[3]) != nil) else { exit(3) }
+            let fixture = args.count == 4 ? (Int32(args[2])!, Int(args[3])!) : nil
+            if let (externalPID, externalID) = fixture, !labWindow(externalPID, externalID) { exit(3) }
             let source = CGEventSource(stateID: .privateState)
             for i in 0..<48 {
-                guard pair.humanFocus(a, b) else { emit("human-stop", ["count": i]); exit(4) }
+                let isKey = fixture.map { fixtureAIsKey($0.0, $0.1, b) } ?? pair.humanFocus(a, b)
+                guard isKey else {
+                    var state = pair.state(a, b)
+                    state["count"] = i
+                    emit("human-stop", state)
+                    exit(4)
+                }
                 for down in [true, false] {
                     guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { exit(3) }
                     event.flags = []
@@ -282,6 +345,52 @@ struct Takeover {
                 usleep(55_000)
             }
             emit("human-end")
+        case "move-probe":
+            guard (5...6).contains(args.count), let destination = point(args[3...4]),
+                  let original = rect(bWindow), pair.windowID(bWindow) == b else { exit(3) }
+            let method = args[2]
+            guard ["ax", "sl", "cgs", "display-only"].contains(method),
+                  args.count == 5 || (["restore-focus", "restore-key", "enforce-focus"].contains(args[5])
+                                      && pair.humanFocus(a, b)) else { exit(3) }
+            func snapshot(_ name: String, _ status: Int32? = nil) {
+                var state = pair.state(a, b)
+                state["status"] = status ?? -1
+                state["bAX"] = rect(bWindow).map { [$0.minX, $0.minY, $0.width, $0.height] } ?? []
+                state["bCG"] = windowFrame(b, pid: pid).map { [$0.minX, $0.minY, $0.width, $0.height] } ?? []
+                emit(name, state)
+            }
+            func move(_ target: CGPoint) -> Int32? {
+                if method == "ax" { return position(bWindow, target).rawValue }
+                if method == "display-only" { return 0 }
+                return skyMove(UInt32(b), target, symbol: method == "sl" ? "SLSMoveWindow" : "CGSMoveWindow")
+            }
+            snapshot("move-probe-start")
+            let status = move(destination)
+            snapshot("move-probe-send", status)
+            if args.last == "enforce-focus" {
+                let deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 450_000_000
+                while clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline, front() == pid {
+                    if !pair.humanFocus(a, b) {
+                        guard pair.windowID(aWindow) == a, pair.windowID(bWindow) == b else { break }
+                        emit("focus-enforce-send", ["status": skyFocus(UInt32(a)) ?? -1])
+                    }
+                    usleep(10_000)
+                }
+            } else {
+                if args.count == 6 {
+                    usleep(160_000)
+                    snapshot("focus-restore-send", skyFocus(UInt32(a), makeKey: args[5] == "restore-key"))
+                }
+                usleep(450_000)
+            }
+            snapshot("move-probe-settled", status)
+            if method == "ax" {
+                _ = restore(pair, b, bWindow, original)
+            } else if method != "display-only", windowFrame(b, pid: pid) != original {
+                snapshot("move-probe-restore", move(original.origin))
+                usleep(400_000)
+            }
+            snapshot("move-probe-end", status)
         case "inputs":
             guard args.count == 3 else { exit(2) }
             let op = args[2]
@@ -290,6 +399,20 @@ struct Takeover {
                 exit(4)
             }
             inputProbe(pair, a, b, web, op)
+        case "key-control":
+            guard args.count == 3, let web = element(bWindow, ["AXWebArea"]),
+                  let field = element(web, ["AXTextField"], label: "Fixture text"),
+                  let code = ["enter": UInt16(36), "tab": 48, "shortcut": 36][args[2]] else { exit(2) }
+            emit("control-raise", ["status": perform("AXRaise", bWindow).rawValue])
+            usleep(150_000)
+            emit("control-field-focus", ["status": set("AXFocused", NSNumber(value: true), on: field).rawValue])
+            usleep(100_000)
+            let state = pair.state(a, b)
+            emit("control-before", state)
+            guard state["focusedWindow"] as? String == "B", front() == pid,
+                  topAmong([a, b]).first == b else { exit(4) }
+            guard postKey(pid, code: code, modifiers: args[2] == "shortcut" ? .maskCommand : [],
+                          hid: true) else { exit(4) }
         case "takeover":
             guard (3...5).contains(args.count), args[2] == "\(b)" || args[2] == titleB,
                   args.count < 5 || args[4] == "--experiment-active-move" else {
@@ -300,6 +423,41 @@ struct Takeover {
                            requiresDisplay: args.count >= 4, experimentActiveMove: args.count == 5) else { exit(4) }
         default: exit(2)
         }
+    }
+
+    private static func windowFrame(_ wid: Int, pid: pid_t) -> CGRect? {
+        windows().first { $0[kCGWindowNumber as String] as? Int == wid &&
+            $0[kCGWindowOwnerPID as String] as? Int32 == pid }.flatMap(cgRect)
+    }
+
+    private static func postKey(_ pid: pid_t, code: UInt16,
+                                modifiers: CGEventFlags = [], fields: Int? = nil, hid: Bool = false) -> Bool {
+        guard CGPreflightPostEventAccess() else { return false }
+        let source = CGEventSource(stateID: .privateState)
+        for down in [true, false] {
+            guard let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { return false }
+            e.flags = modifiers
+            e.setIntegerValueField(.eventSourceUserData, value: agentTag)
+            if let fields {
+                e.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(pid))
+                e.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(fields))
+                e.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(fields))
+            }
+            if hid {
+                guard front() == pid else { return false }
+                e.post(tap: .cghidEventTap)
+            } else {
+                e.postToPid(pid)
+            }
+        }
+        return true
+    }
+
+    private static func fixtureAIsKey(_ pid: pid_t, _ a: Int, _ b: Int) -> Bool {
+        guard front() == pid, topAmong([a, b]).first == a else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.08)
+        return focusedWindow(app).flatMap { attr("AXTitle", of: $0) } == "A"
     }
 
     private static func restore(_ pair: ChromePair, _ b: Int, _ window: AXUIElement, _ original: CGRect) -> Bool {
@@ -432,20 +590,28 @@ struct Takeover {
                   bounds.contains(frame) else { exit(4) }
             guard cuaClick(pair.pid, UInt32(b), CGPoint(x: frame.midX, y: frame.midY), bounds.origin,
                            focus: op != "cua-no-focus", primer: op != "cua-no-primer") else { exit(4) }
-        case "key-fields", "key":
-            guard CGPreflightPostEventAccess() else { exit(3) }
-            let source = CGEventSource(stateID: .privateState)
-            for down in [true, false] {
-                guard let e = CGEvent(keyboardEventSource: source, virtualKey: 26, keyDown: down) else { exit(3) }
-                e.flags = []
-                e.setIntegerValueField(.eventSourceUserData, value: agentTag)
-                if op == "key-fields" {
-                    e.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(pair.pid))
-                    e.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(b))
-                    e.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(b))
-                }
-                e.postToPid(pair.pid)
+        case "ax-japanese":
+            guard let field = element(web, ["AXTextField"], label: "Fixture text"), settable("AXValue", field) else { exit(4) }
+            emit("input-step", ["op": op, "status": set("AXValue", "にほんご比較" as CFString, on: field).rawValue])
+        case "submit", "field-confirm", "tab-focus":
+            let label = ["submit": "Fixture submit", "field-confirm": "Fixture text", "tab-focus": "Fixture controlled"][op]!
+            guard let target = element(web, op == "submit" ? ["AXButton"] : ["AXTextField"], label: label) else { exit(4) }
+            let status: AXError
+            if op == "tab-focus" { status = set("AXFocused", NSNumber(value: true), on: target) }
+            else { status = perform(op == "submit" ? "AXPress" : "AXConfirm", target) }
+            emit("input-step", ["op": op, "status": status.rawValue])
+        case "key-fields", "key", "focus-key", "make-key", "enter", "tab", "shortcut":
+            if op == "focus-key" || op == "make-key" {
+                guard let status = skyFocus(UInt32(b), makeKey: op == "make-key") else { exit(4) }
+                emit("synthetic-focus-send", ["status": status])
+                guard status == 0 else { exit(4) }
+                usleep(50_000)
+                emit("synthetic-focus-settle", pair.state(a, b))
+                guard front() == pair.pid else { exit(4) }
             }
+            let code: UInt16 = ["enter": 36, "tab": 48, "shortcut": 36][op] ?? 26
+            guard postKey(pair.pid, code: code, modifiers: op == "shortcut" ? .maskCommand : [],
+                          fields: op == "key-fields" ? b : nil) else { exit(3) }
             emit("input-step", ["op": op, "status": "posted"])
         default: exit(2)
         }

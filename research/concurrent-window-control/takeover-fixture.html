@@ -18,22 +18,25 @@ if (role === "A") {
 } else {
   main.innerHTML = `<h1>Agent B</h1>
     <button id="click">Fixture increment</button> <output id="count">0</output>
-    <label>Fixture text <input id="value" autocomplete="off"></label>
-    <label>Fixture controlled <input id="controlled" value="start" autocomplete="off"></label>
+    <form id="form">
+      <label>Fixture text <input id="value" autofocus autocomplete="off"></label>
+      <label>Fixture controlled <input id="controlled" value="start" autocomplete="off"></label>
+      <button id="submit" type="submit">Fixture submit</button>
+    </form>
     <label>Fixture caret <textarea id="caret">head|tail</textarea></label>
     <div id="editable" role="textbox" aria-label="Fixture editable" contenteditable="true">head|tail</div>
     <div id="gap" aria-hidden="true"></div><button id="bottom">Fixture scroll destination</button>`;
 }
-let eventID = 0, clicks = 0, model = "start";
+let eventID = 0, clicks = 0, submissions = 0, shortcuts = 0, model = "start";
 const element = id => document.getElementById(id);
 const valid = raw => {
   if (typeof raw !== "string") return undefined;
-  return /^(?:[a0-9 ]*|head[|#]+tail|start|sample[0-9]+)$/.test(raw) ? raw : "<other>";
+  return /^(?:[a0-9 ]*|head[|#]+tail|start|sample[0-9]+|にほんご比較)$/.test(raw) ? raw : "<other>";
 };
 const values = () => ({
   human: valid(element("human")?.value), value: valid(element("value")?.value),
   caret: valid(element("caret")?.value), controlled: valid(element("controlled")?.value),
-  editable: valid(element("editable")?.textContent), model, clicks, scroll: window.scrollY,
+  editable: valid(element("editable")?.textContent), model, clicks, submissions, shortcuts, scroll: window.scrollY,
   maxScroll: document.documentElement.scrollHeight - window.innerHeight,
   focused: document.hasFocus(), active: document.activeElement?.id || null,
   bounds: [window.screenX, window.screenY, window.outerWidth, window.outerHeight],
@@ -42,6 +45,11 @@ function push(kind, event) {
   const row = {role, seq: ++eventID, kind, tPage: performance.now(), ...values()};
   if (event) Object.assign(row, {eventTarget: event.target.id || null, trusted: event.isTrusted,
                                 inputType: event.inputType || null});
+  if (event?.type === "keydown") {
+    row.testKey = ["7", "Enter", "Tab"].includes(event.key) ? event.key : "other";
+    row.command = event.metaKey;
+    row.composing = event.isComposing;
+  }
   fetch(location.pathname + "/event", {method: "POST", body: JSON.stringify(row), keepalive: true}).catch(() => {});
 }
 element("click")?.addEventListener("click", () => {
@@ -52,7 +60,20 @@ element("controlled")?.addEventListener("input", event => {
   model = valid(event.target.value);
   push("model");
 });
-for (const type of ["input", "change", "keydown", "focusin", "focusout", "visibilitychange", "selectionchange"]) {
+element("form")?.addEventListener("submit", event => {
+  event.preventDefault();
+  submissions++;
+  push("submit", event);
+});
+document.addEventListener("keydown", event => {
+  if (event.metaKey && event.key === "Enter") {
+    event.preventDefault();
+    shortcuts++;
+    push("shortcut", event);
+  }
+});
+for (const type of ["input", "change", "keydown", "focusin", "focusout", "visibilitychange", "selectionchange",
+                    "compositionstart", "compositionupdate", "compositionend"]) {
   document.addEventListener(type, event => push(type, event));
 }
 for (const type of ["scroll", "focus", "blur", "resize"]) {

@@ -42,6 +42,17 @@ bash takeover.sh .work/chrome-display-guard --runtime-ax --allow-synthetic-hid -
 
 `--virtual` は直近 0.5 秒以内の HID 活動を検出したら B を移さず引き取りを返す。移動の失敗実験だけは `--virtual --experiment-active-move` でガードを明示的に外せる。B の位置復元に成功しても A のキー状態は自動復帰しなかったため、日用作業では使わない。`--force-ax` は起動時の対照用。`--inputs key key-fields tap-listen tap-rewrite cua cua-no-focus cua-no-primer` は、誤配送・フォーカス離脱を意図的に調べる隔離デスクトップ専用の試験（`--runtime-ax` または `--force-ax` と `--allow-synthetic-hid` が必要）。タップ試験では入力監視も許可する。
 
+移動の切り分けと、キー入力を使わず同じ結果を起こせるかの追試：
+
+```sh
+bash takeover.sh .work/display-ablation --allow-synthetic-hid --move-probe display-add display-only ax-local ax-local-with-display ax-cross ax-separate ax-restore-focus ax-restore-key ax-enforce-focus sl cgs appkit --reps 3
+bash takeover.sh .work/key-controls --runtime-ax --allow-synthetic-hid --key-control enter tab shortcut
+bash takeover.sh .work/key-actions --runtime-ax --allow-synthetic-hid --inputs submit field-confirm tab-focus enter tab shortcut focus-key make-key ax-japanese
+.work/takeover ime-env
+```
+
+`appkit` は元の AppKit フィクスチャと ScreenCaptureKit を使うので画面収録も許可する。人間役の入力は合成入力で、Chrome の操作について実入力や IME の共存を保証する試験ではない。`--key-control` は陽性対照を試すため、試験用 B を AXRaise して AXFocused を設定してから HID を送る。デスクトップの監視ログとローカルページの発火・フォーカス記録を見て判定する。意図的に干渉を起こすこれらの経路は `--takeover` に組み込んでいない。
+
 ## 実機で純正 Skydive を比較する
 
 1. 通常のアカウントで [Skydive の提供条件](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac) を満たす Mac を用意。ChatGPT の版、Skydive の表示、権限、OS ビルド、画面, Spaces 設定を記録。Codex Computer Use は別行にする。実データではなくこの fixture とテスト用 Chrome タブだけを使う。音声経路は後から試し、最初は固定文を貼る。

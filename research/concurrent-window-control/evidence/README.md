@@ -16,5 +16,6 @@
 | [最終ガード確認](final/summary.jsonl) | AI 役なし対照と直接 AX シーケンスを各 PID で再現 |
 | [環境・Devin のポインタ経路](environment.txt) | コンソールの情報、ChatGPT DMG、画面操作前後の観測 |
 | [Chrome 同一 PID 追試](chrome-takeover.tar.gz) | 通常起動後の AX 有効化、キー・PID タップ・cua クリック、takeover の成功と失敗。試行内の page.jsonl はテスト DOM、watch.jsonl は外部観測、agent.jsonl は操作、result.json は採点 |
+| [表示とキー状態の切り分け](window-state-ablation.tar.gz) | 仮想画面の追加・画面内／画面間の移動、別 PID と AppKit の比較、SkyLight の負例、意味操作と直接キーの対照。 `external.jsonl`／`fixture.jsonl` は AppKit 内部、`page.jsonl` は Chrome の DOM、`watch.jsonl` は外部ポーリング。キーの本文は使い捨てフィクスチャの試験値のみ |
 
 生トレース（成功・不成功・中断を含む）: [timeline.tar.gz](timeline.tar.gz)。展開は任意の作業ディレクトリで `tar -xzf /path/to/timeline.tar.gz`。A/B.jsonl はアプリ内部、human.jsonl は HID 送信役、agent-*.jsonl は入力方式、observer.jsonl は外部観測。補助パネルは relay.jsonl。matrix の中断試行は生トレースに含まれるがスコア表の分母には入れない。
