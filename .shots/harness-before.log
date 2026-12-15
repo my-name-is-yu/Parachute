@@ -1,0 +1,14 @@
+2026-12-15 13:05:03.411 before[1463:7265] captured before-light-card 184,218,376,236
+2026-12-15 13:05:03.896 before[1463:7265] captured before-light-hover 184,218,376,236
+*** Terminating app due to uncaught exception 'NSUnknownKeyException', reason: '[<Preview 0x6000016a8420> valueForUndefinedKey:]: this class is not key value coding-compliant for the key toast.'
+*** First throw call stack:
+(
+	0   CoreFoundation                      0x00000001867e03b0 __exceptionPreprocess + 176
+	1   libobjc.A.dylib                     0x00000001862a2b90 objc_exception_throw + 88
+	2   CoreFoundation                      0x0000000186804a0c _CFBundleGetValueForInfoKey + 0
+	3   Foundation                          0x000000018857bdbc -[NSObject(NSKeyValueCoding) valueForUndefinedKey:] + 196
+	4   Foundation                          0x0000000187d1254c -[NSObject(NSKeyValueCoding) valueForKey:] + 280
+	5   before                              0x00000001048a6530 main + 4928
+	6   dyld                                0x00000001862e2b98 start + 6076
+)
+libc++abi: terminating due to uncaught exception of type NSException
