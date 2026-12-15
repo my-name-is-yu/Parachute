@@ -30,7 +30,7 @@ Drag the center of a preview to move it, and drag its corners to resize it. "−
 ## Display layout and cursor
 
 On launch, the virtual displays are placed so they do not share an edge with any other display. They still appear in macOS Displays settings.
-When the cursor enters a camera display, it is moved back to its last working position. If that position is unavailable, it is moved to the center of the built-in display. In an emergency, **Control + Option + Command + R** also moves it back to the center.
+After the cursor stops moving for half a second, checks slow from every 25 ms to every 200 ms. When the cursor enters a camera display, it is moved back to its last working position. If that position is unavailable, it is moved to the center of the built-in display. In an emergency, **Control + Option + Command + R** also moves it back to the center.
 
 ## Development
 

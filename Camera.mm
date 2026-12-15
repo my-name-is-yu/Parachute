@@ -36,11 +36,10 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     NSTimer *watchdog;
     double lastFrame;
 }
-- (instancetype)initWithDisplay:(NSView *)display preview:(NSView *)preview menu:(NSMenu *)menu phone:(BOOL)phone {
+- (instancetype)initWithDisplay:(NSView *)display menu:(NSMenu *)menu phone:(BOOL)phone {
     if (!(self = [super init])) return nil;
     queue = dispatch_queue_create("Parachute.capture", DISPATCH_QUEUE_SERIAL);
     screen = videoLayer(display);
-    pip = videoLayer(preview);
     sourceMenu = menu;
     isPhone = phone;
     NSInteger index = menu.numberOfItems;
@@ -70,9 +69,10 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     }
     if (!found) [menu insertItemWithTitle:(isPhone ? @"iPhone (not detected)" : @"Built-in Camera (not detected)") action:NULL keyEquivalent:@"" atIndex:index];
 }
-- (void)setPreviewVisible:(BOOL)visible {
-    previewVisible = visible;
-    if (!visible) {
+- (void)showPreviewIn:(NSView *)view {
+    previewVisible = view != nil;
+    if (view && !pip) pip = videoLayer(view);
+    if (!view && pip) {
         pip.hidden = YES;
         [pip.sampleBufferRenderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
     }
@@ -89,10 +89,9 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     output = nil;
     session = nil;
     if (old) dispatch_async(queue, ^{ [old stopRunning]; });
-    for (AVSampleBufferDisplayLayer *layer in @[screen,pip]) {
-        layer.hidden = YES;
-        [layer.sampleBufferRenderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
-    }
+    screen.hidden = pip.hidden = YES;
+    [screen.sampleBufferRenderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
+    [pip.sampleBufferRenderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
     selected = nil;
     stopItem.hidden = YES;
     if (_changed) _changed();
@@ -181,16 +180,17 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample,true);
     CFDictionarySetValue((CFMutableDictionaryRef)CFArrayGetValueAtIndex(attachments,0),
         kCMSampleAttachmentKey_DisplayImmediately,kCFBooleanTrue);
-    for (AVSampleBufferDisplayLayer *layer in @[screen,pip]) {
-        if (layer == pip && !previewVisible) continue;
+    auto enqueue = [&](AVSampleBufferDisplayLayer *layer) {
         AVSampleBufferVideoRenderer *renderer = layer.sampleBufferRenderer;
-        if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed) {
-            [self fail:@"Failed to display video"]; return;
+        if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed) return false;
+        if (renderer.readyForMoreMediaData) {
+            [renderer enqueueSampleBuffer:sample];
+            if (layer.hidden) layer.hidden = NO;
         }
-        if (!renderer.readyForMoreMediaData) continue;
-        [renderer enqueueSampleBuffer:sample];
-        if (layer.hidden) layer.hidden = NO;
-    }
+        return true;
+    };
+    if (!enqueue(screen) || (previewVisible && !enqueue(pip)))
+        [self fail:@"Failed to display video"];
 }
 - (void)captureOutput:(AVCaptureOutput *)source didOutputSampleBuffer:(CMSampleBufferRef)sample
        fromConnection:(AVCaptureConnection *)connection {
@@ -208,7 +208,7 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     [self render:sample];
 }
 - (BOOL)streaming { return session && !pending; }
-- (BOOL)testRendering {
+- (BOOL)testRenderingIn:(NSView *)host {
     [self menuNeedsUpdate:sourceMenu];
     [self menuNeedsUpdate:sourceMenu];
     NSMutableSet *ids = [NSMutableSet set];
@@ -230,10 +230,10 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
         && !CMVideoFormatDescriptionCreateForImageBuffer(NULL,pixel,&format)
         && !CMSampleBufferCreateReadyWithImageBuffer(NULL,pixel,format,&timing,&frame);
     if (ok) {
-        [self setPreviewVisible:NO];
+        [self showPreviewIn:nil];
         [self render:frame];
         ok = !screen.hidden && pip.hidden;
-        [self setPreviewVisible:YES];
+        [self showPreviewIn:host];
         [self render:frame];
         NSDate *end = [NSDate dateWithTimeIntervalSinceNow:2];
         while ((!screen.readyForDisplay || !pip.readyForDisplay) && end.timeIntervalSinceNow>0)

@@ -187,7 +187,11 @@ int main(int argc, char **argv) {
         if (test) {
             NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
             CameraCursor check{ids.mac,ids.phone};
-            ok = check.excluded(ids.mac) && check.excluded(ids.phone) && !check.excluded(CGMainDisplayID())
+            check.remember(CGMainDisplayID(),CGPointZero);
+            for (int i=0; i<20; ++i) check.remember(CGMainDisplayID(),CGPointZero);
+            bool backedOff = check.idle();
+            check.remember(CGMainDisplayID(),CGPointMake(1,0));
+            ok = backedOff && !check.idle() && check.excluded(ids.mac) && check.excluded(ids.phone) && !check.excluded(CGMainDisplayID())
                 && [left testPair:right] && [left testModes] && [right testModes]
                 && [front isEqual:NSWorkspace.sharedWorkspace.frontmostApplication]
                 && a.visible && b.visible && a.screen == target(ids.mac) && b.screen == target(ids.phone);
@@ -197,7 +201,16 @@ int main(int argc, char **argv) {
             dispatch_queue_t queue = dispatch_queue_create("Parachute.cursor",DISPATCH_QUEUE_SERIAL);
             dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,queue);
             dispatch_source_set_timer(timer,DISPATCH_TIME_NOW,25*NSEC_PER_MSEC,3*NSEC_PER_MSEC);
-            dispatch_source_set_event_handler(timer, ^{ cursor.sample(); });
+            __weak dispatch_source_t weakTimer = timer;
+            dispatch_source_set_event_handler(timer, ^{
+                bool wasIdle = cursor.idle();
+                cursor.sample();
+                if (cursor.idle() == wasIdle) return;
+                dispatch_source_t source = weakTimer;
+                int64_t interval = (cursor.idle() ? 200 : 25) * NSEC_PER_MSEC;
+                if (source) dispatch_source_set_timer(source,dispatch_time(DISPATCH_TIME_NOW,interval),
+                                                      interval,3*NSEC_PER_MSEC);
+            });
             dispatch_resume(timer);
             EventHotKeyRef hotKey = nullptr;
             EventHandlerRef handler = nullptr;

@@ -1,11 +1,11 @@
 #import <AppKit/AppKit.h>
 
 @interface Camera : NSObject
-- (instancetype)initWithDisplay:(NSView *)display preview:(NSView *)preview menu:(NSMenu *)menu phone:(BOOL)phone;
+- (instancetype)initWithDisplay:(NSView *)display menu:(NSMenu *)menu phone:(BOOL)phone;
 @property(copy) void (^changed)(void);
 @property(readonly) BOOL streaming;
-- (void)setPreviewVisible:(BOOL)visible;
+- (void)showPreviewIn:(NSView *)view;
 - (void)startOnlyDevice;
 - (void)stop;
-- (BOOL)testRendering;
+- (BOOL)testRenderingIn:(NSView *)host;
 @end

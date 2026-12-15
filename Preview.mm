@@ -19,6 +19,7 @@ enum Mode { Hidden, Card, Icon };
 
 @interface Preview ()
 @property Camera *camera;
+@property(copy) NSString *sourceName;
 @property NSPanel *panel;
 @property NSMenu *menu;
 @property BOOL phone;
@@ -109,6 +110,20 @@ enum Mode { Hidden, Card, Icon };
     _cardFrame = NSMakeRect(NSMaxX(_area)-w-12, NSMinY(_area)+12,w,w*9/16);
     _phone = phone;
     if (phone) _cardFrame.origin.y += _cardFrame.size.height + 12;
+    _sourceName = display.sourceName;
+    _menu = menu;
+    _camera = [[Camera alloc] initWithDisplay:display menu:menu phone:phone];
+    [_menu addItem:NSMenuItem.separatorItem];
+    NSInteger modeTag = 1;
+    for (NSString *title in @[@"Hide Preview", @"Show Preview", @"Collapse to Icon"]) {
+        NSMenuItem *entry = [_menu addItemWithTitle:title action:@selector(selectMode:) keyEquivalent:@""];
+        entry.target = self;
+        entry.tag = modeTag++;
+    }
+    [self show:Hidden];
+    return self;
+}
+- (void)createPanel {
     _panel = [[NSPanel alloc] initWithContentRect:_cardFrame
         styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
         backing:NSBackingStoreBuffered defer:NO];
@@ -119,7 +134,7 @@ enum Mode { Hidden, Card, Icon };
     _panel.level = NSFloatingWindowLevel;
     _panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
         NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorTransient;
-    Surface *surface = [[Surface alloc] initWithFrame:NSMakeRect(0,0,w,w*9/16)];
+    Surface *surface = [[Surface alloc] initWithFrame:NSMakeRect(0,0,_cardFrame.size.width,_cardFrame.size.height)];
     surface.owner = self;
     surface.wantsLayer = YES;
     surface.layer.masksToBounds = YES;
@@ -127,23 +142,12 @@ enum Mode { Hidden, Card, Icon };
     surface.layer.borderColor = [NSColor colorWithWhite:1 alpha:.24].CGColor;
     _panel.contentView = surface;
     _card = [[CameraView alloc] initWithFrame:surface.bounds];
-    _card.sourceName = display.sourceName;
+    _card.sourceName = _sourceName;
     _card.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
     _card.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
     [surface addSubview:_card];
     _fold = [self control:@"minus.circle.fill" title:@"Collapse to Icon" x:74 action:@selector(foldCard:)];
     _hide = [self control:@"xmark.circle.fill" title:@"Hide" x:44 action:@selector(hideCard:)];
-    _menu = menu;
-    _camera = [[Camera alloc] initWithDisplay:display preview:_card menu:menu phone:phone];
-    [_menu addItem:NSMenuItem.separatorItem];
-    NSInteger modeTag = 1;
-    for (NSString *title in @[@"Hide Preview", @"Show Preview", @"Collapse to Icon"]) {
-        NSMenuItem *entry = [_menu addItemWithTitle:title action:@selector(selectMode:) keyEquivalent:@""];
-        entry.target = self;
-        entry.tag = modeTag++;
-    }
-    [self show:Hidden];
-    return self;
 }
 - (NSButton *)control:(NSString *)symbol title:(NSString *)title x:(double)x action:(SEL)action {
     NSButton *button = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:title]
@@ -163,7 +167,8 @@ enum Mode { Hidden, Card, Icon };
 - (void)hideCard:(id)sender { [self show:Hidden]; }
 - (void)show:(Mode)mode {
     _mode = mode;
-    [_camera setPreviewVisible:mode == Card];
+    if (mode != Hidden && !_panel) [self createPanel];
+    [_camera showPreviewIn:mode == Card ? _card : nil];
     for (int i=0;i<3;i++) [_menu itemWithTag:i+1].state = mode==i ? NSControlStateValueOn : NSControlStateValueOff;
     if (mode == Hidden) { [_panel orderOut:nil]; return; }
     _card.hidden = mode == Icon;
@@ -202,7 +207,7 @@ enum Mode { Hidden, Card, Icon };
     if (_panel.visible) return NO;
     [self selectMode:[_menu itemWithTag:Card+1]];
     if (!_panel.visible || _card.hidden || _panel.keyWindow || !NSContainsRect(_area,_panel.frame)) return NO;
-    if (![_camera testRendering]) { NSLog(@"Video test failed"); return NO; }
+    if (![_camera testRenderingIn:_card]) { NSLog(@"Video test failed"); return NO; }
     NSView *view = _panel.contentView;
     if ([view hitTest:NSMakePoint(50,50)] != view) return NO;
     NSRect original = _panel.frame;
@@ -260,6 +265,7 @@ enum Mode { Hidden, Card, Icon };
 - (BOOL)streaming { return _camera.streaming; }
 - (void)onChange:(void (^)(void))handler { _camera.changed = handler; }
 - (BOOL)testPair:(Preview *)other {
+    if (_panel || other.panel) return NO;
     [self showBoth:nil];
     NSRect original = other.panel.frame;
     BOOL ok = _panel.visible && other.panel.visible && !NSIntersectsRect(original,_panel.frame);

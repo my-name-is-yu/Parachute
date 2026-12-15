@@ -7,6 +7,17 @@ struct CameraCursor {
     CGDirectDisplayID lastDisplay = 0;
     CGPoint lastPoint = {};
     bool retry = false;
+    unsigned still = 0;
+
+    // Back off only after half a second at the same safe location.
+    bool idle() const { return still >= 20; }
+    void remember(CGDirectDisplayID id, CGPoint point) {
+        if (id != lastDisplay || !CGPointEqualToPoint(point,lastPoint)) still = 0;
+        else if (!idle()) ++still;
+        lastDisplay = id;
+        lastPoint = point;
+        retry = false;
+    }
 
     bool excluded(CGDirectDisplayID id) const { return id == mac || id == phone; }
 
@@ -35,11 +46,10 @@ struct CameraCursor {
         auto id = displayAt(point);
         if (!id) return;
         if (!excluded(id)) {
-            lastDisplay = id;
-            lastPoint = point;
-            retry = false;
+            remember(id,point);
             return;
         }
+        still = 0;
         if (retry || !lastDisplay || displayAt(lastPoint) != lastDisplay ||
             CGWarpMouseCursorPosition(lastPoint) != kCGErrorSuccess) center();
         retry = true;
