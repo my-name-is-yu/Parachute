@@ -23,7 +23,7 @@ On launch, the app creates two 1280×720 extended displays, "Parachute Mac" and 
 
 **Show Both Previews** and **Hide Both Previews** toggle both previews at once. Each preview can also be changed from the Mac and iPhone submenus.
 
-Drag the center of a preview to move it, and drag its corners to resize it. "−" collapses it to an icon; click the icon to restore its size. "×" hides the preview. Preview positions and sizes are kept only while the app is running.
+Drag the center of a preview to move it; when you let go, it settles into the nearest screen corner, stacking above or below the other preview if that corner is taken. Drag its edges or corners to resize it at 16:9, or double-click it to switch between small and large. "−" collapses it to an icon; click the icon to restore its size. "×" hides the preview. Preview positions and sizes are remembered across launches.
 
 **Hiding a preview does not stop video on the virtual display.** During screen sharing, others may still see it. Stop the camera if you want the video to stop.
 
