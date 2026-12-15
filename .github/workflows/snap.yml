@@ -1,0 +1,32 @@
+name: Snapshots
+
+on:
+  push:
+    branches: [claude/project-thread-cwg7hm]
+
+jobs:
+  snap:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build and capture
+        run: |
+          set -x
+          cp ci-snap/snapshot.mm /tmp/snapshot.mm
+          FW="-framework AppKit -framework AVFoundation -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework QuartzCore"
+          for side in before after; do
+            rm -rf /tmp/src && mkdir /tmp/src
+            if [ $side = before ]; then git archive origin/main | tar -x -C /tmp/src; else git archive HEAD | tar -x -C /tmp/src; fi
+            mkdir -p /tmp/out/$side
+            (cd /tmp/src && clang++ -std=c++17 -fobjc-arc -I. Preview.mm Camera.mm /tmp/snapshot.mm $FW -o /tmp/snap-$side)
+            /tmp/snap-$side /tmp/out/$side
+          done
+          (cd /tmp/src && make && make test)
+          ls -la /tmp/out/*
+      - name: Dump images
+        run: |
+          cd /tmp/out
+          for f in */*.png; do echo "IMG $f $(base64 -i $f | tr -d '\n')"; done
