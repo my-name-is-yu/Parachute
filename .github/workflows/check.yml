@@ -34,4 +34,4 @@ jobs:
           done
           ls -la media
           tar czf media.tgz media
-          echo "MEDIA-BEGIN"; base64 -i media.tgz | sed 's/^/M:/'; echo "MEDIA-END"
+          echo "MEDIA-BEGIN"; base64 -b 76 -i media.tgz | sed 's/^/M:/'; echo "MEDIA-END"
