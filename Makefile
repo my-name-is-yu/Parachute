@@ -1,12 +1,14 @@
 APP = Parachute.app
 BIN = $(APP)/Contents/MacOS/Parachute
 FRAMEWORKS = AppKit CoreGraphics QuartzCore AVFoundation CoreMedia CoreVideo Carbon
-OBJECTS = Display.o Preview.o Camera.o
+OBJECTS = Display.o Preview.o Camera.o Dock.o
 
 all: $(BIN)
 
-$(BIN): parachute Info.plist
+$(BIN): parachute Info.plist $(wildcard Assets/*)
 	mkdir -p $(dir $@)
+	mkdir -p $(APP)/Contents/Resources
+	cp Assets/* $(APP)/Contents/Resources/
 	cp Info.plist $(APP)/Contents/
 	cp parachute $@
 	codesign --force --sign - $(APP)

@@ -41,3 +41,11 @@ Quit the app, then run the following to check virtual display creation, camera c
 ```sh
 make && ./Parachute.app/Contents/MacOS/Parachute --self-test
 ```
+
+## Dock icon
+
+Choose **Show in Dock** from the menu bar to opt in. This also makes Parachute appear in the app switcher. Turn the option off to return to menu-bar-only mode. The preference persists across launches.
+
+Each live camera counts once, regardless of preview visibility. The two empty displays do not count. The current app supports two streams. The renderer accepts a total window count and shows **10+** from ten onward. It does not inspect other apps' windows.
+
+At zero the original icon returns and the animation timer stops. With Reduce Motion on, the count changes without animation.

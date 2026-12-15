@@ -1,3 +1,4 @@
+#import "Dock.h"
 #import <Carbon/Carbon.h>
 #include "Cursor.hpp"
 #import "Preview.h"
@@ -170,12 +171,15 @@ int main(int argc, char **argv) {
         Preview *left = [[Preview alloc] initWithDisplay:(CameraView *)a.contentView screen:main menu:macItem.submenu phone:NO];
         Preview *right = [[Preview alloc] initWithDisplay:(CameraView *)b.contentView screen:main menu:phoneItem.submenu phone:YES];
         [left addPairControls:item.menu other:right];
+        ParachuteDock *dock = test ? nil : [ParachuteDock new];
+        [dock installInMenu:item.menu];
         [item.menu addItem:NSMenuItem.separatorItem];
         [item.menu addItemWithTitle:@"Quit Parachute" action:@selector(stop:) keyEquivalent:@""].target = app;
         void (^update)(void) = ^{
             macItem.state = left.streaming ? NSControlStateValueOn : NSControlStateValueOff;
             phoneItem.state = right.streaming ? NSControlStateValueOn : NSControlStateValueOff;
             int count = left.streaming + right.streaming;
+            [dock showCount:count];
             item.button.title = count ? [NSString stringWithFormat:@"🪂 🟢%d", count] : @"🪂";
         };
         [left onChange:update];
@@ -245,6 +249,7 @@ int main(int argc, char **argv) {
         }
         [a orderOut:nil];
         [b orderOut:nil];
+        [dock stop];
         [left close];
         [right close];
         [NSStatusBar.systemStatusBar removeStatusItem:item];
