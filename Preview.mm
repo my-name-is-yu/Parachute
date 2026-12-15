@@ -686,9 +686,10 @@ static NSImage *controlGlyph(BOOL close) {
             windowNumber:_panel.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
     };
     [view mouseDown:event(NSEventTypeLeftMouseDown,start,0)];
-    NSPoint end = start;
+    // The window follows the pointer, so each step is placed relative to where it is now.
+    NSPoint origin = [_panel convertPointToScreen:start], end = start;
     for (int i=1; i<=5; i++) {
-        end = NSMakePoint(start.x+delta.x*i/5,start.y+delta.y*i/5);
+        end = [_panel convertPointFromScreen:NSMakePoint(origin.x+delta.x*i/5,origin.y+delta.y*i/5)];
         [view mouseDragged:event(NSEventTypeLeftMouseDragged,end,seconds*i/5)];
     }
     [view mouseUp:event(NSEventTypeLeftMouseUp,end,seconds)];
