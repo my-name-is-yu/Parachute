@@ -229,6 +229,8 @@ enum Mode { Hidden, Card, Icon };
     [_hide performClick:nil];
     return !_panel.visible;
 }
+// The menu, top to bottom: one row per camera (with its failure reason under it),
+// then the both-cameras item, then the preview items, then the app items and Quit.
 - (void)addPairControls:(NSMenu *)menu other:(Preview *)other {
     _peer = other;
     [menu addItem:NSMenuItem.separatorItem];

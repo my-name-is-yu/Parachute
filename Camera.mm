@@ -97,12 +97,15 @@ static NSImage *stateDot(CameraState state) {
     return nil;
 }
 // One row per camera. Clicking it starts or stops the camera. A submenu to
-// choose a device appears only when there are two or more candidates.
+// choose a device appears only when there are two or more candidates; choosing
+// the checked device again stops it.
 - (void)refresh {
     NSArray<AVCaptureDevice *> *list = self.candidates;
     AVCaptureDevice *shown = selected ?: [self preferredIn:list];
     CameraState state = self.state;
-    row.attributedTitle = rowTitle(isPhone ? @"iPhone" : @"Mac", cameraStateTitle(state));
+    // After a failure the row reads "Off" in orange, with the reason on the line below.
+    NSString *status = cameraStateTitle(state == CameraState::Failed ? CameraState::Off : state);
+    row.attributedTitle = rowTitle(isPhone ? @"iPhone" : @"Mac", status);
     row.image = stateDot(state);
     row.toolTip = shown ? cameraName(shown) : nil;
     if (list.count > 1) {
@@ -112,10 +115,6 @@ static NSImage *stateDot(CameraState state) {
             entry.target = self;
             entry.representedObject = device.uniqueID;
             entry.state = [device.uniqueID isEqual:selected.uniqueID] ? NSControlStateValueOn : NSControlStateValueOff;
-        }
-        if (selected) {
-            [choices addItem:NSMenuItem.separatorItem];
-            [choices addItemWithTitle:@"Stop Camera" action:@selector(stopCamera:) keyEquivalent:@""].target = self;
         }
         row.submenu = choices;
         row.action = NULL;
@@ -144,7 +143,6 @@ static NSImage *stateDot(CameraState state) {
         [pip.sampleBufferRenderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
     }
 }
-- (void)stopCamera:(id)sender { [self stop]; }
 - (void)stop {
     _failureReason = nil;
     generation++;
@@ -232,7 +230,11 @@ static NSImage *stateDot(CameraState state) {
     note = list.count ? @"Choose a camera to use" : @"No camera found";
     [self refresh];
 }
-- (void)start:(NSMenuItem *)sender { [self startDevice:[self deviceForItem:sender]]; }
+- (void)start:(NSMenuItem *)sender {
+    AVCaptureDevice *device = [self deviceForItem:sender];
+    if (device && [selected.uniqueID isEqual:device.uniqueID]) [self stop];
+    else [self startDevice:device];
+}
 - (void)startDevice:(AVCaptureDevice *)device {
     if (!device) { [self fail:@"Selected camera not found"]; return; }
     if ([selected.uniqueID isEqual:device.uniqueID]) return;
