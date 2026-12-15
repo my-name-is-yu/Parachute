@@ -1,9 +1,0 @@
-clang++ -std=c++17 -O2 -Wall -Wextra -fobjc-arc -MMD -MP -c Display.mm -o Display.o
-clang++ -std=c++17 -O2 -Wall -Wextra -fobjc-arc -MMD -MP -c Preview.mm -o Preview.o
-clang++ -std=c++17 -O2 -Wall -Wextra -fobjc-arc -MMD -MP -c Camera.mm -o Camera.o
-clang++ -fobjc-arc Display.o Preview.o Camera.o -framework AppKit -framework CoreGraphics -framework QuartzCore -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework Carbon -Wl,-sectcreate,__TEXT,__info_plist,Info.plist -o parachute
-mkdir -p Parachute.app/Contents/MacOS/
-cp Info.plist Parachute.app/Contents/
-cp parachute Parachute.app/Contents/MacOS/Parachute
-codesign --force --sign - Parachute.app
-Parachute.app: replacing existing signature

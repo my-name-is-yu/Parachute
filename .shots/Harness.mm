@@ -81,6 +81,8 @@ int main(int argc, char **argv) {
             NSRect f = panel.frame;
             NSRect area = NSMakeRect(NSMinX(f)-40,NSMinY(f)-90,NSWidth(f)+40+380,NSHeight(f)+90+40);
             [hide performClick:nil];
+            // The toast is excluded from screen capture in the app; allow it here only for the screenshot.
+            [(NSWindow *)[p valueForKey:@"toast"] setSharingType:NSWindowSharingReadOnly];
             pump(.5);
             capture(area,[pre stringByAppendingString:@"-closed"]);
             pump(3.4);
