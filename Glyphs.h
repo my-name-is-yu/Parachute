@@ -94,7 +94,7 @@ inline NSImage *templateImage(Kind kind, double side, NSString *description) {
         draw(kind, rect);
         return YES;
     }];
-    image.template = YES;
+    [image setTemplate:YES];
     image.accessibilityDescription = description;
     return image;
 }
