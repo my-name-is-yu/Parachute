@@ -90,6 +90,14 @@ A Meta-modified CDP mouse click delivered to the synthetic link in the already p
 
 No product code changed or ZIP was rebuilt. Evidence: `~/.devin-files/parachute-virtual-windows/cross-park-laqd26lb/`.
 
+### In-app window creation observer
+
+The installed build now observes window creation for processes with a contained parked window. It matches the Accessibility element to its WindowServer window ID, skips nonstandard or modal windows, and attempts to hide, fit, move, and reveal an eligible window. The existing manual parking move sets only `AXPosition`; it does not raise the window or set its main/focused state.
+
+In an initial installed-build smoke check, a new TextEdit document appeared on the virtual display and returned to physical geometry on Parachute quit. A new Finder window initially reported empty WindowServer bounds and eventually appeared on the physical display. To handle early creation notifications, the current build retries identity and frame validation for up to four 25 ms intervals. That retry has not been verified in-app. The Safari open request reused its existing window, so it did not exercise the observer. These checks did not measure physical exposure frames or establish IME preservation. The save-panel check and controlled five-mechanism Chrome comparison remain open.
+
+Evidence: `~/.devin-files/parachute-virtual-windows/auto-product-xurcp2go/`.
+
 ## Real-Mac reproduction (synthetic windows only)
 
 1. On macOS 14 or later, build and run using `make && open Parachute.app`. Open two windows of the same Chrome instance with disposable test pages: a text input for A and a changing clock plus a clickable marker for B. Keep B smaller than 1256 × 664 points.

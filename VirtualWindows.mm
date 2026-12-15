@@ -36,6 +36,13 @@ static AXError moveWindow(AXUIElementRef window, CGPoint point) {
     return status;
 }
 
+static AXError resizeWindow(AXUIElementRef window, CGSize size) {
+    AXValueRef value = AXValueCreate(kAXValueTypeCGSize, &size);
+    AXError status = AXUIElementSetAttributeValue(window, kAXSizeAttribute, value);
+    CFRelease(value);
+    return status;
+}
+
 static CGRect serverFrame(NSDictionary *info) {
     CGRect frame;
     NSDictionary *bounds = info[(id)kCGWindowBounds];
@@ -53,6 +60,21 @@ static NSDictionary *windowInfo(CGWindowID identifier) {
 static void *skySymbol(const char *symbol) {
     static void *library = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
     return library ? dlsym(library, symbol) : nullptr;
+}
+
+static CGWindowID windowIdentifier(AXUIElementRef window) {
+    using Get = AXError (*)(AXUIElementRef, CGWindowID *);
+    static auto get = reinterpret_cast<Get>(dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow"));
+    CGWindowID identifier = kCGNullWindowID;
+    return get && get(window, &identifier) == kAXErrorSuccess ? identifier : kCGNullWindowID;
+}
+
+static bool setWindowAlpha(CGWindowID identifier, float alpha) {
+    using Connection = uint32_t (*)();
+    using Set = int (*)(uint32_t, CGWindowID, float);
+    static auto connection = reinterpret_cast<Connection>(skySymbol("CGSMainConnectionID"));
+    static auto set = reinterpret_cast<Set>(skySymbol("SLSSetWindowAlpha"));
+    return connection && set && set(connection(), identifier, alpha) == 0;
 }
 
 static NSArray<NSNumber *> *windowSpaces(CGWindowID identifier) {
@@ -84,9 +106,19 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
 @property(nonatomic) NSTextField *caption;
 @property(nonatomic) BOOL capturing;
 @property(nonatomic) BOOL contained;
+@property(nonatomic) BOOL automatic;
+@property(nonatomic) NSNumber *hiddenAlpha;
 @end
 @implementation ParkedWindow
 @end
+
+@interface VirtualWindows ()
+- (void)windowCreated:(id)element observer:(id)observer retries:(NSUInteger)retries;
+@end
+
+static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStringRef, void *context) {
+    [(__bridge VirtualWindows *)context windowCreated:(__bridge id)window observer:(__bridge id)observer retries:4];
+}
 
 @implementation VirtualWindows {
     NSObject *(^_factory)(CGDirectDisplayID *);
@@ -94,6 +126,7 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
     NSObject *_display;
     CGDirectDisplayID _displayID;
     NSMutableDictionary<NSNumber *, ParkedWindow *> *_parked;
+    NSMutableDictionary<NSNumber *, id> *_windowObservers;
     NSTimer *_timer;
     NSString *_status;
     ParkedWindow *_pending;
@@ -106,6 +139,7 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
     _factory = [factory copy];
     _cameraDisplays = [cameraDisplays copy];
     _parked = [NSMutableDictionary dictionary];
+    _windowObservers = [NSMutableDictionary dictionary];
     _menu = [NSMenu new];
     _menu.delegate = self;
     _observingDisplays = CGDisplayRegisterReconfigurationCallback(displayReconfigured, nullptr) == kCGErrorSuccess;
@@ -121,7 +155,77 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
 
 - (void)dealloc {
     [_timer invalidate];
+    for (id observer in _windowObservers.allValues)
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource((__bridge AXObserverRef)observer), kCFRunLoopCommonModes);
     if (_observingDisplays) CGDisplayRemoveReconfigurationCallback(displayReconfigured, nullptr);
+}
+
+- (void)watchWindowsOfPID:(pid_t)pid {
+    if (_windowObservers[@(pid)]) return;
+    AXObserverRef observer = nullptr;
+    if (AXObserverCreate(pid, windowCreated, &observer) != kAXErrorSuccess) return;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    AXError status = AXObserverAddNotification(observer, app, kAXWindowCreatedNotification, (__bridge void *)self);
+    CFRelease(app);
+    if (status == kAXErrorSuccess) {
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), kCFRunLoopCommonModes);
+        _windowObservers[@(pid)] = CFBridgingRelease(observer);
+    } else {
+        CFRelease(observer);
+    }
+}
+
+- (void)removeParkedWindow:(ParkedWindow *)record {
+    [record.panel orderOut:nil];
+    [_parked removeObjectForKey:@(record.identifier)];
+    for (ParkedWindow *other in _parked.allValues)
+        if (other.pid == record.pid) return;
+    id observer = _windowObservers[@(record.pid)];
+    if (!observer) return;
+    CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource((__bridge AXObserverRef)observer), kCFRunLoopCommonModes);
+    [_windowObservers removeObjectForKey:@(record.pid)];
+}
+
+- (void)windowCreated:(id)element observer:(id)observer retries:(NSUInteger)retries {
+    AXUIElementRef window = (__bridge AXUIElementRef)element;
+    pid_t pid = 0;
+    if (AXUIElementGetPid(window, &pid) != kAXErrorSuccess ||
+        _windowObservers[@(pid)] != observer ||
+        ![attribute(window, kAXSubroleAttribute) isEqual:(__bridge NSString *)kAXStandardWindowSubrole] ||
+        [attribute(window, kAXModalAttribute) boolValue]) return;
+    BOOL hasSession = NO;
+    for (ParkedWindow *record in _parked.allValues)
+        if (record.pid == pid && record.contained) { hasSession = YES; break; }
+    if (!hasSession) return;
+    CGWindowID identifier = windowIdentifier(window);
+    NSDictionary *info = identifier ? windowInfo(identifier) : nil;
+    CGRect frame = serverFrame(info);
+    if (_parked[@(identifier)] || (info && ([info[(id)kCGWindowOwnerPID] intValue] != pid ||
+        [info[(id)kCGWindowLayer] intValue]))) return;
+    CGRect actual;
+    if (CGRectIsEmpty(frame) || !windowFrame(window, actual) || !CGRectEqualToRect(frame, actual)) {
+        if (retries) {
+            __weak VirtualWindows *weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                [weakSelf windowCreated:element observer:observer retries:retries - 1];
+            });
+        }
+        return;
+    }
+    if (CGRectContainsRect(CGDisplayBounds(_displayID), frame)) return;
+    ParkedWindow *record = [ParkedWindow new];
+    record.identifier = identifier;
+    record.pid = pid;
+    record.element = element;
+    record.automatic = YES;
+    record.title = [self titleForWindow:window info:info];
+    [self parkWindow:record];
+}
+
+- (NSString *)titleForWindow:(AXUIElementRef)window info:(NSDictionary *)info {
+    NSString *title = attribute(window, kAXTitleAttribute);
+    return [NSString stringWithFormat:@"%@ — %@", info[(id)kCGWindowOwnerName] ?: @"App",
+                       title.length ? title : @"Untitled window"];
 }
 - (CGDirectDisplayID)displayID { return _displayID; }
 
@@ -202,9 +306,7 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
         candidate.element = matched;
         candidate.pid = owner.intValue;
         candidate.identifier = identifier.unsignedIntValue;
-        NSString *title = attribute((__bridge AXUIElementRef)matched, kAXTitleAttribute);
-        candidate.title = [NSString stringWithFormat:@"%@ — %@", info[(id)kCGWindowOwnerName] ?: @"App",
-                           title.length ? title : @"Untitled window"];
+        candidate.title = [self titleForWindow:(__bridge AXUIElementRef)matched info:info];
         [choices addObject:candidate];
     }
     return choices;
@@ -279,7 +381,7 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
         return NO;
     }
     CGRect area = CGDisplayBounds(_displayID);
-    if (original.size.width > area.size.width - 24 || original.size.height > area.size.height - 56) {
+    if (!record.automatic && (original.size.width > area.size.width - 24 || original.size.height > area.size.height - 56)) {
         _status = @"Window does not fit on the virtual display";
         return NO;
     }
@@ -295,20 +397,44 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
         destination.x += stride.width;
         destination.y += stride.height;
     }
-    if (!CGRectContainsRect(CGRectInset(area, 12, 12), (CGRect){destination, original.size})) {
+    CGRect available = CGRectInset(area, 12, 12);
+    CGSize size = original.size;
+    if (record.automatic && CGRectContainsPoint(available, destination)) {
+        size.width = MIN(size.width, CGRectGetMaxX(available) - destination.x);
+        size.height = MIN(size.height, CGRectGetMaxY(available) - destination.y);
+    }
+    if (!CGRectContainsRect(available, (CGRect){destination, size})) {
         _status = @"No room to keep another window visible on the virtual display";
         return NO;
     }
+    if (record.automatic) {
+        NSNumber *alpha = info[(id)kCGWindowAlpha];
+        if (!alpha || !setWindowAlpha(record.identifier, 0)) {
+            _status = @"Could not hide new window before parking";
+            return NO;
+        }
+        record.hiddenAlpha = alpha;
+    }
     _parked[@(record.identifier)] = record;
-    AXError moved = moveWindow(window, destination);
+    AXError moved = CGSizeEqualToSize(size, original.size) ? kAXErrorSuccess : resizeWindow(window, size);
+    if (moved == kAXErrorSuccess) moved = moveWindow(window, destination);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         if (self->_parked[@(record.identifier)] != record) return;
         [self check:record];
-        if (moved != kAXErrorSuccess || !record.contained) {
+        if (moved != kAXErrorSuccess || !record.contained || ![self revealWindow:record]) {
             [self restoreWindow:record];
             self->_status = @"Could not park window on virtual display";
+        } else {
+            [self watchWindowsOfPID:record.pid];
         }
     });
+    return YES;
+}
+
+- (BOOL)revealWindow:(ParkedWindow *)record {
+    if (!record.hiddenAlpha) return YES;
+    if (!setWindowAlpha(record.identifier, record.hiddenAlpha.floatValue)) return NO;
+    record.hiddenAlpha = nil;
     return YES;
 }
 
@@ -325,9 +451,20 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
     AXUIElementRef window = (__bridge AXUIElementRef)record.element;
     CGRect actual;
     if (info && [info[(id)kCGWindowOwnerPID] intValue] == record.pid) {
-        if (!windowFrame(window, actual) ||
-            (!CGPointEqualToPoint(actual.origin, record.original.origin) &&
-             moveWindow(window, record.original.origin) != kAXErrorSuccess)) return NO;
+        if (!windowFrame(window, actual)) {
+            [self revealWindow:record];
+            return NO;
+        }
+        if (!CGPointEqualToPoint(actual.origin, record.original.origin) &&
+            moveWindow(window, record.original.origin) != kAXErrorSuccess) {
+            [self revealWindow:record];
+            return NO;
+        }
+        if (record.automatic && !CGSizeEqualToSize(actual.size, record.original.size) &&
+            resizeWindow(window, record.original.size) != kAXErrorSuccess) {
+            [self revealWindow:record];
+            return NO;
+        }
         for (int i = 0; i < 8 && !CGPointEqualToPoint(serverFrame(windowInfo(record.identifier)).origin, record.original.origin); ++i)
             [NSThread sleepForTimeInterval:.025];
         NSArray *spaces = windowSpaces(record.identifier);
@@ -336,13 +473,14 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
             for (int i = 0; i < 8 && ![windowSpaces(record.identifier) isEqualToArray:record.spaces]; ++i)
                 [NSThread sleepForTimeInterval:.025];
         }
-        if (!CGPointEqualToPoint(serverFrame(windowInfo(record.identifier)).origin, record.original.origin) ||
+        CGRect restored = serverFrame(windowInfo(record.identifier));
+        if (![self revealWindow:record] || !CGPointEqualToPoint(restored.origin, record.original.origin) ||
+            (record.automatic && !CGSizeEqualToSize(restored.size, record.original.size)) ||
             ![windowSpaces(record.identifier) isEqualToArray:record.spaces]) return NO;
     } else if (windowFrame(window, actual)) {
         return NO;
     }
-    [record.panel orderOut:nil];
-    [_parked removeObjectForKey:key];
+    [self removeParkedWindow:record];
     return YES;
 }
 
@@ -443,11 +581,11 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
     for (ParkedWindow *record in _parked.allValues) {
         CGRect actual;
         if (!windowFrame((__bridge AXUIElementRef)record.element, actual) && !windowInfo(record.identifier)) {
-            [record.panel orderOut:nil];
-            [_parked removeObjectForKey:@(record.identifier)];
+            [self removeParkedWindow:record];
             continue;
         }
         [self check:record];
+        if (record.automatic) record.title = [self titleForWindow:(__bridge AXUIElementRef)record.element info:windowInfo(record.identifier)];
         if (record.contained) [self capture:record];
         else {
             record.imageView.image = nil;
