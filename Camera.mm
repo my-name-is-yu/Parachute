@@ -103,9 +103,8 @@ static NSImage *stateDot(CameraState state) {
     NSArray<AVCaptureDevice *> *list = self.candidates;
     AVCaptureDevice *shown = selected ?: [self preferredIn:list];
     CameraState state = self.state;
-    // After a failure the row reads "Off" in orange, with the reason on the line below.
-    NSString *status = cameraStateTitle(state == CameraState::Failed ? CameraState::Off : state);
-    row.attributedTitle = rowTitle(isPhone ? @"iPhone" : @"Mac", status);
+    // After a failure the row reads "Couldn't Start", with the reason on the line below.
+    row.attributedTitle = rowTitle(isPhone ? @"iPhone" : @"Mac", cameraStateTitle(state));
     row.image = stateDot(state);
     row.toolTip = shown ? cameraName(shown) : nil;
     if (list.count > 1) {
