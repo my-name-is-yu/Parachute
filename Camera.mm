@@ -31,7 +31,7 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     AVCaptureSession *session;
     AVCaptureVideoDataOutput *output;
     dispatch_queue_t queue;
-    BOOL previewVisible, pending;
+    BOOL previewVisible, pending, failed;
     NSUInteger generation;
     NSTimer *watchdog;
     double lastFrame;
@@ -93,12 +93,15 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     [screen.sampleBufferRenderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
     [pip.sampleBufferRenderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
     selected = nil;
+    failed = NO;
     stopItem.hidden = YES;
     if (_changed) _changed();
     message.title = @"Camera is off";
 }
 - (void)fail:(NSString *)reason {
     [self stop];
+    failed = YES;
+    if (_changed) _changed();
     message.title = reason;
     NSLog(@"%@",reason);
 }
@@ -219,6 +222,11 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     [self render:sample];
 }
 - (BOOL)streaming { return session && !pending; }
+- (CameraState)state {
+    if (pending) return CameraStarting;
+    if (session) return CameraLive;
+    return failed ? CameraDisconnected : CameraOff;
+}
 - (BOOL)testRenderingIn:(NSView *)host {
     [self menuNeedsUpdate:sourceMenu];
     [self menuNeedsUpdate:sourceMenu];
