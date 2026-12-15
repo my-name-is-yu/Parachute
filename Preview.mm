@@ -284,7 +284,9 @@ struct Track {
     _restoredAt = -INFINITY;
     _cornered = YES;
     [self resetFrame];
-    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:[self key:@"frame"]];
+    // Earlier versions saved the frame as PreviewFrame.Mac.
+    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:[self key:@"frame"]]
+        ?: [NSUserDefaults.standardUserDefaults stringForKey:_phone ? @"PreviewFrame.iPhone" : @"PreviewFrame.Mac"];
     NSRect frame = saved ? NSRectFromString(saved) : NSZeroRect;
     if (frame.size.width >= 100) {
         double w = MIN(frame.size.width, MIN(_area.size.width,_area.size.height*16/9)-2*layout::margin);
@@ -295,10 +297,8 @@ struct Track {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     NSString *icon = [defaults stringForKey:[self key:@"icon"]];
     NSRect iconFrame = icon ? NSRectFromString(icon) : NSZeroRect;
-    if (iconFrame.size.width == layout::iconSize && [defaults objectForKey:[self key:@"cornered"]]) {
-        _cornered = [defaults boolForKey:[self key:@"cornered"]];
-        _iconFrame = layout::fit(iconFrame,_area);
-    }
+    if ([defaults objectForKey:[self key:@"cornered"]]) _cornered = [defaults boolForKey:[self key:@"cornered"]];
+    if (iconFrame.size.width == layout::iconSize) _iconFrame = layout::fit(iconFrame,_area);
     _sourceName = display.sourceName;
     _menu = menu;
     _camera = [[Camera alloc] initWithDisplay:display menu:menu phone:phone];
@@ -560,7 +560,14 @@ struct Track {
 }
 - (void)spreadPile {
     Preview *back = _behind ? self : _peer, *front = back.peer;
-    if (!back.isIcon || !front.isIcon || !back.behind || back.motion || front.motion) return;
+    if (!back.isIcon || !front.isIcon || !back.behind) return;
+    if (back.motion || front.motion) {
+        // Look again once the pile has settled, so a pointer that arrived mid-animation still spreads it.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(.2*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+            [self spreadPile];
+        });
+        return;
+    }
     BOOL open = back.hovered || front.hovered;
     NSRect to = layout::behind(front.iconFrame,_area,open ? layout::spreadOffset : layout::pileOffset);
     if (!NSEqualRects(to,back.shown)) [back animateTo:to alpha:1 icon:1 spring:YES done:nil];
@@ -647,7 +654,12 @@ struct Track {
         // Bring the controls back once it has settled, if the pointer is still on it.
         if (NSPointInRect(NSEvent.mouseLocation,self.panel.frame)) [self fadeControls:YES];
     }];
-    if (pile) [_peer pileUnder:self];
+    if (pile) {
+        [_peer pileUnder:self];
+        // The icon behind moved with the pile, so its card opens where the pile landed.
+        _peer.cardFrame = layout::swapSize(_peer.iconFrame,_peer.cardFrame.size,_area);
+        [_peer save];
+    }
 }
 - (void)pinch:(double)magnification phase:(NSEventPhase)phase {
     double &width = _pinchWidth;
