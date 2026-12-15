@@ -26,7 +26,7 @@ Open the menu bar item and choose **Mac** or **iPhone** to pick a camera. **Star
 
 ### Previews
 
-**Show Both Previews**, **Collapse Both Previews**, and **Hide Both Previews** change both previews at once; each submenu also has its own controls.
+**Show Both Previews** and **Hide Both Previews** change both previews at once; each submenu also has its own controls.
 
 Drag or throw a preview to move it. When you let go, it glides into the corner it was heading for, next to the other preview if that corner is taken. Drag an edge or corner to resize it, or double-click it to switch between small and large.
 

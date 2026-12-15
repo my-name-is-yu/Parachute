@@ -535,9 +535,9 @@ struct Track {
 }
 - (void)updateRing {
     if (!_body) return;
-    BOOL live = _mode == Icon && _camera.streaming;
+    BOOL live = _mode == Icon && _camera.state == CameraState::Live;
     _body.layer.borderWidth = live ? 2 : 1;
-    _body.layer.borderColor = live ? NSColor.systemRedColor.CGColor : [NSColor colorWithWhite:1 alpha:.24].CGColor;
+    _body.layer.borderColor = live ? cameraStateColor(CameraState::Live).CGColor : [NSColor colorWithWhite:1 alpha:.24].CGColor;
 }
 - (BOOL)isIcon { return _mode == Icon && _panel.visible; }
 // Tuck in behind the other icon, so collapsed previews are always in one place.
@@ -1045,7 +1045,6 @@ struct Track {
     [menu insertItem:NSMenuItem.separatorItem atIndex:2];
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:@"Show Both Previews" action:@selector(showBoth:) keyEquivalent:@""].target = self;
-    [menu addItemWithTitle:@"Collapse Both Previews" action:@selector(collapseBoth:) keyEquivalent:@""].target = self;
     [menu addItemWithTitle:@"Hide Both Previews" action:@selector(hideBoth:) keyEquivalent:@""].target = self;
 }
 - (void)collapseBoth:(id)sender {
