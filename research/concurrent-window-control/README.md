@@ -90,6 +90,15 @@ bash takeover.sh .work/spaces-separate --runtime-ax --allow-synthetic-hid \
 
 隔離した GUI でのみ実行する。仮想表示は入力より先に 1 枚作り、そのランの全試行で再利用する。`jump` は AXPosition 1 回、`step` は 12 段階、`preassign` は非公開 API で B の所属を先に変更する試みを加える。所属は変更 API の呼出可否でなくウィンドウ単位で読み戻す。共有 Space の実測が取れる環境では `--space-moves jump step --shared-space` を指定する。GUI の設定値だけではなく生きた Space 構成を照合し、指定と違えば入力を送らない。
 
+### テキスト設定と入力イベントを区別する
+
+```sh
+bash takeover.sh .work/text-semantics --runtime-ax --allow-synthetic-hid \
+  --inputs focused-selection editable-value --reps 3
+```
+
+`focused-selection` は B の input を AXFocused で選んでからカーソル位置を指定し、AXSelectedText で挿入を試す。`editable-value` は B の contenteditable に AXValue で値を設定する。どちらも A に合成 HID を送る間に実行し、B の DOM 値、`input` イベント、リスナーが保持する状態と A の受信を別に記録する。実 React は使っていない。
+
 ### A の日本語変換中に B を操作する
 
 ```sh

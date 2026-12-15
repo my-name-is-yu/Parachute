@@ -31,15 +31,16 @@ if (role === "A") {
   setInterval(() => { clock.textContent = String(Math.floor(performance.now())).padStart(8, "0"); }, 83);
 }
 let eventID = 0, clicks = 0, submissions = 0, shortcuts = 0, model = "start";
+let editableModel = "head|tail";
 const element = id => document.getElementById(id);
 const valid = raw => {
   if (typeof raw !== "string") return undefined;
-  return /^(?:[a0-9 ]*|k|ka|ｋ|か|head[|#]+tail|start|sample[0-9]+|にほんご比較)$/.test(raw) ? raw : "<other>";
+  return /^(?:[a0-9 ]*|k|ka|ｋ|か|head[|#]+tail|start|st#art|sample[0-9]+|にほんご比較)$/.test(raw) ? raw : "<other>";
 };
 const values = () => ({
   human: valid(element("human")?.value), value: valid(element("value")?.value),
   caret: valid(element("caret")?.value), controlled: valid(element("controlled")?.value),
-  editable: valid(element("editable")?.textContent), model, clicks, submissions, shortcuts, scroll: window.scrollY,
+  editable: valid(element("editable")?.textContent), model, editableModel, clicks, submissions, shortcuts, scroll: window.scrollY,
   maxScroll: document.documentElement.scrollHeight - window.innerHeight,
   focused: document.hasFocus(), active: document.activeElement?.id || null,
   bounds: [window.screenX, window.screenY, window.outerWidth, window.outerHeight],
@@ -63,6 +64,10 @@ element("click")?.addEventListener("click", () => {
 element("controlled")?.addEventListener("input", event => {
   model = valid(event.target.value);
   push("model");
+});
+element("editable")?.addEventListener("input", event => {
+  editableModel = valid(event.currentTarget.textContent);
+  push("editable-model", event);
 });
 element("form")?.addEventListener("submit", event => {
   event.preventDefault();

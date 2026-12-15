@@ -360,6 +360,18 @@ def experiment(out, pid, mode, method):
     elif mode == "inputs":
         samples = [r for r in rows(out / "watch.jsonl") if agent and r["t"] >= agent[0]["t"]]
         result["aFocusMaintained"] = bool(samples) and all(r["aFocused"] for r in samples)
+        if method in ("focused-selection", "editable-value"):
+            selection = method == "focused-selection"
+            field, value, model, expected = (("controlled", "controlled", "model", "st#art") if selection else
+                                              ("editable", "editable", "editableModel", "head|#tail"))
+            edits = [r for r in page if r["role"] == "B" and r["kind"] == "input" and r["eventTarget"] == field]
+            a_inputs = sorted((r for r in page if r["role"] == "A" and r["kind"] == "input"), key=lambda r: r["seq"])
+            expected_a = "a" * 48
+            result.update(domChanged=b[value] == expected, modelChanged=b[model] == expected,
+                          inputEvents=[{"inputType": r["inputType"], "trusted": r["trusted"]} for r in edits],
+                          aInputExact=[r["human"] for r in a_inputs] == [expected_a[:i] for i in range(1, 49)],
+                          aBlur=sum(r["role"] == "A" and r["kind"] == "blur" and r["received"] >= agent[0]["t"]
+                                    for r in page) if agent else None)
     (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     print(out.name, json.dumps(result, ensure_ascii=False), flush=True)
     return status
@@ -630,6 +642,7 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--enable", nargs="+", choices=["baseline", "enhanced", "manual", "observer", "observer-manual"])
     parser.add_argument("--inputs", nargs="+", choices=["ax", "focus", "selection", "scroll", "press", "confirm",
+                                                       "focused-selection", "editable-value",
                                                        "key", "key-fields", "tap-listen", "tap-rewrite",
                                                        "cua", "cua-no-focus", "cua-no-primer", "focus-key", "make-key",
                                                        "submit", "field-confirm", "tab-focus", "enter", "tab", "shortcut", "ax-japanese"])

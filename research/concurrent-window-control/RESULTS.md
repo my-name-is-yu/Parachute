@@ -187,3 +187,14 @@ macOS 26.6.2 VM の再起動後、直接 AX 対照で合成 HID・Accessibility 
 | 五十音パレットも復元・照合 | 2/3。1 回は通常の `ka` になり変換開始なし | 3/3 |
 
 変換が始まらなかった試行からは中継の影響を評価できない。700ms 待機は起動条件の揺らぎを解消していない。五十音パレットが最初の試験で有効化されたままだったため、元の状態に戻し、再実験では毎回、元の ABC・Kotoeri 無効・五十音パレット無効を照合した。物理入力、候補選択、複数文節は未検証。[生ログ](evidence/ime-followup.tar.gz)
+
+## AX でのカーソル挿入と contenteditable のイベント
+
+通常起動から Web AX を有効化した使い捨て Chrome で、同じ PID の A に合成 HID を送りながら B を操作。両条件の全 6 回で A は 48 字が順番通り入り、A の DOM blur と AX フォーカス離脱を観測せず、B の `document.hasFocus()` は false のまま。
+
+| B の操作 | AX 応答 | DOM とイベント |
+|---|---|---|
+| input の AXFocused → AXSelectedTextRange（2, 0）→ AXSelectedText（`#`） | 3/3 で全 status 0。直後の AXValue は期待値と不一致 | 3/3 で B 内の activeElement が対象の input に移ったが、値は `start` のまま。期待した `st#art`、`input`、モデル更新は各 0/3 |
+| contenteditable に AXValue（`head\|#tail`） | 3/3 で status 0。直後の AXValue は期待値と不一致 | DOM の textContent は 3/3 で期待値に更新。対象の `input` とモデル更新はいずれも 0/3 |
+
+直後の AX 読み戻しだけでは DOM の結果も判定できない。後者のモデルは `input` を購読する簡易リスナーであり、実 React やエディタ固有の状態同期を検証したものではない。どちらも B への実キー送信ではない。[生ログ](evidence/text-semantics.tar.gz)

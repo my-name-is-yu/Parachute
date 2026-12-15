@@ -1181,6 +1181,26 @@ struct Takeover {
         guard pair.humanFocus(a, b) else { emit("handoff", ["reason": "A is not unchanged"]); exit(4) }
         emit("input-start", ["op": op, "hidAge": pair.age(), "a": a, "b": b])
         switch op {
+        case "focused-selection", "editable-value":
+            let selection = op == "focused-selection"
+            let label = selection ? "Fixture controlled" : "Fixture editable"
+            let expected = selection ? "st#art" : "head|#tail"
+            guard let field = element(web, ["AXTextField", "AXTextArea"], label: label) else { exit(4) }
+            if selection {
+                let focused = set("AXFocused", kCFBooleanTrue, on: field)
+                emit("input-step", ["label": label, "attribute": "AXFocused", "status": focused.rawValue])
+                guard focused == .success, pair.humanFocus(a, b) else { exit(4) }
+                var caret = CFRange(location: 2, length: 0)
+                guard let value = AXValueCreate(.cfRange, &caret) else { exit(4) }
+                let range = set("AXSelectedTextRange", value, on: field)
+                emit("input-step", ["label": label, "attribute": "AXSelectedTextRange", "status": range.rawValue])
+                guard range == .success, pair.humanFocus(a, b) else { exit(4) }
+            }
+            let attribute = selection ? "AXSelectedText" : "AXValue"
+            let status = set(attribute, (selection ? "#" : expected) as CFString, on: field)
+            emit("input-step", ["label": label, "attribute": attribute, "status": status.rawValue])
+            emit("input-value", ["label": label, "matches": attr("AXValue", of: field) == expected])
+            guard status == .success, pair.humanFocus(a, b) else { exit(4) }
         case "ax", "focus", "selection":
             let candidates = [("Fixture text", targetText), ("Fixture controlled", "sample9"),
                               ("Fixture caret", "head|#tail"), ("Fixture editable", "head|#tail")]
