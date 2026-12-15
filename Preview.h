@@ -15,6 +15,7 @@
 - (BOOL)testPair:(Preview *)other;
 - (BOOL)streaming;
 - (CameraState)state;
+- (NSString *)failureReason;
 - (void)onChange:(void (^)(void))handler;
 - (void)updateScreen:(NSScreen *)screen;
 - (BOOL)testModes;
