@@ -3,19 +3,6 @@
 #import "Preview.h"
 #include "Layout.hpp"
 
-@implementation CameraView
-- (void)drawRect:(NSRect)rect {
-    [[NSColor colorWithWhite:0.09 alpha:1] setFill];
-    NSRectFill(rect);
-    NSString *label = [self.sourceName stringByAppendingString:@"  ·  Camera Off"];
-    NSDictionary *style = @{NSFontAttributeName:[NSFont systemFontOfSize:self.bounds.size.width / 20 weight:NSFontWeightMedium],
-                            NSForegroundColorAttributeName:NSColor.whiteColor};
-    NSSize size = [label sizeWithAttributes:style];
-    [label drawAtPoint:NSMakePoint(NSMidX(self.bounds)-size.width/2, NSMidY(self.bounds)-size.height/2)
-            withAttributes:style];
-}
-@end
-
 enum Mode { Hidden, Card, Icon };
 
 @interface Preview ()
@@ -27,7 +14,7 @@ enum Mode { Hidden, Card, Icon };
 @property(weak) Preview *peer;
 @property Mode mode;
 @property NSRect area, cardFrame, iconFrame;
-@property CameraView *card;
+@property CameraView *display, *card;
 @property NSButton *fold, *hide;
 - (void)show:(Mode)mode;
 @end
@@ -112,6 +99,7 @@ enum Mode { Hidden, Card, Icon };
     _cardFrame = NSMakeRect(NSMaxX(_area)-w-12, NSMinY(_area)+12,w,w*9/16);
     _phone = phone;
     if (phone) _cardFrame.origin.y += _cardFrame.size.height + 12;
+    _display = display;
     _sourceName = display.sourceName;
     _menu = menu;
     _camera = [[Camera alloc] initWithDisplay:display menu:menu phone:phone];
@@ -145,6 +133,7 @@ enum Mode { Hidden, Card, Icon };
     _panel.contentView = surface;
     _card = [[CameraView alloc] initWithFrame:surface.bounds];
     _card.sourceName = _sourceName;
+    _card.state = _camera.state;
     _card.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
     _card.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
     [surface addSubview:_card];
@@ -266,6 +255,7 @@ enum Mode { Hidden, Card, Icon };
 - (CameraState)state { return _camera.state; }
 // Updates that belong to the preview itself, run before the app-wide handler.
 - (void)cameraChanged {
+    _display.state = _card.state = _camera.state;
 }
 - (void)onChange:(void (^)(void))handler {
     __weak Preview *weak = self;

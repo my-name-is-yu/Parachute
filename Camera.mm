@@ -13,9 +13,25 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
     layer.videoGravity = AVLayerVideoGravityResizeAspect;
     layer.backgroundColor = NSColor.blackColor.CGColor;
-    layer.hidden = YES;
+    layer.opacity = 0;
     [host.layer addSublayer:layer];
     return layer;
+}
+
+static BOOL visible(CALayer *layer) { return layer && layer.opacity > 0; }
+
+// Fade video over the placeholder underneath. The last image is removed only
+// after it has faded out, and only if nothing has shown it again meanwhile.
+static void fade(AVSampleBufferDisplayLayer *layer, BOOL show, double duration) {
+    if (!layer || visible(layer) == show) return;
+    [CATransaction begin];
+    [CATransaction setAnimationDuration:duration];
+    [CATransaction setAnimationTimingFunction:[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut]];
+    if (!show) [CATransaction setCompletionBlock:^{
+        if (!visible(layer)) [layer.sampleBufferRenderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
+    }];
+    layer.opacity = show;
+    [CATransaction commit];
 }
 
 @interface Camera () <AVCaptureVideoDataOutputSampleBufferDelegate, NSMenuDelegate>
@@ -73,7 +89,10 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     previewVisible = view != nil;
     if (view && !pip) pip = videoLayer(view);
     if (!view && pip) {
-        pip.hidden = YES;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        pip.opacity = 0;
+        [CATransaction commit];
         [pip.sampleBufferRenderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
     }
 }
@@ -90,9 +109,8 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     output = nil;
     session = nil;
     if (old) dispatch_async(queue, ^{ [old stopRunning]; });
-    screen.hidden = pip.hidden = YES;
-    [screen.sampleBufferRenderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
-    [pip.sampleBufferRenderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
+    fade(screen, NO, .2);
+    fade(pip, NO, .2);
     selected = nil;
     stopItem.hidden = YES;
     if (_changed) _changed();
@@ -199,7 +217,7 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
         if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed) return false;
         if (renderer.readyForMoreMediaData) {
             [renderer enqueueSampleBuffer:sample];
-            if (layer.hidden) layer.hidden = NO;
+            fade(layer, YES, .15);
         }
         return true;
     };
@@ -251,15 +269,15 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     if (ok) {
         [self showPreviewIn:nil];
         [self render:frame];
-        ok = !screen.hidden && pip.hidden;
+        ok = visible(screen) && !visible(pip);
         [self showPreviewIn:host];
         [self render:frame];
         NSDate *end = [NSDate dateWithTimeIntervalSinceNow:2];
         while ((!screen.readyForDisplay || !pip.readyForDisplay) && end.timeIntervalSinceNow>0)
             [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
-        ok = ok && screen.readyForDisplay && pip.readyForDisplay && !pip.hidden;
+        ok = ok && screen.readyForDisplay && pip.readyForDisplay && visible(pip);
         [self stop];
-        ok = ok && screen.hidden && pip.hidden;
+        ok = ok && !visible(screen) && !visible(pip) && self.state == CameraState::Off;
     }
     if (frame) CFRelease(frame);
     if (format) CFRelease(format);
