@@ -15,5 +15,6 @@
 | [AX への依存を外した撮影](capture-retry/minimized.jsonl) | 最小化中を含む再試行。先行の [4 秒制限での中断](capture-confirmed/front.jsonl) は 1 枚だけ取得 |
 | [最終ガード確認](final/summary.jsonl) | AI 役なし対照と直接 AX シーケンスを各 PID で再現 |
 | [環境・Devin のポインタ経路](environment.txt) | コンソールの情報、ChatGPT DMG、画面操作前後の観測 |
+| [Chrome 同一 PID 追試](chrome-takeover.tar.gz) | 通常起動後の AX 有効化、キー・PID タップ・cua クリック、takeover の成功と失敗。試行内の page.jsonl はテスト DOM、watch.jsonl は外部観測、agent.jsonl は操作、result.json は採点 |
 
 生トレース（成功・不成功・中断を含む）: [timeline.tar.gz](timeline.tar.gz)。展開は任意の作業ディレクトリで `tar -xzf /path/to/timeline.tar.gz`。A/B.jsonl はアプリ内部、human.jsonl は HID 送信役、agent-*.jsonl は入力方式、observer.jsonl は外部観測。補助パネルは relay.jsonl。matrix の中断試行は生トレースに含まれるがスコア表の分母には入れない。

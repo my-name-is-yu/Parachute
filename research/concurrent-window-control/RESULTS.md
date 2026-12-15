@@ -57,3 +57,21 @@
 | [final](evidence/final/summary.jsonl) | typing | same | ax | sequence n=1 | 1 / 1 / 1 | 1/1 | 0.0 / 0.0 / 0.0 |
 | [final](evidence/final/summary.jsonl) | typing | separate | control | control n=1 | — / — / — | 1/1 | 0.0 / 0.0 / 0.0 |
 | [final](evidence/final/summary.jsonl) | typing | separate | ax | sequence n=1 | 1 / 1 / 1 | 1/1 | 0.0 / 0.0 / 0.0 |
+
+## Chrome 154 同一 PID 追試
+
+macOS 26.6.2 (25G83) VM、Chrome 154.0.8037.93、A/B は同じ Chrome PID、A は隔離された試験ページへの合成 HID。証拠欄は [Chrome 生ログ](evidence/chrome-takeover.tar.gz) 内のパス。
+
+| 証拠 | 条件 | B の成功 C/S/T | 同時合格 | 最大観測干渉 / 観測間隔 |
+|---|---|---|---|---|
+| `takeover-runtime-final/takeover-{1,2,3}/` | 通常起動・後から Enhanced AX、位置固定 | 3/3・3/3・3/3 | 3/3 | 0 / 17.920ms |
+| `takeover-e2e1/takeover-{1,2,3}/` | 起動フラグあり・AX、位置固定（先行の送信時刻採点） | 3/3・3/3・3/3 | 3/3 | 0 / 52.269ms |
+| `takeover-refuse-final/takeover-1/` | 通常起動、AX 有効化なし | 送信なし | 引き取り 1/1 | 0 / 26.381ms |
+| `takeover-virtual-guard/takeover-1/` | 後から Enhanced AX・仮想画面、HID 活動あり | 移動・送信なし | 引き取り 1/1 | 0 / 13.235ms |
+| `takeover-virtual1/`・`takeover-virtual2/` | A の入力中に仮想画面へ B を移動、先行試行 | 0/6・0/6・0/6 | 0/6、完全復元 0/6 | 先行採点窓外の離脱あり |
+| `takeover-virtual3/` | 再配置後、A の入力中に仮想画面へ B を移動 | 0/3・0/3・0/3 | 0/3、完全復元 3/3 | A のキー離脱連続サンプル最大 789.318ms（観測終了まで継続） |
+| `takeover-inputs1/{key,key-fields}/`・`takeover-taps1/` | 公開 PID キー／B フィールド追加／PID tail tap（listen・rewrite） | —・—・0/4 | 0/4：`7` は A に混入 | フォーカスを奪わなくても誤配送 |
+| `takeover-cua1/{cua,cua-no-focus}/` | cua 方式の SkyLight クリック・フォーカスレコード有無 | 2/2・—・— | 0/2、A 離脱 | A の離脱連続サンプル最大 363.803ms（観測終了まで継続） |
+| `takeover-cua1/cua-no-primer/` | cua 方式から画面外 primer のみ除去 | 0/1・—・— | 0/1、A 離脱 | A の離脱連続サンプル 309.518ms（観測終了まで継続） |
+
+条件・戻り値・UI 差分の詳細は [報告書の追試節](REPORT.md#chrome-154-の追試表示を移さず通常起動後に-web-ax-を使う)。

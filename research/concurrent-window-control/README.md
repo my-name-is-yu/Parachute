@@ -24,6 +24,24 @@ bash browser.sh .work/chrome-force-ax --force-ax
 
 `sky-focus` は B のプロセスに実験用のフォーカスレコードを送り、A のキー状態を失う可能性がある。自作の B に限定し、失敗は仕様の断定に使わない。`capture.sh` の `--virtual` は B の位置を戻してから仮想ディスプレイを解放する。表示オーナーには 32 秒の独立した生存上限がある。途中で止めても残る対象は試験用 B のみ。`--other-space` は追加 Space を Mission Control であらかじめ作って B のある Space から別 Space に切り替える手動試験。ターミナルで Enter を押した後の 5 秒以内に切り替える（この条件は今回未計測）。`browser.sh` は隔離した検証用プロファイルでローカル HTML のみを開く。普段のプロファイルを複製して解決する案ではない。後片付けは試験終了後、そのランで作られた `.work/chromium-*` を手動削除する。
 
+## 同じ Chrome PID で試す
+
+Chrome と 1450pt 以上のログイン済み GUI が必要。アクセシビリティとイベント投稿を許可した検証用デスクトップで、実行中は他のアプリを操作しない。
+
+```sh
+bash takeover.sh .work/chrome-runtime --runtime-ax --allow-synthetic-hid --takeover 3
+```
+
+通常起動した使い捨て Chrome にローカルの A/B を開き、起動後に B の Web AX を有効にする。ランナーは B を CGWindowID とタイトルで交互に指定する。A に合成 HID の `a` を送る間、B のボタン・入力欄・スクロール先を AX で操作する。B が操作できない場合や A のフォーカスが変わった場合は引き取りを返し、HID に切り替えない。終了は Ctrl+C / SIGTERM。ランナーは試験用 Chrome と隔離プロファイル、ローカルサーバー、任意の仮想ディスプレイを片付ける。既存の個人プロファイルに対して実行するためのツールではない。
+
+```sh
+bash takeover.sh .work/chrome-activation --enable baseline enhanced manual observer observer-manual
+bash takeover.sh .work/chrome-refusal --allow-synthetic-hid --takeover 1 --expect-handoff
+bash takeover.sh .work/chrome-display-guard --runtime-ax --allow-synthetic-hid --takeover 1 --virtual --expect-handoff
+```
+
+`--virtual` は直近 0.5 秒以内の HID 活動を検出したら B を移さず引き取りを返す。移動の失敗実験だけは `--virtual --experiment-active-move` でガードを明示的に外せる。B の位置復元に成功しても A のキー状態は自動復帰しなかったため、日用作業では使わない。`--force-ax` は起動時の対照用。`--inputs key key-fields tap-listen tap-rewrite cua cua-no-focus cua-no-primer` は、誤配送・フォーカス離脱を意図的に調べる隔離デスクトップ専用の試験（`--runtime-ax` または `--force-ax` と `--allow-synthetic-hid` が必要）。タップ試験では入力監視も許可する。
+
 ## 実機で純正 Skydive を比較する
 
 1. 通常のアカウントで [Skydive の提供条件](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac) を満たす Mac を用意。ChatGPT の版、Skydive の表示、権限、OS ビルド、画面, Spaces 設定を記録。Codex Computer Use は別行にする。実データではなくこの fixture とテスト用 Chrome タブだけを使う。音声経路は後から試し、最初は固定文を貼る。

@@ -1,0 +1,454 @@
+import AppKit
+import ApplicationServices
+import Darwin
+
+private let titleA = "Parachute Takeover A"
+private let titleB = "Parachute Takeover B"
+
+private typealias StampField = @convention(c) (CGEvent, UInt32, Int64) -> Void
+
+private struct TapConfig {
+    let pid: pid_t
+    let window: Int
+    let stamp: StampField?
+    var human = 0
+    var agent = 0
+    var disabled = false
+}
+
+private func tapKeys(pid: pid_t, window: Int, rewrite: Bool) -> Bool {
+    let handle = rewrite ? dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY) : nil
+    defer { if let handle { dlclose(handle) } }
+    let stamp = handle.flatMap { dlsym($0, "SLEventSetIntegerValueField") }
+        .map { unsafeBitCast($0, to: StampField.self) }
+    guard !rewrite || stamp != nil else { return false }
+    var config = TapConfig(pid: pid, window: window, stamp: stamp)
+    return withUnsafeMutablePointer(to: &config) { ptr in
+        let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
+        guard let tap = CGEvent.tapCreateForPid(pid: pid, place: .tailAppendEventTap,
+                options: rewrite ? .defaultTap : .listenOnly, eventsOfInterest: CGEventMask(mask),
+                callback: { _, type, event, data in
+                    let config = data!.assumingMemoryBound(to: TapConfig.self)
+                    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                        config.pointee.disabled = true
+                        return Unmanaged.passUnretained(event)
+                    }
+                    let tag = event.getIntegerValueField(.eventSourceUserData)
+                    if tag == humanTag { config.pointee.human += 1 }
+                    if tag == agentTag {
+                        config.pointee.agent += 1
+                        if let stamp = config.pointee.stamp {
+                            stamp(event, 40, Int64(config.pointee.pid))
+                            for field: UInt32 in [51, 91, 92] { stamp(event, field, Int64(config.pointee.window)) }
+                        }
+                    }
+                    return Unmanaged.passUnretained(event)
+                }, userInfo: ptr),
+              let source = CFMachPortCreateRunLoopSource(nil, tap, 0) else { return false }
+        let loop = CFRunLoopGetCurrent()
+        CFRunLoopAddSource(loop, source, .defaultMode)
+        defer {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFRunLoopRemoveSource(loop, source, .defaultMode)
+            CFMachPortInvalidate(tap)
+        }
+        emit("tap-ready", ["rewrite": rewrite, "placement": "tail"])
+        CFRunLoopRunInMode(.defaultMode, 1.6, false)
+        emit("tap-result", ["agent": ptr.pointee.agent, "human": ptr.pointee.human, "disabled": ptr.pointee.disabled])
+        return !ptr.pointee.disabled
+    }
+}
+
+private func attr(_ name: String, of element: AXUIElement) -> String? {
+    ax(element, name) as? String
+}
+
+private func set(_ attr: String, _ value: CFTypeRef, on element: AXUIElement) -> AXError {
+    AXUIElementSetAttributeValue(element, attr as CFString, value)
+}
+
+private func perform(_ action: String, _ element: AXUIElement) -> AXError {
+    AXUIElementPerformAction(element, action as CFString)
+}
+
+private func rect(_ window: AXUIElement) -> CGRect? {
+    guard let p = ax(window, "AXPosition"), CFGetTypeID(p) == AXValueGetTypeID(),
+          let s = ax(window, "AXSize"), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
+    var point = CGPoint.zero
+    var size = CGSize.zero
+    guard AXValueGetValue(unsafeDowncast(p, to: AXValue.self), .cgPoint, &point),
+          AXValueGetValue(unsafeDowncast(s, to: AXValue.self), .cgSize, &size) else { return nil }
+    return CGRect(origin: point, size: size)
+}
+
+private func cgRect(_ row: [String: Any]) -> CGRect? {
+    guard let bounds = row[kCGWindowBounds as String] as? [String: Double],
+          let x = bounds["X"], let y = bounds["Y"], let w = bounds["Width"], let h = bounds["Height"] else { return nil }
+    return CGRect(x: x, y: y, width: w, height: h)
+}
+
+private func element(_ root: AXUIElement, _ roles: [String], label: String? = nil, depth: Int = 0) -> AXUIElement? {
+    if let role = attr("AXRole", of: root), roles.contains(role),
+       label == nil || ["AXTitle", "AXDescription", "AXValue", "AXHelp"].contains(where: { attr($0, of: root) == label }) {
+        return root
+    }
+    guard depth < 14 else { return nil }
+    for child in ax(root, "AXChildren") as? [AXUIElement] ?? [] {
+        if let found = element(child, roles, label: label, depth: depth + 1) { return found }
+    }
+    return nil
+}
+
+private func focusedWindow(_ app: AXUIElement) -> AXUIElement? {
+    guard let focused = ax(app, "AXFocusedWindow"), CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+    return unsafeDowncast(focused, to: AXUIElement.self)
+}
+
+private func actions(_ element: AXUIElement) -> [String] {
+    var names: CFArray?
+    AXUIElementCopyActionNames(element, &names)
+    return names as? [String] ?? []
+}
+
+private func settable(_ name: String, _ element: AXUIElement) -> Bool {
+    var value = DarwinBoolean(false)
+    return AXUIElementIsAttributeSettable(element, name as CFString, &value) == .success && value.boolValue
+}
+
+@MainActor
+private struct ChromePair {
+    let pid: pid_t
+    let app: AXUIElement
+
+    init?(_ pid: pid_t) {
+        guard AXIsProcessTrusted(),
+              NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.google.Chrome" else { return nil }
+        self.pid = pid
+        app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+    }
+
+    func window(_ title: String) -> AXUIElement? {
+        let matches = (ax(app, "AXWindows") as? [AXUIElement] ?? []).filter {
+            let name = attr("AXTitle", of: $0) ?? ""
+            return name == title || name.hasPrefix(title + " - ")
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    func windowID(_ candidate: AXUIElement) -> Int? {
+        guard let frame = rect(candidate) else { return nil }
+        let matches = windows().filter { row in
+            row[kCGWindowOwnerPID as String] as? Int32 == pid
+                && row[kCGWindowLayer as String] as? Int == 0 && cgRect(row) == frame
+        }
+        guard matches.count == 1 else { return nil }
+        return matches[0][kCGWindowNumber as String] as? Int
+    }
+
+    func humanFocus(_ a: Int, _ b: Int) -> Bool {
+        guard front() == pid, topAmong([a, b]).first == a, let window = focusedWindow(app) else { return false }
+        let name = attr("AXTitle", of: window) ?? ""
+        return name == titleA || name.hasPrefix(titleA + " - ")
+    }
+
+    func state(_ a: Int, _ b: Int) -> [String: Any] {
+        let pointer = CGEvent(source: nil)?.location ?? .zero
+        return ["front": front(), "aFocused": humanFocus(a, b), "z": topAmong([a, b]),
+                "x": pointer.x, "y": pointer.y,
+                "focusedWindow": focusedWindow(app).flatMap { attr("AXTitle", of: $0) }?.hasPrefix(titleB) == true ? "B" : "not-B"]
+    }
+
+    func age() -> Double {
+        [CGEventType.keyDown, .keyUp, .flagsChanged, .mouseMoved, .leftMouseDown, .rightMouseDown,
+         .otherMouseDown, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel].map {
+            CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0)
+        }.min() ?? 0
+    }
+}
+
+@MainActor
+private func enable(_ pair: ChromePair, _ target: AXUIElement, _ method: String) {
+    let before = element(target, ["AXWebArea"]) != nil
+    emit("enable-before", ["method": method, "web": before])
+    var observer: AXObserver?
+    if method == "observer" || method == "observer-manual" {
+        let status = AXObserverCreate(pair.pid, { _, _, _, _ in }, &observer)
+        emit("observer-create", ["status": status.rawValue])
+        if let observer {
+            for (recipient, notice) in [(pair.app, "AXFocusedUIElementChanged"), (target, "AXLayoutChanged")] {
+                let result = AXObserverAddNotification(observer, recipient, notice as CFString, nil)
+                emit("observer-add", ["notification": notice, "status": result.rawValue])
+            }
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(observer), .defaultMode)
+        }
+        if method == "observer-manual" { RunLoop.current.run(until: Date().addingTimeInterval(0.3)) }
+    }
+    if let attribute = ["enhanced": "AXEnhancedUserInterface", "manual": "AXManualAccessibility",
+                        "observer-manual": "AXManualAccessibility"][method] {
+        let status = set(attribute, NSNumber(value: true), on: pair.app)
+        emit("enable-set", ["attribute": attribute, "status": status.rawValue,
+                            "readback": ax(pair.app, attribute) as? Bool ?? false])
+    }
+    for index in 0..<45 {
+        let visible = element(target, ["AXWebArea"]) != nil
+        emit("enable-poll", ["index": index, "web": visible])
+        if visible { break }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    }
+    if let observer {
+        CFRunLoopRemoveSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(observer), .defaultMode)
+    }
+}
+
+private func position(_ window: AXUIElement, _ position: CGPoint) -> AXError {
+    var p = position
+    guard let value = AXValueCreate(.cgPoint, &p) else { return .illegalArgument }
+    return set("AXPosition", value, on: window)
+}
+
+private func resize(_ window: AXUIElement, _ size: CGSize) -> AXError {
+    var size = size
+    guard let value = AXValueCreate(.cgSize, &size) else { return .illegalArgument }
+    return set("AXSize", value, on: window)
+}
+
+@main
+@MainActor
+struct Takeover {
+    static func main() {
+        _ = NSApplication.shared
+        _ = NSScreen.screens
+        let args = Array(CommandLine.arguments.dropFirst())
+        guard args.count >= 2, let pid = Int32(args[1]), let pair = ChromePair(pid),
+              let aWindow = pair.window(titleA), let bWindow = pair.window(titleB) else {
+            emit("refused", ["reason": "requires Chrome AX and two unique Parachute fixture windows"])
+            exit(2)
+        }
+        if args[0] == "layout" {
+            guard let screen = NSScreen.screens.first, screen.frame.width >= 1450 else { exit(3) }
+            let primary = CGDisplayBounds(CGMainDisplayID())
+            for (window, x) in [(bWindow, 790.0), (aWindow, 40.0)] {
+                let size = resize(window, CGSize(width: 700, height: 650))
+                usleep(250_000)
+                let moved = position(window, CGPoint(x: primary.minX + x, y: primary.minY + 100))
+                usleep(300_000)
+                let frame = rect(window) ?? .zero
+                emit("layout", ["size": size.rawValue, "position": moved.rawValue,
+                                "frame": [frame.minX, frame.minY, frame.width, frame.height]])
+            }
+            return
+        }
+        guard let a = pair.windowID(aWindow), let b = pair.windowID(bWindow), a != b else {
+            emit("refused", ["reason": "AX to CG window mapping not unique"])
+            exit(3)
+        }
+        switch args[0] {
+        case "identify":
+            guard let frame = rect(bWindow) else { exit(3) }
+            emit("identified", ["a": a, "b": b, "targetPid": pid, "aFocused": pair.humanFocus(a, b),
+                                "bFrame": [frame.minX, frame.minY, frame.width, frame.height]])
+        case "restore":
+            guard args.count == 7, args[2] == "\(b)",
+                  let desired = point(args[3...4]), let size = point(args[5...6]) else { exit(3) }
+            let frame = CGRect(origin: desired, size: CGSize(width: size.x, height: size.y))
+            guard restore(pair, b, bWindow, frame) else { exit(4) }
+        case "enable":
+            guard args.count == 3 else { exit(2) }
+            enable(pair, bWindow, args[2])
+        case "watch":
+            let deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 10_000_000_000
+            while clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline {
+                emit("watch", pair.state(a, b))
+                usleep(5_000)
+            }
+        case "tap":
+            guard args.count == 3, ["tap-listen", "tap-rewrite"].contains(args[2]), CGPreflightListenEventAccess(),
+                  tapKeys(pid: pid, window: b, rewrite: args[2] == "tap-rewrite") else { exit(4) }
+        case "human":
+            guard CGPreflightPostEventAccess() else { exit(3) }
+            let source = CGEventSource(stateID: .privateState)
+            for i in 0..<48 {
+                guard pair.humanFocus(a, b) else { emit("human-stop", ["count": i]); exit(4) }
+                for down in [true, false] {
+                    guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { exit(3) }
+                    event.flags = []
+                    var letter: UniChar = 97
+                    event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &letter)
+                    event.setIntegerValueField(.eventSourceUserData, value: humanTag)
+                    event.post(tap: .cghidEventTap)
+                    if down { emit("human-key", ["i": i]) }
+                }
+                usleep(55_000)
+            }
+            emit("human-end")
+        case "inputs":
+            guard args.count == 3 else { exit(2) }
+            let op = args[2]
+            guard let web = element(bWindow, ["AXWebArea"]) else {
+                emit("handoff", ["reason": "no Web AX tree", "hidAge": pair.age()])
+                exit(4)
+            }
+            inputProbe(pair, a, b, web, op)
+        case "takeover":
+            guard (3...5).contains(args.count), args[2] == "\(b)" || args[2] == titleB,
+                  args.count < 5 || args[4] == "--experiment-active-move" else {
+                emit("refused", ["reason": "target must be the exact B fixture window ID or title"])
+                exit(3)
+            }
+            guard sequence(pair, a, b, bWindow, display: args.count >= 4 ? UInt32(args[3]) : nil,
+                           requiresDisplay: args.count >= 4, experimentActiveMove: args.count == 5) else { exit(4) }
+        default: exit(2)
+        }
+    }
+
+    private static func restore(_ pair: ChromePair, _ b: Int, _ window: AXUIElement, _ original: CGRect) -> Bool {
+        let status = position(window, original.origin)
+        usleep(330_000)
+        if rect(window)?.size != original.size {
+            _ = resize(window, original.size)
+            usleep(330_000)
+            _ = position(window, original.origin)
+            usleep(330_000)
+        }
+        let restored = rect(window) == original && pair.windowID(window) == b
+        let frame = rect(window) ?? .zero
+        emit("takeover-restore", ["status": status.rawValue, "restored": restored,
+                                  "frame": [frame.minX, frame.minY, frame.width, frame.height]])
+        return restored
+    }
+
+    private static func sequence(_ pair: ChromePair, _ a: Int, _ b: Int, _ window: AXUIElement,
+                                 display: UInt32?, requiresDisplay: Bool, experimentActiveMove: Bool) -> Bool {
+        let deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 4_000_000_000
+        func handoff(_ reason: String) -> Bool {
+            emit("handoff", ["reason": reason, "hidAge": pair.age()])
+            return false
+        }
+        guard pair.humanFocus(a, b) else { return handoff("A must remain the focused window") }
+        guard let web = element(window, ["AXWebArea"]),
+              let click = element(web, ["AXButton"], label: "Fixture increment"), actions(click).contains("AXPress"),
+              let scroll = element(web, ["AXButton"], label: "Fixture scroll destination"),
+              actions(scroll).contains("AXScrollToVisible"),
+              let input = element(web, ["AXTextField"], label: "Fixture text"), settable("AXValue", input)
+        else { return handoff("B has no supported AX click, scroll and text route; no HID fallback") }
+        var original: CGRect?
+        var okay = true
+        func valid() -> Bool {
+            let focus = pair.humanFocus(a, b)
+            let mapped = pair.windowID(window)
+            let inTime = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline
+            if !(focus && mapped == b && inTime) {
+                emit("guard-failed", ["aFocused": focus, "mappedB": mapped ?? -1, "inTime": inTime,
+                                      "bInWindowList": topAmong([b]) == [b]])
+            }
+            return focus && mapped == b && inTime
+        }
+        emit("takeover-start", ["b": b, "hidAge": pair.age(), "virtual": requiresDisplay])
+        let operations: [(String, () -> AXError)] = [
+            ("click", { perform("AXPress", click) }),
+            ("text", { set("AXValue", targetText as CFString, on: input) }),
+            ("scroll", { perform("AXScrollToVisible", scroll) }),
+        ]
+        if requiresDisplay {
+            guard experimentActiveMove || pair.age() >= 0.5 else {
+                return handoff("recent HID activity; leave B in place or ask for handoff")
+            }
+            guard let display, CGDisplayIsActive(display) != 0, CGDisplayIsMain(display) == 0,
+                  CGDisplayIsInMirrorSet(display) == 0, let frame = rect(window),
+                  valid(), settable("AXPosition", window) else { return handoff("invalid virtual display or target") }
+            original = frame
+            let bounds = CGDisplayBounds(display)
+            let destination = CGPoint(x: bounds.midX - frame.width / 2, y: bounds.minY + 45)
+            emit("takeover-move-start", ["from": [frame.minX, frame.minY, frame.width, frame.height]])
+            let status = position(window, destination)
+            usleep(330_000)
+            let moved = rect(window).map { bounds.contains($0) && $0.origin != frame.origin } == true
+            emit("takeover-move", ["status": status.rawValue, "moved": moved, "did": display,
+                                  "from": [frame.minX, frame.minY], "to": [destination.x, destination.y]])
+            okay = status == .success && moved
+            if !okay { _ = handoff("could not verify B moved onto temporary display") }
+        }
+        if okay {
+            for (op, action) in operations {
+                guard valid() else { okay = handoff("A focus, B identity or deadline changed"); break }
+                let status = action()
+                emit("takeover-step", ["op": op, "status": status.rawValue])
+                guard status == .success else { okay = handoff("AX operation refused"); break }
+                usleep(100_000)
+            }
+        }
+        if let original {
+            let restored = restore(pair, b, window, original)
+            okay = okay && restored
+        }
+        guard valid() else { return handoff("postcondition changed") }
+        emit("takeover-end", pair.state(a, b))
+        return okay
+    }
+
+    private static func inputProbe(_ pair: ChromePair, _ a: Int, _ b: Int, _ web: AXUIElement, _ op: String) {
+        guard pair.humanFocus(a, b) else { emit("handoff", ["reason": "A is not unchanged"]); exit(4) }
+        emit("input-start", ["op": op, "hidAge": pair.age(), "a": a, "b": b])
+        switch op {
+        case "ax", "focus", "selection":
+            let candidates = [("Fixture text", targetText), ("Fixture controlled", "sample9"),
+                              ("Fixture caret", "head|#tail"), ("Fixture editable", "head|#tail")]
+            for (label, desired) in candidates {
+                guard let field = element(web, ["AXTextField", "AXTextArea"], label: label) else {
+                    emit("field-missing", ["label": label]); continue
+                }
+                let attributes = ["AXValue", "AXSelectedText", "AXSelectedTextRange", "AXFocused"]
+                emit("field", ["label": label, "actions": actions(field),
+                               "settable": attributes.filter { settable($0, field) }])
+                if op == "focus" {
+                    let status = set("AXFocused", NSNumber(value: true), on: field).rawValue
+                    emit("input-step", ["label": label, "attribute": "AXFocused", "status": status])
+                    break
+                }
+                if op == "selection", label == "Fixture caret" || label == "Fixture editable" {
+                    var range = CFRange(location: 5, length: 0)
+                    if let value = AXValueCreate(.cfRange, &range) {
+                        emit("input-step", ["label": label, "attribute": "AXSelectedTextRange",
+                                            "status": set("AXSelectedTextRange", value, on: field).rawValue])
+                    }
+                    emit("input-step", ["label": label, "attribute": "AXSelectedText",
+                                        "status": set("AXSelectedText", "#" as CFString, on: field).rawValue])
+                    emit("input-value", ["label": label, "matches": attr("AXValue", of: field) == desired])
+                } else if op == "ax" {
+                    emit("input-step", ["label": label, "attribute": "AXValue",
+                                        "status": set("AXValue", desired as CFString, on: field).rawValue])
+                    emit("input-value", ["label": label, "matches": attr("AXValue", of: field) == desired])
+                }
+            }
+        case "scroll", "press", "confirm":
+            let label = op == "scroll" ? "Fixture scroll destination" : "Fixture increment"
+            guard let button = element(web, ["AXButton"], label: label) else { exit(4) }
+            let action = ["scroll": "AXScrollToVisible", "press": "AXPress", "confirm": "AXConfirm"][op] ?? ""
+            emit("input-step", ["action": action, "actions": actions(button), "status": perform(action, button).rawValue])
+        case "cua", "cua-no-focus", "cua-no-primer":
+            guard let button = element(web, ["AXButton"], label: "Fixture increment"), let frame = rect(button),
+                  !frame.isEmpty, let window = pair.window(titleB), let bounds = rect(window),
+                  bounds.contains(frame) else { exit(4) }
+            guard cuaClick(pair.pid, UInt32(b), CGPoint(x: frame.midX, y: frame.midY), bounds.origin,
+                           focus: op != "cua-no-focus", primer: op != "cua-no-primer") else { exit(4) }
+        case "key-fields", "key":
+            guard CGPreflightPostEventAccess() else { exit(3) }
+            let source = CGEventSource(stateID: .privateState)
+            for down in [true, false] {
+                guard let e = CGEvent(keyboardEventSource: source, virtualKey: 26, keyDown: down) else { exit(3) }
+                e.flags = []
+                e.setIntegerValueField(.eventSourceUserData, value: agentTag)
+                if op == "key-fields" {
+                    e.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(pair.pid))
+                    e.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(b))
+                    e.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(b))
+                }
+                e.postToPid(pair.pid)
+            }
+            emit("input-step", ["op": op, "status": "posted"])
+        default: exit(2)
+        }
+        emit("input-end", pair.state(a, b))
+    }
+}
