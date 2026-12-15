@@ -6,7 +6,7 @@
 // Add a glyph here before using it anywhere else.
 namespace glyph {
 
-enum Kind { Parachute, ParachuteLive, Laptop, Phone, Close, Collapse, Warning, Check };
+enum Kind { Parachute, ParachuteLive, Laptop, Phone, Close, Collapse, Warning, Check, CursorBack, HiddenPreview, Lens };
 
 // Controls that sit on top of video: a dark translucent disc with a white glyph.
 constexpr double controlSize = 22;
@@ -75,6 +75,36 @@ inline void draw(Kind kind, NSRect rect) {
         [outline moveToPoint:pt(4, 9.25)];
         [outline lineToPoint:pt(7.5, 5.75)];
         [outline lineToPoint:pt(14, 12.5)];
+        break;
+    case CursorBack:
+        // An arrow pointer with a small arc turning back.
+        [outline moveToPoint:pt(4, 15)];
+        [outline lineToPoint:pt(4, 4.5)];
+        [outline lineToPoint:pt(6.8, 7.2)];
+        [outline lineToPoint:pt(8.6, 3.2)];
+        [outline lineToPoint:pt(10.2, 3.9)];
+        [outline lineToPoint:pt(8.4, 7.9)];
+        [outline lineToPoint:pt(12, 7.9)];
+        [outline closePath];
+        [detail moveToPoint:pt(12, 13.5)];
+        [detail curveToPoint:pt(15.8, 10.5) controlPoint1:pt(14.3, 13.5) controlPoint2:pt(15.8, 12.4)];
+        line(detail, 12, 13.5, 13.4, 14.9);
+        line(detail, 12, 13.5, 13.4, 12.1);
+        break;
+    case HiddenPreview:
+        [outline moveToPoint:pt(2, 9)];
+        [outline curveToPoint:pt(16, 9) controlPoint1:pt(5.5, 13.8) controlPoint2:pt(12.5, 13.8)];
+        [outline curveToPoint:pt(2, 9) controlPoint1:pt(12.5, 4.2) controlPoint2:pt(5.5, 4.2)];
+        line(outline, 3.5, 3.5, 14.5, 14.5);
+        [detail appendBezierPathWithOvalInRect:box(6.8, 6.8, 4.4, 4.4)];
+        break;
+    case Lens:
+        [outline appendBezierPathWithRoundedRect:box(2, 4, 14, 9.5) xRadius:2.2*s yRadius:2.2*s];
+        [outline appendBezierPathWithOvalInRect:box(6.2, 5.9, 5.6, 5.6)];
+        [detail moveToPoint:pt(6.6, 13.5)];
+        [detail lineToPoint:pt(7.5, 15)];
+        [detail lineToPoint:pt(10.5, 15)];
+        [detail lineToPoint:pt(11.4, 13.5)];
         break;
     }
     stroke(outline, 1.3);
