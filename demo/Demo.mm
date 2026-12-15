@@ -225,10 +225,6 @@ static void startRecording(NSString *dir) {
 }
 static void stopRecording() { dispatch_source_cancel(recorder); wait(.2); }
 
-int main(int argc, char **argv) {
-    @autoreleasepool {
-        NSString *scene = argc > 1 ? @(argv[1]) : @"basics";
-
 static void live(Preview *p) {
     // Mark the camera as running without opening a device, so the icon shows its live state.
     [[p valueForKey:@"camera"] setValue:[AVCaptureSession new] forKey:@"session"];
