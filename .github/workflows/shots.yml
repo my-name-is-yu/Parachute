@@ -1,0 +1,9 @@
+name: shots
+on: { push: { branches: [claude/project-thread-8smvbg] } }
+jobs:
+  shots:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: make
+      - run: bash .github/shots.sh
