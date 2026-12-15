@@ -4,7 +4,7 @@
 
 | 実装 | 何を分離するか | 次に反証すべき点 |
 |---|---|---|
-| [SpaceO](https://github.com/ParthJadhav/SpaceO/tree/163798f) | 同じログインの仮想画面に実アプリ、別の操作経路で入力。調査資料は AppKit active・メニューバー・キー配送を分け、合成フォーカスと画面所有を別に扱う | 別画面は別 seat ではない。同プロジェクトの `FINDINGS.md` のフォーカス getter は ABI 不一致でクラッシュしたとの記録があり、再利用しない。自動復元を無干渉と混同しない |
+| [SpaceO](https://github.com/ParthJadhav/SpaceO/tree/163798f) | 同じログインの仮想画面に実アプリ、別の操作経路で入力。現在の `PRIVATE_API_SUPPORT.md` は focus-without-raise を未提供と明記し、管理された Chromium には別のブリッジがある | 別画面は別 seat ではない。同プロジェクトの `FINDINGS.md` のフォーカス getter は ABI 不一致でクラッシュしたとの記録があり、再利用しない。自動復元を無干渉と混同しない |
 | [trycua/cua](https://github.com/trycua/cua/tree/c41cbc0) | AX と対象 PID へのイベントを併用。背景ピクセルクリックには合成フォーカス、ローカル座標、primer を使用 | 公開課題 [#9642](https://github.com/trycua/cua/issues/9642) は合成フォーカスのクラッシュ、[#9387](https://github.com/trycua/cua/issues/9387) は Electron の背景スクロール、[#9254](https://github.com/trycua/cua/issues/9254) はシートの取得と SwiftUI 要素を報告。各報告は未再現 |
 | [winctl](https://github.com/NSExceptional/winctl/tree/295a027) | 外部プロセスから SCK・AX・対象 PID/ウィンドウのマウス／キーを使用。背景のゲーム操作を README で報告 | README の環境は SIP 無効・AMFI 緩和。それらを変更せずに別 PID 上で対照と突き合わせる。日本語 IME・新規シートの分離は未確認 |
 | [Agent Screen](https://github.com/Fanzzzd/agent-screen/tree/9d5c78a) | 仮想画面＋ネイティブ操作。背景操作とは別に、フォーカスの貸し出し・入力保留を使うルートもある | 貸し出しは今回の「そもそも奪わない」と区別する。同一アプリを複数セッションで使う場合、README は交互操作としている |
