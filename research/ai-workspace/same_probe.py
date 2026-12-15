@@ -2,6 +2,7 @@ import argparse
 from contextlib import ExitStack
 import json
 from pathlib import Path
+import shutil
 import subprocess as sp
 import time
 from unittest.mock import patch
@@ -66,6 +67,7 @@ def chrome_trial(out, action):
                 time.sleep(.15)
             confirmed = any(e["kind"] == "compositionend" and e["japanese"] for e in rows(out / "A.jsonl")[len(ae)+start_a:])
             return {"pid": proc.pid, "a": a["wid"], "b": b["wid"], "status": result.returncode,
+                    "diagnostic": result.stderr.strip(),
                     "observation": json.loads(result.stdout) if result.stdout else None,
                     "aEvents": ae, "bEvents": be, "aConfirmed": confirmed,
                     "changes": [k for k in ("front", "focus", "pointer", "windows") if before[k] != after[k]],
@@ -98,7 +100,7 @@ def fixture_trial(out, trial):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
-    parser.add_argument("suite", choices=("mouse", "ax", "fixture"))
+    parser.add_argument("suite", choices=("mouse", "ax", "fixture", "drag-sweep"))
     parser.add_argument("--isolated-synthetic-vm", action="store_true", required=True)
     args = parser.parse_args()
     args.out.mkdir()
@@ -108,7 +110,9 @@ def main():
                   (("key-routing", "mouse"), ("key-routing-direct", "raw"))]
         run = fixture_trial
     else:
-        if args.suite == "mouse":
+        if args.suite == "drag-sweep":
+            cases = [("raw-enter-tablet-drag", ("raw", 3, "enter-tablet", "drag"))]
+        elif args.suite == "mouse":
             cases = [(f"{n}-{op}", (n, m, v, op)) for n, m, v in MOUSE
                      for op in (("drag", "scroll", "right", "link") if n in ("cg", "sky", "raw") else ("drag",))]
         else:
@@ -123,6 +127,9 @@ def main():
                 result = run(out, case)
             except (ValueError, OSError, RuntimeError, sp.SubprocessError) as e:
                 result = {"error": str(e)}
+            finally:
+                if args.suite == "drag-sweep" and (out / "profile").is_dir():
+                    shutil.rmtree(out / "profile")
             (out / "result.json").write_text(json.dumps(result) + "\n")
             print(name, i, {k: v for k, v in result.items() if k not in ("events", "aEvents", "bEvents")}, flush=True)
 

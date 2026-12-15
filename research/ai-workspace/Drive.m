@@ -130,7 +130,7 @@ int main(int argc, const char **argv) {
         if ([op isEqual:@"route-probe"] && (!routeProbe || mode>3)) return 2;
         NSString *variant = (sameMouse || (routeProbe && argc==10)) ? @(argv[9]) : @"";
         if (sameMouse) {
-            if (mode<1 || mode>3 || ![@[@"plain",@"move",@"hover",@"tablet",@"hid-source",@"session-source"] containsObject:variant]) return 2;
+            if (mode<1 || mode>3 || ![@[@"plain",@"move",@"hover",@"tablet",@"hid-source",@"session-source",@"enter-tablet"] containsObject:variant]) return 2;
             op=[op substringFromIndex:5];
             if (![@[@"click",@"drag",@"scroll",@"right"] containsObject:op]) return 2;
         }
@@ -236,7 +236,7 @@ int main(int argc, const char **argv) {
                            [op isEqual:@"scroll"] ? 2 : 3;
         int status = 0;
         for (NSUInteger i = 0; i < steps; i++) {
-            if (sameMouse && i==0 && ![@[@"move",@"hover"] containsObject:variant]) continue;
+            if (sameMouse && i==0 && ![@[@"move",@"hover",@"enter-tablet"] containsObject:variant]) continue;
             if (Front() != front || !CGRectEqualToRect(Target(pid, wid, title), box)) { status = 3; break; }
             CGEventRef e;
             CGPoint p = local;
@@ -267,13 +267,22 @@ int main(int argc, const char **argv) {
                 CGEventSetIntegerValueField(e, kCGMouseEventClickState, [op isEqual:@"double"] && i >= 3 ? 2 : 1);
             }
             if (!e) { status = 4; break; }
-            if ([variant isEqual:@"tablet"])
+            if ([variant isEqual:@"tablet"] || ([variant isEqual:@"enter-tablet"] && i>0))
                 CGEventSetIntegerValueField(e,kCGMouseEventSubtype,kCGEventMouseSubtypeTabletPoint);
             BOOL pointerEvent = !count;
             BOOL rawKey = [op isEqual:@"unicode"] || argc == 10 || routeProbe;
             Event(sky, e, pid, wid, (int)(pointerEvent || rawKey ? mode : MIN(mode, 2)), p,
                   i == 0 ? 2 : 3, [op isEqual:@"double"] && i >= 3 ? 2 : 1, group);
             CFRelease(e);
+            if ([variant isEqual:@"enter-tablet"] && !i) {
+                NSEvent *enter=[NSEvent enterExitEventWithType:NSEventTypeMouseEntered
+                    location:NSMakePoint(p.x,box.size.height-p.y) modifierFlags:0
+                    timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:wid
+                    context:nil eventNumber:(NSInteger)group trackingNumber:0 userData:NULL];
+                if (enter.CGEvent) Event(sky,enter.CGEvent,pid,wid,(int)mode,p,2,0,group);
+                else fprintf(stderr,"MouseEntered not convertible to CGEvent\n");
+                usleep(160000);
+            }
             if (sameMouse && i==0 && [variant isEqual:@"hover"]) usleep(160000);
             if (prime && !i) {
                 CGPoint off = CGPointMake(-1, -1);

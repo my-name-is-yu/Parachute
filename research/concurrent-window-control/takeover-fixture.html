@@ -8,6 +8,7 @@
   [contenteditable] { border: 1px solid; min-height: 24px; }
   #gap { height: 650px; }
   #clock { position: fixed; right: 6px; bottom: 4px; font: 14px monospace; background: white; color: black; }
+  #marker { position: fixed; left: 4px; bottom: 4px; width: 56px; height: 36px; background: red; }
 </style>
 <main></main>
 <script>
@@ -26,9 +27,10 @@ if (role === "A") {
       <button id="submit" type="submit">Fixture submit</button>
     </form>
     <a id="link" href="?role=C" target="_blank" rel="opener">Fixture new tab</a>
+    <a href="?role=C" aria-label="Fixture same tab">Fixture same tab</a>
     <label>Fixture caret <textarea id="caret">head|tail</textarea></label>
     <div id="editable" role="textbox" aria-label="Fixture editable" contenteditable="true">head|tail</div>
-    <div id="gap" aria-hidden="true"></div><button id="bottom">Fixture scroll destination</button><span id="clock" aria-hidden="true"></span>`;
+    <div id="gap" aria-hidden="true"></div><button id="bottom">Fixture scroll destination</button><span id="clock" aria-hidden="true"></span><span id="marker" aria-hidden="true"></span>`;
   const clock = document.getElementById("clock");
   setInterval(() => { clock.textContent = String(Math.floor(performance.now())).padStart(8, "0"); }, 83);
 }
@@ -62,6 +64,7 @@ function push(kind, event) {
 }
 element("click")?.addEventListener("click", () => {
   element("count").value = String(++clicks);
+  element("marker").style.background = clicks % 2 ? "blue" : "red";
   push("count");
 });
 element("controlled")?.addEventListener("input", event => {

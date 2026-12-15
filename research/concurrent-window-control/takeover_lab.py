@@ -299,24 +299,31 @@ def ime_trial(out, pid, mode):
         raise RuntimeError("input source restoration failed; aborting suite")
 
 
-def background_ax(out, pid, link):
+def background_ax(out, pid, mode):
     def call(name, *args, timeout=4):
         return invoke(out / f"{name}.jsonl", BIN, *args, timeout=timeout)
 
     identity = rows(out / "identify.jsonl")[-1]
     b = str(identity["b"])
-    placement = call("placement", "place-behind", pid, "occluded")
-    placed = rows(out / "placement.jsonl")[-1]
-    if placement or not placed.get("occluded") or not placed.get("aFocused") or not placed.get("visibleArea"):
-        raise RuntimeError(f"B not covered on the main display: {placed}")
+    virtual = mode == "fresh-virtual"
+    placed = {"occluded": False}
+    if not virtual:
+        placement = call("placement", "place-behind", pid, "occluded")
+        placed = rows(out / "placement.jsonl")[-1]
+        if placement or not placed.get("occluded") or not placed.get("aFocused") or not placed.get("visibleArea"):
+            raise RuntimeError(f"B not covered on the main display: {placed}")
     if call("source-before", "ime-state"):
         raise RuntimeError("could not read input source")
     previous = rows(out / "source-before.jsonl")[-1]
     result = {}
     marked = None
     operations = ["ax-parameters", "ax-replace", "press", "ax-japanese", "submit", "scroll"]
-    if link:
+    if mode == "link":
         operations.append("ax-link")
+    elif mode.startswith("fresh-"):
+        operations = ["press"]
+    elif mode != "editable":
+        operations = [mode]
     try:
         with child(out / "watch.jsonl", BIN, "watch", pid):
             wait_for(out / "watch.jsonl", lambda r: r["aFocused"])
@@ -324,12 +331,25 @@ def background_ax(out, pid, link):
                 raise RuntimeError("IME setup refused")
             marked = wait_for(out / "page.jsonl", lambda r: r["role"] == "A" and r["kind"] == "input"
                               and r["inputType"] == "insertCompositionText" and r["human"] == "か")
-            with child(out / "capture.jsonl", BIN, "behind-capture", pid, b) as capture:
-                for op in operations[:-1]:
+            if mode.startswith("fresh-"):
+                display = rows(out.parent / "display.jsonl")[-1]["did"] if virtual else 0
+                for stage in ("before", "after", "later"):
+                    if stage == "after":
+                        result["press"] = call("press", "inputs", pid, "press")
+                        wait_for(out / "page.jsonl", lambda r: r["role"] == "B" and r["kind"] == "count")
+                    result[stage] = call(stage, "fresh-capture", pid, str(display))
+                    time.sleep(.22)
+            elif mode in ("editable", "link"):
+                with child(out / "capture.jsonl", BIN, "behind-capture", pid, b) as capture:
+                    for op in operations[:-1]:
+                        result[op] = call(op, "inputs", pid, op)
+                        time.sleep(.17)
+                    result["capture"] = capture.wait(timeout=5)
+                result[operations[-1]] = call(operations[-1], "inputs", pid, operations[-1])
+            else:
+                for op in operations:
                     result[op] = call(op, "inputs", pid, op)
                     time.sleep(.17)
-                result["capture"] = capture.wait(timeout=5)
-            result[operations[-1]] = call(operations[-1], "inputs", pid, operations[-1])
             time.sleep(.3)
             result["confirmStatus"] = call("confirm", "ime-key", pid, "confirm")
             if not result["confirmStatus"]:
@@ -360,12 +380,16 @@ def background_ax(out, pid, link):
     last_b = max((r for r in page if r["role"] == "B"), key=lambda r: r["seq"])
     captures = [r for r in rows(out / "capture.jsonl") if r["kind"] == "behind-capture" and r["hash"] != "missing"]
     result.update(
-        axStatuses={op: [r["status"] for r in entries] for op, entries in steps.items()},
+        axStatuses={op: [r["status"] for r in entries if "status" in r] for op, entries in steps.items()},
         clicked=last_b["clicks"], text=last_b["value"],
         inputEvents=[{"value": r["value"], "type": r["inputType"], "trusted": r["trusted"]}
                      for r in page if r["role"] == "B" and r["kind"] == "input" and r["eventTarget"] == "value"],
         submitted=last_b["submissions"], scrolled=last_b["scroll"], maxScroll=last_b["maxScroll"],
         linkOpenedFromB=any(r["role"] == "C" and r["openerIsB"] for r in page),
+        destination=[r for r in page if r["role"] == "C" and r["kind"] == "ready"],
+        pixels={stage: {r["mode"]: [r["marker"], r["clock"]] for r in rows(out / f"{stage}.jsonl")
+                        if r["kind"] == "fresh-capture"} for stage in ("before", "after", "later")}
+        if mode.startswith("fresh-") else {},
         freshHashes=len({r["hash"] for r in captures}), occluded=placed["occluded"])
     (out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     print(out.name, json.dumps(result, ensure_ascii=False), flush=True)
@@ -373,7 +397,7 @@ def background_ax(out, pid, link):
         raise RuntimeError("input source restoration failed; aborting suite")
 
 
-def trial(out, command, force, enhanced=False, cover=False):
+def trial(out, command, force, enhanced=False, cover=False, display=None):
     out.mkdir()
     profile = ROOT / ".work" / f"takeover-chromium-{time.monotonic_ns()}"
     flags = ["--no-first-run", "--no-default-browser-check", "--disable-background-networking",
@@ -389,6 +413,8 @@ def trial(out, command, force, enhanced=False, cover=False):
             pid = str(chrome.pid)
             if invoke(out / "layout.jsonl", BIN, "layout", pid, *(["cover"] if cover else [])) != 0:
                 raise RuntimeError("layout failed")
+            if display and invoke(out / "virtual-layout.jsonl", BIN, "layout-virtual-b", pid, str(display)) != 0:
+                raise RuntimeError("virtual layout failed")
             time.sleep(0.25)
             if invoke(out / "identify.jsonl", BIN, "identify", pid) != 0:
                 raise RuntimeError("identify failed; inspect AX/CG mapping")
@@ -733,7 +759,8 @@ def main():
     parser.add_argument("--space-moves", nargs="+", choices=["jump", "step", "preassign"])
     parser.add_argument("--shared-space", action="store_true")
     parser.add_argument("--ime", nargs="+", choices=["control", "relay"])
-    parser.add_argument("--background-ax", choices=("editable", "link"))
+    parser.add_argument("--background-ax", choices=("editable", "link", "fresh-main", "fresh-virtual",
+                                                   "ax-link-local", "ax-link-unfocus", "ax-link-menu", "ax-omnibox-inventory"))
     parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--virtual", action="store_true")
     parser.add_argument("--experiment-active-move", action="store_true")
@@ -762,9 +789,15 @@ def main():
         parser.error("--shared-space requires --space-moves without preassign")
     args.out.mkdir(parents=True, exist_ok=False)
     if args.background_ax:
-        for i in range(args.reps):
-            trial(args.out / f"background-ax-{i + 1}", lambda out, pid: background_ax(out, pid, args.background_ax == "link"),
-                  args.force_ax, args.runtime_ax, cover=True)
+        with ExitStack() as stack:
+            display = None
+            if args.background_ax == "fresh-virtual":
+                log = args.out / "display.jsonl"
+                stack.enter_context(child(log, ROOT / ".work/takeover-display", "--persistent"))
+                display = wait_for(log, lambda r: r["kind"] == "virtual")["did"]
+            for i in range(args.reps):
+                trial(args.out / f"background-ax-{i + 1}", lambda out, pid: background_ax(out, pid, args.background_ax),
+                      args.force_ax, args.runtime_ax, cover=True, display=display)
     if args.space_moves:
         space_moves(args.out, args.space_moves, args.reps, args.runtime_ax, args.force_ax, args.shared_space)
     for method in args.ime or []:

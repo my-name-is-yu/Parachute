@@ -600,6 +600,16 @@ struct Takeover {
             }
             return
         }
+        if args[0] == "layout-virtual-b" {
+            guard args.count == 3, let display = UInt32(args[2]), CGDisplayIsActive(display) != 0,
+                  display != CGMainDisplayID(), let frame = rect(bWindow) else { exit(4) }
+            let bounds = CGDisplayBounds(display)
+            guard position(bWindow, CGPoint(x: bounds.minX + 10, y: bounds.minY + 35)) == .success else { exit(4) }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let actual = rect(bWindow), bounds.contains(actual), actual.size == frame.size else { exit(4) }
+            guard perform("AXRaise", aWindow) == .success else { exit(4) }
+            return
+        }
         let includeOffscreen = ["place-behind", "behind-ax", "behind-capture", "behind-restore", "mirror-panel"].contains(args[0])
         guard let a = pair.windowID(aWindow), let b = pair.windowID(bWindow, includeOffscreen: includeOffscreen), a != b else {
             emit("refused", ["reason": "AX to CG window mapping not unique"])
@@ -661,6 +671,9 @@ struct Takeover {
         case "behind-capture":
             guard args.count == 3, args[2] == "\(b)", CGPreflightScreenCaptureAccess() else { exit(4) }
             await captureBehind(pid, b)
+        case "fresh-capture":
+            guard args.count == 3, let display = UInt32(args[2]), CGPreflightScreenCaptureAccess() else { exit(4) }
+            await captureFresh(pid, b, display == 0 ? CGMainDisplayID() : display)
         case "enable":
             guard args.count == 3 else { exit(2) }
             enable(pair, bWindow, args[2])
@@ -913,6 +926,43 @@ struct Takeover {
             (CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []) : windows()
         return candidates.first { $0[kCGWindowNumber as String] as? Int == wid &&
             $0[kCGWindowOwnerPID as String] as? Int32 == pid }.flatMap(cgRect)
+    }
+
+    private static func captureFresh(_ pid: pid_t, _ b: Int, _ display: UInt32) async {
+        do {
+            let list = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+            guard let window = list.windows.first(where: { Int($0.windowID) == b && $0.owningApplication?.processID == pid }),
+                  let screen = list.displays.first(where: { $0.displayID == display }),
+                  screen.frame.contains(window.frame) else { emit("fresh-error", ["reason": "target not within capture display"]); exit(4) }
+            for (mode, filter) in [("window", SCContentFilter(desktopIndependentWindow: window)),
+                                   ("display", SCContentFilter(display: screen, including: [window]))] {
+                let config = SCStreamConfiguration()
+                config.showsCursor = false
+                config.ignoreShadowsSingleWindow = true
+                if mode == "display" {
+                    config.sourceRect = window.frame.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
+                }
+                config.width = Int(window.frame.width)
+                config.height = Int(window.frame.height)
+                let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                let marker = CGRect(x: 8, y: image.height - 30, width: 38, height: 18)
+                let clock = CGRect(x: image.width - 116, y: image.height - 28, width: 108, height: 24)
+                func hash(_ area: CGRect) -> String {
+                    guard let crop = image.cropping(to: area),
+                          let bitmap = CGContext(data: nil, width: crop.width, height: crop.height,
+                                                 bitsPerComponent: 8, bytesPerRow: 0,
+                                                 space: CGColorSpaceCreateDeviceRGB(),
+                                                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+                          let bytes = bitmap.data else { return "missing" }
+                    bitmap.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+                    return SHA256.hash(data: Data(bytes: bytes, count: bitmap.bytesPerRow * bitmap.height)).description
+                }
+                emit("fresh-capture", ["mode": mode, "marker": hash(marker), "clock": hash(clock)])
+            }
+        } catch {
+            emit("fresh-error", ["error": String(describing: error)])
+            exit(4)
+        }
     }
 
     private static func captureBehind(_ pid: pid_t, _ b: Int) async {
@@ -1261,9 +1311,20 @@ struct Takeover {
             let status = AXUIElementCopyParameterizedAttributeValue(field, "AXReplaceRangeWithText" as CFString,
                                                                     parameter, &result)
             emit("input-step", ["op": op, "status": status.rawValue, "value": attr("AXValue", of: field) ?? ""])
-        case "ax-link":
-            guard let link = element(web, ["AXLink"], label: "Fixture new tab") else { exit(4) }
-            emit("input-step", ["op": op, "status": perform("AXPress", link).rawValue])
+        case "ax-link", "ax-link-local", "ax-link-unfocus", "ax-link-menu":
+            let label = op == "ax-link-local" ? "Fixture same tab" : "Fixture new tab"
+            guard let link = element(web, ["AXLink"], label: label) else { exit(4) }
+            if op == "ax-link-unfocus" {
+                let status = set("AXFocused", kCFBooleanFalse, on: link)
+                emit("link-unfocus", ["status": status.rawValue])
+                guard status == .success, pair.humanFocus(a, b) else { exit(4) }
+            }
+            let action = op == "ax-link-menu" ? "AXShowMenu" : "AXPress"
+            emit("input-step", ["op": op, "actions": actions(link), "status": perform(action, link).rawValue])
+        case "ax-omnibox-inventory":
+            guard let window = pair.window(titleB),
+                  let field = element(window, ["AXTextField"], label: "Address and search bar") else { exit(4) }
+            emit("input-step", ["op": op, "settable": settable("AXValue", field), "actions": actions(field)])
         case "submit", "field-confirm", "tab-focus":
             let label = ["submit": "Fixture submit", "field-confirm": "Fixture text", "tab-focus": "Fixture controlled"][op]!
             guard let target = element(web, op == "submit" ? ["AXButton"] : ["AXTextField"], label: label) else { exit(4) }

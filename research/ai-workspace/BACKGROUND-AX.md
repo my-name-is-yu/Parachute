@@ -1,5 +1,7 @@
 # 同一 Chrome の背面 AX：IME と画面更新の追試
 
+[続報：仮想画面上でのライブ更新と、リンク・ドラッグの切り分け](CAPTURE-SWEEP.md)。
+
 隔離 macOS VM・同一ユーザー・Chrome の単一の使い捨てプロファイルとブラウザー PID・合成入力。純正 Skydive / Codex Computer Use は VM では試さない。
 
 ## AX の陽性対照
