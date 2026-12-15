@@ -40,7 +40,7 @@ def open_save(b, front, text, mode, ready):
     return old, posts
 
 
-def save_round(out, a, b, text, mode, ready, prepared=None):
+def save_round(out, a, b, text, mode, ready, prepared=None, button_only=False):
     front = a if mode else b
     old, posts = prepared if prepared else open_save(b,front,text,mode,ready)
     candidates = [w for w in all_windows(b) if w["wid"] not in old and w["layer"]==0 and
@@ -69,12 +69,26 @@ def save_round(out, a, b, text, mode, ready, prepared=None):
             if ranked:
                 y,x=ranked[0]
                 field=(x-box["X"],y-box["Y"])
-        if field:
+        if field and not button_only:
             posts.append(invoke(mode,"field",target,front,xy=field))
-        posts.append(invoke(mode,"select",target,front))
-        posts.append(invoke(mode,"ascii",target,front,name))
+        if button_only and field:
+            x,y=field[0]+target["box"]["X"],field[1]+target["box"]["Y"]
+            for pid in (target["pid"],b["pid"]):
+                r=cmd("windows","panel-name",pid,b["title"] if pid==b["pid"] else "",x,y,name)
+                posts.append({"op":"name-ax","pid":pid,"status":r.returncode,"observation":r.stdout.strip()})
+                if not r.returncode:
+                    break
+            else:
+                posts.append(invoke(mode,"field",target,front,xy=field))
+                posts.append(invoke(3,"select",target,front))
+                posts.append(invoke(3,"combo",target,front,"cmd+shift+left"))
+                posts.append(invoke(3,"ascii",target,front,name))
+        elif not button_only:
+            posts.append(invoke(mode,"select",target,front))
+            posts.append(invoke(mode,"ascii",target,front,name))
         states = panel_controls(b)
-        posts.append(invoke(mode,"return",target,front))
+        if not button_only:
+            posts.append(invoke(mode,"return",target,front))
         time.sleep(.2)
         button = point("AXButton","Save")
         if button and any(w["wid"]==target["wid"] for w in all_windows(b)):
@@ -196,7 +210,8 @@ def trial(out, display, variant):
                 start=now()
                 if variant.startswith("save"):
                     result=save_round(out,b if service_control else a,b,text,
-                                      0 if front_control and not service_control else 4,ready,prepared)
+                                      0 if front_control and not service_control else 4,ready,prepared,
+                                      button_only=variant.startswith("save-button-"))
                 elif variant=="menu":
                     r=cmd("windows","menu-new",b["pid"])
                     result={"status":r.returncode}
@@ -243,6 +258,7 @@ def main():
     p.add_argument("variant",choices=("save-chrome","save-text","save-front-chrome","save-front-text",
         "save-prepared-chrome","save-prepared-text",
         "save-service-front-chrome","save-service-front-text",
+        "save-button-chrome","save-button-text",
         "baseline","no-focus","window-key","restore","menu","precreate","warm-document","unicode-chrome","unicode-text",
         "unicode-pid-chrome","unicode-pid-text"))
     p.add_argument("--isolated-synthetic-vm",action="store_true",required=True)

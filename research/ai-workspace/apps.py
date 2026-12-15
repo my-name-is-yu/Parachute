@@ -26,6 +26,7 @@ canvas.onpointerdown=e=>{down=true;segments=0;ctx.beginPath();ctx.moveTo(...xy(e
 canvas.onpointermove=e=>{if(down){ctx.lineTo(...xy(e));ctx.stroke();segments++}};
 canvas.onpointerup=()=>{down=false;const pixels=ctx.getImageData(0,0,450,150).data;
   log('stroke',{segments,ink:pixels.filter((v,i)=>i%4===3 && v>0).length})};
+canvas.onwheel=e=>log('wheel',{moved:e.deltaY!==0});
 input.oninput=e=>{model=input.value;log('input',{composing:e.isComposing,undo:e.inputType==='historyUndo'})};
 for(const type of ['compositionstart','compositionupdate','compositionend'])
   input.addEventListener(type,e=>log(type,{japanese:e.data==='か'}));

@@ -2,6 +2,8 @@
 
 最終目標は、任意の macOS アプリに対して通常入力・独自描画・新規窓とダイアログが使え、A のキーボード・IME・フォーカス・カーソル・窓配置を奪わないこと。AX で同等らしい操作ができても、この合格条件の代わりにはしない。純正 Skydive / Computer Use を対象にした成功と自作ドライバでの成功も別にする。[OSS 比較](SURVEY.md)。
 
+[CLI PoC と実機 Skydive の試験手順](README.md) · [AppKit/標準アプリの新規窓、SLPS、保存名の追試](FRONTING.md)
+
 ## 仮説と反証
 
 仮説：別 PID の B を仮想画面に新規作成すれば、WindowServer のカーソルを動かさず、生イベントを B の AppKit に配送できる。macOS 26.6.2 (25G83) VM の同じ GUI セッションで、通常の AppKit ウィンドウを別プロセス A/B から生成。B は自身で仮想画面に最初のウィンドウを配置する。ドラッグ・クリックは Accessibility を持たない独自 Canvas で検証、テキストは標準 NSTextView、保存は NSSavePanel。ドライバは別プロセスで、座標イベント・実キーコードだけを送り、A/B に AX 操作やエンジン用 IPC を送らない。

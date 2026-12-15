@@ -69,6 +69,7 @@ static void Row(NSString *kind, NSDictionary *fields) {
 @property(nonatomic) BOOL foreground;
 @property(nonatomic) NSInteger display;
 @property(nonatomic) BOOL imeClient;
+@property(nonatomic, copy) NSString *probe;
 @end
 @implementation Fixture
 - (void)probeIME:(NSTimer *)timer {
@@ -93,10 +94,11 @@ static void Row(NSString *kind, NSDictionary *fields) {
     Row(@"client-confirmed", @{@"marked": @(client.hasMarkedText), @"exact": @([self.text.string isEqual:@"か"])});
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    NSScreen *screen = NSScreen.mainScreen;
+    NSScreen *screen = nil;
+    CGDirectDisplayID displayID = self.display ? (CGDirectDisplayID)self.display : CGMainDisplayID();
     for (NSScreen *item in NSScreen.screens)
-        if ([item.deviceDescription[@"NSScreenNumber"] integerValue] == self.display) screen = item;
-    if (!screen || (self.display && [screen.deviceDescription[@"NSScreenNumber"] integerValue] != self.display)) exit(3);
+        if ([item.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == displayID) screen = item;
+    if (!screen) exit(3);
     NSRect area = screen.visibleFrame;
     self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(70, 80, 540, 320)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
@@ -139,6 +141,16 @@ static void Row(NSString *kind, NSDictionary *fields) {
     Row(@"ready", @{@"pid": @(getpid()), @"wid": @(self.window.windowNumber),
         @"display": self.window.screen.deviceDescription[@"NSScreenNumber"] ?: @0});
     if (self.imeClient) [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(probeIME:) userInfo:nil repeats:NO];
+    if (self.probe) [NSTimer scheduledTimerWithTimeInterval:self.human ? .75 : 1.5 repeats:NO block:^(NSTimer *timer) {
+        if ([self.probe hasPrefix:@"yield:"]) {
+            pid_t pid=(pid_t)[[self.probe substringFromIndex:6] intValue];
+            NSRunningApplication *target=[NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            if (target) {
+                [NSApp yieldActivationToApplication:target];
+                Row(@"yield",@{@"pid":@(pid)});
+            }
+        } else [self newWindow:nil];
+    }];
 }
 - (void)textDidChange:(NSNotification *)notification {
     NSString *s = self.text.string;
@@ -147,13 +159,23 @@ static void Row(NSString *kind, NSDictionary *fields) {
 }
 - (void)undoStroke:(id)sender { Row(@"undo", @{}); }
 - (void)newWindow:(id)sender {
+    Row(@"new-start", @{@"active": @(NSApp.isActive)});
     NSRect f = self.window.frame;
     self.child = [[NSWindow alloc] initWithContentRect:NSMakeRect(80, 80, 280, 140)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     [self.child setFrameOrigin:NSMakePoint(NSMinX(f)+80, NSMinY(f)+80)];
     self.child.title = @"Parachute Workspace Child Fixture";
-    [self.child makeKeyAndOrderFront:nil];
+    if ([self.probe isEqual:@"activate"]) [NSApp activate];
+    if ([self.probe isEqual:@"ignore"]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        [NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+    }
+    if ([self.probe isEqual:@"order"]) [self.child orderFrontRegardless];
+    else [self.child makeKeyAndOrderFront:nil];
     Row(@"new", @{@"wid": @(self.child.windowNumber),
+        @"active": @(NSApp.isActive), @"key": @(self.child.isKeyWindow),
         @"display": self.child.screen.deviceDescription[@"NSScreenNumber"] ?: @0});
 }
 - (void)save:(id)sender {
@@ -167,7 +189,7 @@ static void Row(NSString *kind, NSDictionary *fields) {
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
-        if (argc != 3 || (strcmp(argv[1], "human") && strcmp(argv[1], "agent") &&
+        if ((argc != 3 && argc != 4) || (strcmp(argv[1], "human") && strcmp(argv[1], "agent") &&
                           strcmp(argv[1], "agent-front") && strcmp(argv[1], "ime-client"))) return 2;
         [TestApp sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -176,6 +198,7 @@ int main(int argc, const char **argv) {
         fixture.imeClient = !strcmp(argv[1], "ime-client");
         fixture.foreground = strcmp(argv[1], "agent") != 0 && !fixture.imeClient;
         fixture.display = atoi(argv[2]);
+        if (argc==4) fixture.probe = @(argv[3]);
         NSApp.delegate = fixture;
         [NSApp run];
     }

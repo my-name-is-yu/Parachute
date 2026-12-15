@@ -15,4 +15,8 @@ if [[ ${1-} == followup ]]; then
     shift
     exec python3 followup.py "$@"
 fi
+if [[ ${1-} == fronting ]]; then
+    shift
+    exec python3 fronting.py "$@"
+fi
 exec python3 trial.py "$@"

@@ -16,7 +16,7 @@ static void Print(id value) {
     fflush(stdout);
 }
 
-static int Watch(pid_t a, pid_t b, uint32_t wid, BOOL restore) {
+static int Watch(pid_t a, pid_t b, uint32_t wid, int policy) {
     void *sky=dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",RTLD_LAZY);
     int (*get)(ProcessSerialNumber *)=dlsym(sky,"_SLPSGetFrontProcess");
     uint32_t (*connection)(void)=dlsym(sky,"CGSMainConnectionID");
@@ -27,7 +27,7 @@ static int Watch(pid_t a, pid_t b, uint32_t wid, BOOL restore) {
     uint32_t cid=0;
     ProcessSerialNumber human={0};
     if (!get || !connection || !owner || !psn || owner(connection(),wid,&cid) || psn(cid,&human) ||
-        (restore && (!set || !record))) return 5;
+        (policy && (!set || !record))) return 5;
     NSDictionary *row=[(NSArray *)CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow,wid)) firstObject];
     if (![row[(id)kCGWindowOwnerPID] isEqual:@(a)]) return 3;
     NSWorkspace *workspace=NSWorkspace.sharedWorkspace;
@@ -36,6 +36,8 @@ static int Watch(pid_t a, pid_t b, uint32_t wid, BOOL restore) {
             NSRunningApplication *app=note.userInfo[NSWorkspaceApplicationKey];
             Print(@{@"kind":@"activation",@"pid":@(app.processIdentifier),@"t":@(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))});
         }];
+    if (policy==2) Print(@{@"kind":@"preassert",@"status":@(set(&human,wid,0x200)),
+        @"t":@(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))});
     Print(@{@"kind":@"ready"});
     pid_t prev=-2;
     for (int i=0;i<3300;i++) {
@@ -51,14 +53,14 @@ static int Watch(pid_t a, pid_t b, uint32_t wid, BOOL restore) {
                     @"t":@(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))});
                 prev=pid;
             }
-            if (restore && pid==b) {
+            if (policy==1 && pid==b) {
                 int status=set(&human,wid,0x200);
                 uint8_t data[0xf8]={0};
                 data[4]=0xf8; data[8]=0x0d; data[0x8a]=1;
                 memcpy(data+0x3c,&wid,sizeof(wid));
                 Print(@{@"kind":@"restore",@"status":@(status),@"record":@(record(&human,data)),
                     @"t":@(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))});
-                restore=NO;
+                policy=0;
             }
             [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.002]];
         }
@@ -73,7 +75,7 @@ int main(int argc, const char **argv) {
         pid_t pid = atoi(argv[2]);
         if (pid < 2) return 2;
         NSString *op = @(argv[1]);
-        if ([op isEqual:@"watch"] && argc==6) return Watch(pid,atoi(argv[3]),atoi(argv[4]),atoi(argv[5])!=0);
+        if ([op isEqual:@"watch"] && argc==6) return Watch(pid,atoi(argv[3]),atoi(argv[4]),atoi(argv[5]));
         id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
         AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app, .25);
         if ([op isEqual:@"menu-new"]) {
@@ -94,6 +96,35 @@ int main(int argc, const char **argv) {
         }
         NSArray *ax = Read(app, kAXWindowsAttribute);
         NSArray *cg = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID));
+        if ([op isEqual:@"panel-name"] && argc==7) {
+            CGPoint target=CGPointMake(atof(argv[4]),atof(argv[5]));
+            NSString *title=@(argv[3]);
+            NSMutableArray *pending=[NSMutableArray new];
+            for (id win in ax)
+                if (!title.length || [Read(win,kAXTitleAttribute) hasPrefix:title]) [pending addObject:win];
+            NSMutableArray *fields=[NSMutableArray new];
+            for (int i=0; pending.count && i<300; i++) {
+                id item=pending.lastObject;
+                [pending removeLastObject];
+                if ([Read(item,kAXRoleAttribute) isEqual:@"AXTextField"]) {
+                    id pos=Read(item,kAXPositionAttribute), size=Read(item,kAXSizeAttribute);
+                    CGPoint p; CGSize s;
+                    if (pos && size && AXValueGetValue((__bridge AXValueRef)pos,kAXValueCGPointType,&p) &&
+                        AXValueGetValue((__bridge AXValueRef)size,kAXValueCGSizeType,&s) &&
+                        fabs(p.x+s.width/2-target.x)<2 && fabs(p.y+s.height/2-target.y)<2) [fields addObject:item];
+                }
+                NSArray *children=Read(item,kAXChildrenAttribute);
+                if (children) [pending addObjectsFromArray:children];
+            }
+            if (fields.count!=1) return 3;
+            id field=fields.firstObject;
+            NSString *name=@(argv[6]);
+            AXError e=AXUIElementSetAttributeValue((__bridge AXUIElementRef)field,kAXValueAttribute,
+                                                  (__bridge CFStringRef)name);
+            BOOL exact=[Read(field,kAXValueAttribute) isEqual:name];
+            Print(@{@"status":@(e),@"exact":@(exact)});
+            return e || !exact;
+        }
         if ([op isEqual:@"state"] || [op isEqual:@"all"]) {
             NSMutableArray *rows = [NSMutableArray new];
             for (NSDictionary *r in cg)

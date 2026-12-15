@@ -20,7 +20,8 @@
 @end
 
 int main(int argc, const char *argv[]) {
-    int duration = argc == 2 ? atoi(argv[1]) : 32;
+    bool persistent = argc == 2 && !strcmp(argv[1], "--persistent");
+    int duration = argc == 2 && !persistent ? atoi(argv[1]) : 32;
     if (argc > 2 || duration < 1 || duration > 240) return 2;
     @autoreleasepool {
         CGVirtualDisplayDescriptor *descriptor = [NSClassFromString(@"CGVirtualDisplayDescriptor") new];
@@ -52,7 +53,8 @@ int main(int argc, const char *argv[]) {
         printf("{\"kind\":\"virtual\",\"did\":%u,\"x\":%.0f,\"y\":%.0f,\"width\":%.0f,\"height\":%.0f}\n",
                wid, bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
         fflush(stdout);
-        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:duration]];
+        [NSRunLoop.currentRunLoop runUntilDate:persistent ? NSDate.distantFuture :
+            [NSDate dateWithTimeIntervalSinceNow:duration]];
         (void)display.displayID;
     }
 }

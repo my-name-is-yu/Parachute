@@ -13,7 +13,7 @@ static CGRect Target(pid_t pid, CGWindowID wid, NSString *title) {
             if (CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)row[(id)kCGWindowBounds], &bounds))
                 return bounds;
         }
-        if (!pass && ([title isEqual:@"Save"] || [title isEqual:@"Save As"]))
+        if (!pass && ([title isEqual:@"Save"] || [title isEqual:@"Save As"] || [title isEqual:@"Open"]))
             rows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll,kCGNullWindowID));
         else break;
     }
@@ -59,6 +59,31 @@ static CGPoint Pointer(void) {
     CGPoint p = CGEventGetLocation(e);
     CFRelease(e);
     return p;
+}
+
+static BOOL ParseCombo(NSString *combo, CGKeyCode *key, CGEventFlags *flags) {
+    NSArray<NSString *> *parts=[combo.lowercaseString componentsSeparatedByString:@"+"];
+    NSDictionary *modifiers=@{@"cmd":@(kCGEventFlagMaskCommand),@"shift":@(kCGEventFlagMaskShift),
+        @"alt":@(kCGEventFlagMaskAlternate),@"ctrl":@(kCGEventFlagMaskControl)};
+    for (NSUInteger i=0;i+1<parts.count;i++) {
+        NSNumber *bit=modifiers[parts[i]];
+        if (!bit || (*flags & bit.unsignedLongLongValue)) return NO;
+        *flags |= bit.unsignedLongLongValue;
+    }
+    NSString *letters=@"abcdefghijklmnopqrstuvwxyz0123456789";
+    const CGKeyCode codes[]={0,11,8,2,14,3,5,4,34,38,40,37,46,45,31,35,12,15,1,17,32,9,13,7,16,6,
+        29,18,19,20,21,23,22,26,28,25};
+    NSString *name=parts.lastObject;
+    NSRange i=[letters rangeOfString:name];
+    if (name.length==1 && i.location!=NSNotFound) {
+        *key=codes[i.location];
+        return YES;
+    }
+    NSNumber *code=@{@"return":@(kVK_Return),@"escape":@(kVK_Escape),@"space":@(kVK_Space),
+        @"tab":@(kVK_Tab),@"delete":@(kVK_Delete),@"left":@(kVK_LeftArrow),@"right":@(kVK_RightArrow),
+        @"up":@(kVK_UpArrow),@"down":@(kVK_DownArrow)}[name];
+    *key=code.unsignedShortValue;
+    return code!=nil;
 }
 
 static void Event(void *sky, CGEventRef e, pid_t pid, CGWindowID wid, int mode, CGPoint local, NSInteger phase,
@@ -107,11 +132,23 @@ int main(int argc, const char **argv) {
         CGPoint pointer = Pointer();
         void *sky = mode >= 2 ? Sky() : NULL;
         if (mode >= 2 && !sky) return 5;
+        if ([op isEqual:@"key-order"] && mode==7) {
+            uint32_t (*connection)(void)=dlsym(sky,"CGSMainConnectionID");
+            int (*order)(uint32_t,uint32_t,int,uint32_t)=dlsym(sky,"SLSOrderWindow");
+            if (!connection || !order) return 5;
+            int focused=Focus(sky,pid,wid,YES);
+            if (Front()!=front || !CGRectEqualToRect(Target(pid,wid,title),box)) return 3;
+            int ordered=order(connection(),wid,1,0);
+            printf("{\"focusStatus\":%d,\"orderStatus\":%d,\"front\":%d}\n",focused,ordered,Front());
+            return focused || ordered;
+        }
         CGPoint local = CGPointMake(90, [op isEqual:@"field"] ? 300 : 120);
         if (argc >= 9) local = CGPointMake(atof(argv[7]), atof(argv[8]));
         CGEventType mouse[] = {kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseUp,
             kCGEventLeftMouseDown, kCGEventLeftMouseUp};
         NSUInteger count = 0;
+        double dx=135,dy=0;
+        int scroll=-80;
         CGEventFlags flags = 0;
         CGKeyCode keys[48] = {0};
         NSString *unicode = nil;
@@ -120,8 +157,19 @@ int main(int argc, const char **argv) {
             count = 48;
             for (NSUInteger i = 0; i < count; i++) keys[i] = alphabet[i % 6];
         } else if ([op isEqual:@"unicode"]) {
-            unicode = @"日本語";
+            unicode = argc==10 ? @(argv[9]) : @"日本語";
+            if (!unicode.length || unicode.length>256) return 2;
             count = 1;
+        } else if ([op isEqual:@"combo"] && argc==10) {
+            if (!ParseCombo(@(argv[9]),keys,&flags)) return 2;
+            count=1;
+        } else if ([op isEqual:@"drag"] && argc==10) {
+            char tail;
+            if (sscanf(argv[9],"%lf,%lf%c",&dx,&dy,&tail)!=2 || !isfinite(dx) || !isfinite(dy)) return 2;
+            if (!CGRectContainsPoint((CGRect){CGPointZero,box.size},CGPointMake(local.x+dx,local.y+dy))) return 3;
+        } else if ([op isEqual:@"scroll"] && argc==10) {
+            char tail;
+            if (sscanf(argv[9],"%d%c",&scroll,&tail)!=1 || scroll < -2000 || scroll > 2000 || !scroll) return 2;
         } else if ([op isEqual:@"ascii"] && argc == 10) {
             NSString *name = @(argv[9]);
             const char alphabet[] = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -169,7 +217,10 @@ int main(int argc, const char **argv) {
             if (Front() != front || !CGRectEqualToRect(Target(pid, wid, title), box)) { status = 3; break; }
             CGEventRef e;
             CGPoint p = local;
-            if ([op isEqual:@"drag"] && i > 1) p.x += (i - 1) * 45;
+            if ([op isEqual:@"drag"] && i > 1) {
+                p.x += (i-1)*dx/3;
+                p.y += (i-1)*dy/3;
+            }
             if (!count && !CGRectContainsPoint((CGRect){CGPointZero, box.size}, p)) { status = 3; break; }
             CGPoint global = CGPointMake(box.origin.x + p.x, box.origin.y + p.y);
             if (count) {
@@ -181,7 +232,7 @@ int main(int argc, const char **argv) {
                     CGEventKeyboardSetUnicodeString(e,unicode.length,chars);
                 }
             } else if ([op isEqual:@"scroll"] && i == 1) {
-                e = CGEventCreateScrollWheelEvent(source, kCGScrollEventUnitPixel, 1, -80);
+                e = CGEventCreateScrollWheelEvent(source, kCGScrollEventUnitPixel, 1, scroll);
                 CGEventSetLocation(e, global);
             } else {
                 BOOL right = [op isEqual:@"right"];
