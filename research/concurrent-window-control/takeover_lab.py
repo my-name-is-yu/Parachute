@@ -21,7 +21,8 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path not in ("/trial?role=A", "/trial?role=B", "/trial?role=C", "/trial?role=B&seed=1"):
+        if self.path not in ("/trial?role=A", "/trial?role=B", "/trial?role=C", "/trial?role=B&seed=1",
+                             "/trial?role=B&window=2", "/trial?role=B&window=3"):
             self.send_error(404)
             return
         self.send_response(200)
@@ -415,7 +416,7 @@ def background_ax(out, pid, mode):
         raise RuntimeError("input source restoration failed; aborting suite")
 
 
-def trial(out, command, force, enhanced=False, cover=False, display=None, history=False):
+def trial(out, command, force, enhanced=False, cover=False, display=None, history=False, extra_windows=0):
     out.mkdir()
     profile = ROOT / ".work" / f"takeover-chromium-{time.monotonic_ns()}"
     flags = ["--no-first-run", "--no-default-browser-check", "--disable-background-networking",
@@ -428,6 +429,10 @@ def trial(out, command, force, enhanced=False, cover=False, display=None, histor
             wait_for(out / "page.jsonl", lambda r: r["kind"] == "ready" and r["role"] == "B")
             if history:
                 wait_for(out / "page.jsonl", lambda r: r["kind"] == "history-seeded")
+            for number in range(2, extra_windows + 2):
+                subprocess.run([CHROME, *flags, "--new-window", f"{url}?role=B&window={number}"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True)
+                wait_for(out / "page.jsonl", lambda r: r["kind"] == "ready" and r.get("window") == str(number))
             subprocess.run([CHROME, *flags, "--new-window", f"{url}?role=A"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True)
             wait_for(out / "page.jsonl", lambda r: r["kind"] == "ready" and r["role"] == "A")

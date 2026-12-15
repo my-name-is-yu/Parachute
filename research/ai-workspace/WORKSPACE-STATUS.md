@@ -60,6 +60,33 @@ TextEdit の `open -n` で同じファイルを 2 PID から開き、B で保存
 
 [最終追試の生ログ](evidence/final-same-instance.tar.gz)。配置だけの成功を仮想画面全体の成功とは数えない。単発の失敗・未成立条件はそこで打ち切り、残した配置・キャプチャ対照は 3 回、Canvas は 2 回で判定した。
 
+## 表示と IME を分けた追加検証
+
+残る壁が「Chrome 内部にある」とは結論できない。Chrome の同一タブ遷移は、計測した OS フォーカスを変えずに変換を終了させたが、その原因が配送・アプリ・テキスト入力サービスのどこにあるかは未特定。
+
+| アプリ | 同じ PID | 別 PID |
+|---|---|---|
+| Chrome（既報） | AX 編集・送信は変換を維持。AX リンク遷移はフォーカスを保つ場合も変換終了。 | 合成フォームへの Return と A の変換維持は 3/3。 |
+| Electron fixture | 同一タブへの AX リンク遷移を 1 回確認。A の「か」は自身への Return まで未確定で、操作前後の AX フォーカス・前面 PID・ポインタも維持。窓順や瞬間的な OS キー変化は未計測。 | 未実施。 |
+| Safari | A の変換は自身への Return まで維持したが、B のリンク操作を開始できず、遷移なし。 | 未実施。 |
+| SwiftUI fixture | B の AX ボタン起動を 1 回確認。A の `NSTextView.hasMarkedText()`・キー窓を保ち、自身への Return で「か」を確定。B 指定の raw キーは B の反応なし・A の変換が「かq」に変化し不合格。 | 同一 fixture の別プロセスで B の AX ボタン起動、A の変換維持を 1 回確認。AXValue は B の値の読み戻しのみ一致（SwiftUI モデルの変更なし）。raw マウス・キーは B 反応なし。異種アプリは未検証。 |
+| Finder / TextEdit | この試験では未実施。 | 既報の TextEdit 保存はこの IME 試験の対照ではない。 |
+
+SwiftUI の `AXSelectedTextRange` は取得可能、`AXMarkedRange` は取れなかったため、fixture 内のフィールドエディタで marked state を計測。Electron の結果は「同一 PID の AX 遷移は常に A の変換を終わらせる」仮説への反例だが、Chrome 側の失敗原因や TSM の関与までは切り分けていない。
+
+| 仮想画面との重なり | 測定結果（表示単独、IME なし） |
+|---|---|
+| 25.08% / 6.19% / 0.159%（1 px） / 0% | すべて Space 不変・A にフォーカスを維持した配置で SCWindow の画像を取得。**SCWindow の単発画像に正の重なりは不要**。 |
+| 1 px、主画面側が露出 | 11.11 秒で 22 枚、時計 22 種類、途中の AX 押下によるマーカー変化が維持。 |
+| 1 px、主画面側を A が覆う | 11.37 秒で 23 枚、時計 23 種類、途中のマーカー変化が維持。CG 矩形・窓順で遮蔽を判定、物理画面の目視は未実施。 |
+| 0 px、主画面側を A が覆う | 10.91 秒で 22 枚を取得したが、時計は 3 種類のみ。B の DOM でクリックを確認したが、画素のマーカー変化なし。**連続更新が成立した最小値は今回の試験では 1 px**。 |
+| 約 25%、主画面側を A が覆う | 10.95 秒、22 枚すべてで時計が更新し、持続的マーカー変化を取得。 |
+| 3 窓を仮想画面の境界に配置 | 3 回試みたが、多窓配置の前提チェックで停止。最初の B の遮蔽は確認したが、多窓同時キャプチャは未成立。 |
+
+[表示・IME 比較の試行ログ](evidence/display-ime-matrix.tar.gz)。別の常時最前面窓で覆う条件、人間の画面から約 40 px だけ残す条件、変換中の最小重なりは未検証。
+
+純正 Skydive/Codex は今回も VM で試さない。実機では同一 Chrome PID の A で「か」を未確定にし、B の同一タブリンク操作中の A の変換と B の遷移を別々に確認すると、今回の分岐を直接比較できる。
+
 ## 再現
 
 隔離 VM で、`run.sh` と PoC のネイティブヘルパーを用意してから実行する。各系列は 3 試行で、エラーも `result.json` に記録する。アーカイブにブラウザのプロファイルは含めない。
@@ -69,6 +96,7 @@ python3 profile_probe.py .work/profile-repro --isolated-synthetic-vm
 python3 workspace_probe.py .work/workspace-repro route stale shared-file ax ime-return --isolated-synthetic-vm
 python3 same_probe.py .work/wheel-repro wheel-sweep --isolated-synthetic-vm
 (cd ../concurrent-window-control && bash takeover.sh .work/straddle-repro --runtime-ax --background-ax straddle --allow-synthetic-hid --reps 3)
+(cd ../concurrent-window-control && python3 overlap_lab.py .work/overlap-repro --isolated-synthetic-vm)
 ```
 
 [試行ログ](evidence/workspace-status.tar.gz)

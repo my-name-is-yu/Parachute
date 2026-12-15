@@ -122,9 +122,10 @@ int main(int argc, const char **argv) {
         pid_t pid = atoi(argv[3]), front = atoi(argv[5]);
         CGWindowID wid = atoi(argv[4]);
         BOOL human = [op isEqual:@"human"];
-        BOOL routeProbe=[op isEqual:@"route-probe"] && (argc==9 || argc==10) && [@(argv[6]) isEqual:@"Parachute Route B"];
+        BOOL routeProbe=[op isEqual:@"route-probe"] && (argc==9 || argc==10) &&
+            [@[@"Parachute Route B",@"Parachute IME B"] containsObject:@(argv[6])];
         BOOL sameMouse=[op hasPrefix:@"same-"] && argc==10 &&
-            [@[@"Parachute Lab B",@"Parachute Route B"] containsObject:@(argv[6])];
+            [@[@"Parachute Lab B",@"Parachute Route B",@"Parachute IME B"] containsObject:@(argv[6])];
         if (mode < 0 || mode > 7 || pid < 2 || front < 2 || (mode == 0 || routeProbe || sameMouse ? pid != front : pid == front) ||
             (human && mode != 0 && argc != 9)) return 2;
         if ([op isEqual:@"route-probe"] && (!routeProbe || mode>3)) return 2;

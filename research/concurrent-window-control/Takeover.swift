@@ -602,6 +602,68 @@ struct Takeover {
             try? await Task.sleep(for: .seconds(9))
             return
         }
+        if args.first == "matrix", args.count == 6, let pid = Int32(args[1]), AXIsProcessTrusted() {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.2)
+            let title = args[2]
+            guard let window = (ax(app, "AXWindows") as? [AXUIElement] ?? []).first(where: {
+                attr("AXTitle", of: $0) == title
+            }) else { exit(4) }
+            let mode = args[3]
+            let role = args[4]
+            let name = args[5]
+            func snapshot() -> [String: Any] {
+                let focused = focusedWindow(app)
+                let pointer = CGEvent(source: nil)?.location ?? .zero
+                return ["front": front(), "focused": focused.flatMap { attr("AXTitle", of: $0) } ?? "",
+                        "pointer": [pointer.x, pointer.y], "targetFocused": focused.map { CFEqual($0, window) } ?? false]
+            }
+            if mode == "state" {
+                let focused = ax(app, "AXFocusedUIElement")
+                var state = snapshot()
+                if let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() {
+                    let node = unsafeDowncast(focused, to: AXUIElement.self)
+                    state["editorValue"] = attr("AXValue", of: node) ?? ""
+                    state["markedRangeAvailable"] = ax(node, "AXMarkedRange") != nil
+                    state["selectionRangeAvailable"] = ax(node, "AXSelectedTextRange") != nil
+                }
+                emit("matrix-state", state)
+                return
+            }
+            if mode == "compose" || mode == "confirm" {
+                guard CGPreflightPostEventAccess(), front() == pid, let focused = focusedWindow(app),
+                      CFEqual(focused, window), currentInputSource() == hiragana else {
+                    emit("matrix-refused", ["state": snapshot(), "source": currentInputSource() ?? ""])
+                    exit(4)
+                }
+                let source = CGEventSource(stateID: .privateState)
+                for key in mode == "compose" ? [kVK_ANSI_K, kVK_ANSI_A] : [kVK_Return] {
+                    guard front() == pid, focusedWindow(app).map({ CFEqual($0, window) }) == true else { exit(4) }
+                    for down in [true, false] {
+                        guard let event = CGEvent(keyboardEventSource: source, virtualKey: UInt16(key), keyDown: down) else { exit(4) }
+                        event.flags = []
+                        event.setIntegerValueField(.eventSourceUserData, value: humanTag)
+                        event.post(tap: .cghidEventTap)
+                    }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                return
+            }
+            guard let node = element(window, [role], label: name == "-" ? nil : name) else { exit(4) }
+            let status: AXError
+            switch mode {
+            case "focus":
+                _ = perform("AXRaise", window)
+                status = set("AXFocused", kCFBooleanTrue, on: node)
+            case "value": status = set("AXValue", "sample1" as CFString, on: node)
+            case "press": status = perform("AXPress", node)
+            default: exit(2)
+            }
+            emit("matrix-op", ["status": status.rawValue, "actions": actions(node), "value": attr("AXValue", of: node) ?? "",
+                               "state": snapshot()])
+            if status != .success { exit(4) }
+            return
+        }
         if args.count == 3, args[0] == "placement-menu", let pid = Int32(args[1]), let pair = ChromePair(pid),
            let aWindow = pair.window(titleA), let a = pair.windowID(aWindow), front() == pid,
            let focused = focusedWindow(pair.app), CFEqual(focused, aWindow) {
@@ -668,6 +730,68 @@ struct Takeover {
             exit(3)
         }
         switch args[0] {
+        case "overlap":
+            guard (6...7).contains(args.count), let display = UInt32(args[2]), let overlap = Double(args[3]),
+                  (0...0.49).contains(overlap), ["covered", "exposed"].contains(args[4]),
+                  let seconds = Double(args[5]), (0...15).contains(seconds), CGPreflightScreenCaptureAccess(),
+                  CGDisplayIsActive(display) != 0, display != CGMainDisplayID(),
+                  pair.humanFocus(a, b), let initial = rect(bWindow) else { exit(4) }
+            let bounds = CGDisplayBounds(display)
+            let main = CGDisplayBounds(CGMainDisplayID())
+            guard bounds.maxX == main.minX else { exit(4) }
+            let count = args.count == 7 ? Int(args[6]) ?? 0 : 1
+            guard (1...3).contains(count) else { exit(4) }
+            let targets = [bWindow] + (2..<(count + 1)).compactMap { pair.window(titleB + String($0)) }
+            guard targets.count == count else { exit(4) }
+            let before = skyWindowSpaces(UInt32(b)) ?? []
+            if args[4] == "covered" {
+                guard resize(aWindow, CGSize(width: initial.width + 80, height: initial.height + 80)) == .success,
+                      position(aWindow, CGPoint(x: main.minX, y: bounds.minY + 35)) == .success else { exit(4) }
+                try? await Task.sleep(for: .milliseconds(220))
+            }
+            let target = CGPoint(x: bounds.maxX - (initial.width * overlap).rounded(), y: bounds.minY + 90)
+            let move = position(bWindow, target)
+            try? await Task.sleep(for: .milliseconds(350))
+            guard let actual = windowFrame(b, pid: pid, includeOffscreen: true),
+                  let human = rect(aWindow) else { exit(4) }
+            let virtual = actual.intersection(bounds)
+            let visible = actual.intersection(main)
+            let after = skyWindowSpaces(UInt32(b)) ?? []
+            let covered = !visible.isNull && human.contains(visible) && topAmong([a, b]).first == a
+            emit("overlap-layout", ["wid": b, "status": move.rawValue, "requested": overlap,
+                                    "virtualFraction": virtual.isNull ? 0 : virtual.width * virtual.height / (actual.width * actual.height),
+                                    "spacesBefore": before, "spacesAfter": after, "covered": covered,
+                                    "focus": pair.humanFocus(a, b)])
+            guard move == .success, pair.humanFocus(a, b), !before.isEmpty, before == after else { exit(4) }
+            var ids = [b]
+            for (index, window) in targets.dropFirst().enumerated() {
+                let y = target.y + Double((index + 1) * 8)
+                guard resize(window, initial.size) == .success,
+                      position(window, CGPoint(x: main.minX + 150, y: y)) == .success else { exit(4) }
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let id = pair.windowID(window), let originalSpace = skyWindowSpaces(UInt32(id)), !originalSpace.isEmpty,
+                      position(window, CGPoint(x: target.x, y: y)) == .success else { exit(4) }
+                try? await Task.sleep(for: .milliseconds(350))
+                guard let frame = windowFrame(id, pid: pid), let foreground = rect(aWindow),
+                      foreground.contains(frame.intersection(main)), topAmong([a, id]).first == a,
+                      skyWindowSpaces(UInt32(id)) == originalSpace, frame.intersects(bounds) else { exit(4) }
+                emit("overlap-layout", ["wid": id, "covered": true, "spacesBefore": originalSpace,
+                                       "spacesAfter": originalSpace, "virtualFraction": frame.intersection(bounds).width / frame.width])
+                ids.append(id)
+            }
+            let web = element(bWindow, ["AXWebArea"])
+            let button = web.flatMap { element($0, ["AXButton"], label: "Fixture increment") }
+            let start = ProcessInfo.processInfo.systemUptime
+            var toggled = false
+            repeat {
+                if seconds > 0, !toggled, ProcessInfo.processInfo.systemUptime - start >= seconds / 2 {
+                    emit("overlap-press", ["status": button.map { perform("AXPress", $0).rawValue } ?? -1])
+                    toggled = true
+                }
+                for id in ids { await captureFresh(pid, id, display, windowOnly: true) }
+                emit("overlap-state", pair.state(a, b))
+                if seconds > 0 { try? await Task.sleep(for: .milliseconds(450)) }
+            } while ProcessInfo.processInfo.systemUptime - start <= seconds + 0.45 && seconds > 0
         case "sweep-move":
             guard args.count == 4, let display = UInt32(args[2]), display != CGMainDisplayID(),
                   CGDisplayIsActive(display) != 0, pair.humanFocus(a, b),
@@ -1013,14 +1137,15 @@ struct Takeover {
             $0[kCGWindowOwnerPID as String] as? Int32 == pid }.flatMap(cgRect)
     }
 
-    private static func captureFresh(_ pid: pid_t, _ b: Int, _ display: UInt32) async {
+    private static func captureFresh(_ pid: pid_t, _ b: Int, _ display: UInt32, windowOnly: Bool = false) async {
         do {
             let list = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
             guard let window = list.windows.first(where: { Int($0.windowID) == b && $0.owningApplication?.processID == pid }),
                   let screen = list.displays.first(where: { $0.displayID == display }),
-                  screen.frame.intersects(window.frame) else { emit("fresh-error", ["reason": "target not on capture display"]); exit(4) }
-            for (mode, filter) in [("window", SCContentFilter(desktopIndependentWindow: window)),
-                                   ("display", SCContentFilter(display: screen, including: [window]))] {
+                  windowOnly || screen.frame.intersects(window.frame) else { emit("fresh-error", ["reason": "target not on capture display"]); exit(4) }
+            var filters = [("window", SCContentFilter(desktopIndependentWindow: window))]
+            if !windowOnly { filters.append(("display", SCContentFilter(display: screen, including: [window]))) }
+            for (mode, filter) in filters {
                 let config = SCStreamConfiguration()
                 config.showsCursor = false
                 config.ignoreShadowsSingleWindow = true
@@ -1042,7 +1167,7 @@ struct Takeover {
                     return SHA256.hash(data: Data(bytes: bytes, count: bitmap.bytesPerRow * bitmap.height)).description
                 }
                 emit("fresh-capture", ["mode": mode, "marker": hash(marker), "clock": hash(clock),
-                                       "width": image.width, "height": image.height])
+                                       "width": image.width, "height": image.height, "wid": b])
             }
         } catch {
             emit("fresh-error", ["error": String(describing: error)])
