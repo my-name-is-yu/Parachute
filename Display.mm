@@ -205,13 +205,15 @@ int main(int argc, char **argv) {
             bool backedOff = check.idle();
             check.remember(CGMainDisplayID(),CGPointMake(1,0));
             ok = backedOff && !check.idle() && check.excluded(ids.mac) && check.excluded(ids.phone) && !check.excluded(CGMainDisplayID())
-                && [macPreview testPair:phonePreview] && [macPreview testModes] && [phonePreview testModes]
+                && [Preview testLayout] && [macPreview testPair:phonePreview] && [macPreview testModes] && [phonePreview testModes]
                 && macPreview.state == CameraState::Off && phonePreview.state == CameraState::Off
                 && testToast()
                 && [front isEqual:NSWorkspace.sharedWorkspace.frontmostApplication]
                 && macWindow.visible && phoneWindow.visible && macWindow.screen == target(ids.mac) && phoneWindow.screen == target(ids.phone);
             printf("Self-test: %s\n",ok ? "PASS" : "FAIL");
         } else {
+            [macPreview restore];
+            [phonePreview restore];
             __block CameraCursor cursor{ids.mac,ids.phone};
             dispatch_queue_t queue = dispatch_queue_create("Parachute.cursor",DISPATCH_QUEUE_SERIAL);
             dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,queue);

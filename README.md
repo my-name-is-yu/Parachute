@@ -26,7 +26,15 @@ Open the menu bar item and choose **Mac** or **iPhone** to pick a camera. **Star
 
 ### Previews
 
-**Show Both Previews** and **Hide Both Previews** change both previews at once; each submenu also has its own controls. Drag a preview to move it; when you let go, it settles into the nearest screen corner, next to the other preview if that corner is taken. Drag an edge or corner to resize it, or double-click it to switch between small and large. Hover over a preview to show its controls: collapse it to a small icon, or hide it. Click the icon to restore the preview. Positions and sizes are kept across launches.
+**Show Both Previews**, **Collapse Both Previews**, and **Hide Both Previews** change both previews at once; each submenu also has its own controls.
+
+Drag or throw a preview to move it. When you let go, it glides into the corner it was heading for, next to the other preview if that corner is taken. Drag an edge or corner to resize it, or double-click it to switch between small and large.
+
+Hover over a preview to show its controls: "−" collapses it to an icon and "×" hides it. Collapsed previews always gather in one pile; point at the pile to spread it so the icon behind can be clicked, and click an icon to open it again. An icon has a red ring while its camera is live. Positions, sizes, and whether each preview is shown, collapsed, or hidden are kept across launches.
+
+- Hold Command while letting go to leave a preview exactly where it is.
+- On a trackpad, rest the pointer on a preview, then swipe with two fingers to move it. Pinch to resize it; pinch past the small size to collapse it, and spread an icon to open it.
+- Push a preview past the left or right edge to collapse it, and push an icon past the edge to hide it. Pull an icon toward the middle to open it.
 
 Hiding a preview does not stop the camera. The virtual display keeps showing video, so anyone you are sharing it with can still see it. Stop the camera to stop the video.
 
