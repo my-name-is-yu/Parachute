@@ -107,6 +107,31 @@ Chrome 159.0.8154.59（旧試験の 154 とは異なる）と Electron 45.7.0 / 
 
 [追試のログ](evidence/controlled-ime-and-display.tar.gz)
 
+## IME 中の 3 窓キャプチャと新規窓
+
+- **3 つの Chrome B を共有仮想画面に 1 px ずつ重ね、A の背面で撮影**：日本語入力ソースを試行前に準備した系列で **3/3**。A の「か」が未確定になってから各窓を 11.02–11.09 秒、18–19 枚ずつラウンドロビン取得。全フレームで時計が変わり、個別の AX クリック後のマーカーも持続。A は自身への Return まで変換を維持し、DOM フォーカス、サンプル上の AX 窓フォーカス・前面 PID・ポインタ・全窓の順序・矩形と B の Space は変化なし。入力ソースを試行ごとに有効化した先行系列は 2/3。残り 1 回は `ka` が通常入力になり、変換・撮影を開始していない。AppKit のキー変更は Chrome 内で直接監視していない。遮蔽は矩形・窓順で判定し、目視なし。
+- **自作 AppKit/SwiftUI fixture**：A が変換中、同一 PID の B の AX ボタンから別窓を生成。下表の「維持」は A のキー窓・first responder・marked text が保たれ、A への Return で「か」が確定したことを示す。
+
+| 新規窓の出し方 | A の結果 | 新規窓の順序 |
+|---|---|---|
+| `orderBack` / `order(.below, relativeTo: A)` | それぞれ 3/3 維持 | A の背面 |
+| `orderFront` / nonactivating `NSPanel.orderFront` | それぞれ 3/3 維持 | A の前面。IME は維持できても人間側を遮蔽し得る |
+| `makeKeyAndOrderFront` | 1 回で A がキーを喪失。元のフィールドエディタには marked text が残ったが、A 宛ての Return はガードが拒否 | A の前面 |
+
+同一アプリのキー窓交代は明示的な AppKit 呼び出しで再現できた。ただし交代だけで各アプリの IME が確定するとは言えない。fixture では marked text が残り、Chrome/Electron の DOM で観測した変換終了とは異なる。
+
+| 回避策 | 結果 |
+|---|---|
+| 最後に閉じた窓の位置を再利用 | Chrome：1 px の B を閉じて File → New Window を実行しても、新規窓は主画面で仮想画面との重なり 0 px。A は blur・変換終了。既報の仮想画面上の Restore Window は位置を復元しても A のフォーカスを奪った。 |
+| Electron で生成時に x = -1 を指定 | 合成アプリの popup に明示座標を渡したが、実測 x = 0。popup にフォーカスが移り、A は blur・変換終了。自動の最終位置復元ではなく、生成オプションの試験。真に 1 px で生成できた場合の効果は未判定。 |
+| 外から A に窓限定の `SLPSPostEventRecordTo` | fixture の新規窓通知を受けて送信。戻り値 0 でも A の resign は先に発生し、B がキーのまま。never-steal ではないため打ち切り。 |
+| `SLPSStealKeyFocusOnConnection` | A と B は同一接続。A だけを指定できる署名・動作を確認できず、推測で呼ばなかった。 |
+| B の既存タブを使う | 同一タブの既報 AXPress は両ブラウザで各 3/3。`target="_blank"` の汎用上書きではない。AXURL を Chrome のアドレス欄に設定・読み戻しできるが、Go／AXConfirm が公開されず、遷移は未成立。 |
+
+アプリ横断：Safari の cross-app では B 用の Safari 窓を作らず、A の localhost ページを直接開いた。ページの ready は確認できたが、Web AX に Human draft がなく停止。Finder / TextEdit は前回の合成窓・エディタ解決の失敗を見直したが、既存ウィンドウに触らず短時間で解決できる経路を確認できず、再試行していない。
+
+[IME キャプチャ・新規窓の試行ログ](evidence/ime-window-creation.tar.gz)
+
 ## 再現
 
 隔離 VM で、`run.sh` と PoC のネイティブヘルパーを用意してから実行する。追試は成功条件を最大 3 回測定し、明確な失敗で打ち切る。アーカイブにブラウザのプロファイルは含めない。
@@ -119,6 +144,8 @@ python3 same_probe.py .work/wheel-repro wheel-sweep --isolated-synthetic-vm
 (cd ../concurrent-window-control && python3 overlap_lab.py .work/overlap-repro --isolated-synthetic-vm)
 (cd ../concurrent-window-control && python3 overlap_lab.py .work/three-repro --multiple --isolated-synthetic-vm)
 (cd ../concurrent-window-control && python3 ime_matrix.py .work/chrome-link-repro --browser chrome --covered --isolated-synthetic-vm)
+(cd ../concurrent-window-control && python3 overlap_lab.py .work/three-ime-repro --multiple --ime --isolated-synthetic-vm)
+(cd ../concurrent-window-control && swiftc -swift-version 6 Common.swift IMEFixture.swift -o .work/ime-fixture && python3 ime_matrix.py .work/window-creation-repro --window-creation --isolated-synthetic-vm)
 ```
 
 [試行ログ](evidence/workspace-status.tar.gz)

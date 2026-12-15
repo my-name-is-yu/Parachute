@@ -1,5 +1,6 @@
 import argparse
 from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -29,7 +30,7 @@ def remove_profile(profile):
             time.sleep(.1)
 
 
-def browser(out, kind, link="same", variant=None, cross=False, covered=False):
+def browser(out, kind, link="same", variant=None, cross=False, covered=False, popup_x=None):
     out.mkdir()
     original = json.loads(subprocess.check_output([SOURCE, "state"]))
     with ExitStack() as stack:
@@ -39,6 +40,8 @@ def browser(out, kind, link="same", variant=None, cross=False, covered=False):
             stack.callback(remove_profile, profile)
             if kind == "electron":
                 command = [ELECTRON, ROOT / "electron-ime.cjs", url, profile.resolve(), variant or "default"]
+                if popup_x is not None:
+                    command.append(str(popup_x))
             else:
                 flags = ["--no-first-run", "--no-default-browser-check", "--disable-background-networking",
                          f"--user-data-dir={profile.resolve()}"]
@@ -50,7 +53,7 @@ def browser(out, kind, link="same", variant=None, cross=False, covered=False):
         else:
             if subprocess.run(["pgrep", "-x", "Safari"], capture_output=True).returncode == 0:
                 raise RuntimeError("refusing to drive an existing Safari process")
-            subprocess.run(["open", "-a", "Safari", url + "?role=B"], check=True)
+            subprocess.run(["open", "-a", "Safari", url + ("?role=A" if cross else "?role=B")], check=True)
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 pids = subprocess.run(["pgrep", "-x", "Safari"], capture_output=True, text=True).stdout.split()
@@ -70,8 +73,9 @@ def browser(out, kind, link="same", variant=None, cross=False, covered=False):
             return invoke(out / (log + ".jsonl"), BIN, *params(window, operation, role, name))
 
         try:
-            wait_for(page, lambda r: r["kind"] == "ready" and r["role"] == "B")
-            if kind == "safari":
+            if kind != "safari" or not cross:
+                wait_for(page, lambda r: r["kind"] == "ready" and r["role"] == "B")
+            if kind == "safari" and not cross:
                 if matrix("new-window", "B", "new-window"):
                     raise RuntimeError("Safari new-window guard refused")
                 time.sleep(.3)
@@ -243,7 +247,7 @@ def native(out, kind, cross):
     return result
 
 
-def run(out, route, op):
+def run(out, route, op, creation=None):
     out.mkdir()
     original = json.loads(subprocess.check_output([SOURCE, "state"]))
     with ExitStack() as stack:
@@ -257,7 +261,8 @@ def run(out, route, op):
         elif route == "different-pid":
             b = stack.enter_context(child(out / "b.jsonl", FIXTURE, "--background"))
             target = wait_for(out / "b.jsonl", lambda r: r["kind"] == "ready")
-        a = stack.enter_context(child(out / "a.jsonl", FIXTURE))
+        fixture_args = ("--new-window", "key" if creation == "reassert" else creation) if creation else ()
+        a = stack.enter_context(child(out / "a.jsonl", FIXTURE, *fixture_args))
         ready = wait_for(out / "a.jsonl", lambda r: r["kind"] == "ready")
         if route == "same-pid":
             b, target = a, ready
@@ -287,12 +292,25 @@ def run(out, route, op):
             elif route == "cross-app":
                 result["status"] = invoke(out / "operation.jsonl", BIN, "matrix", str(b.pid),
                                           "Parachute Takeover B", "press", "AXButton", "Fixture increment")
+            elif creation == "reassert":
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    press = pool.submit(matrix, "operation", b.pid, "B", op, "AXButton")
+                    wait_for(out / "a.jsonl", lambda r: r["kind"] == "created")
+                    result["reassertStatus"] = matrix("reassert", a.pid, "A", "reassert")
+                    result["status"] = press.result()
             else:
                 result["status"] = matrix("operation", b.pid, "B", op,
                                           "AXButton" if op == "press" else "AXTextField")
             time.sleep(.3)
             matrix("after", a.pid, "A", "state")
             stop = time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
+            if creation:
+                before_confirm = rows(out / "a.jsonl")
+                created = next((r for r in before_confirm if r["kind"] == "created"), {})
+                created.update(next(({"order": r["order"]} for r in before_confirm
+                                     if r["kind"] == "created-order"), {}))
+                resigns = [r for r in before_confirm if r["kind"] == "a-resigned-key" and marked["t"] <= r["t"] < stop]
+                result.update(created=created, aResigned=len(resigns))
             result["confirmStatus"] = matrix("confirm", a.pid, "A", "confirm")
             time.sleep(.15)
             human = rows(out / "a.jsonl")
@@ -305,6 +323,12 @@ def run(out, route, op):
                                    and r.get("role") == "B"],
                           confirmCleared=any(r["kind"] == "editor" and r["t"] >= stop
                                              and not r["marked"] and r["text"] == "か" for r in human))
+            if creation:
+                states = during + [r for r in human if r["kind"] in ("before-create", "after-create")]
+                result.update(firstResponderThroughout=bool(states) and all(r["firstResponder"] for r in states),
+                              environmentIntact=bool(states) and all(r["front"] == a.pid and r["pointer"] == marked["pointer"]
+                                                                    for r in states),
+                              markedImmediatelyAfter=next((r["marked"] for r in states if r["kind"] == "after-create"), None))
         except (RuntimeError, subprocess.SubprocessError) as error:
             result["error"] = str(error)
         finally:
@@ -322,12 +346,38 @@ def main():
     parser.add_argument("--control-only", action="store_true")
     parser.add_argument("--browser", choices=("chrome", "electron", "safari"))
     parser.add_argument("--link", choices=("same", "new"), default="same")
-    parser.add_argument("--variant", choices=("process-per-site",))
+    parser.add_argument("--variant", choices=("process-per-site", "popup-pixel"))
+    parser.add_argument("--popup-x", type=int)
     parser.add_argument("--cross-app", action="store_true")
     parser.add_argument("--native", choices=("Finder", "TextEdit"))
     parser.add_argument("--covered", action="store_true")
+    parser.add_argument("--window-creation", action="store_true")
     args = parser.parse_args()
+    if args.variant == "popup-pixel" and (args.browser != "electron" or args.link != "new"
+                                         or args.cross_app or args.popup_x is None):
+        parser.error("popup-pixel requires --browser electron --link new --popup-x X")
+    if args.popup_x is not None and args.variant != "popup-pixel":
+        parser.error("--popup-x requires popup-pixel")
     args.out.mkdir()
+    if args.window_creation:
+        original = json.loads(subprocess.check_output([SOURCE, "state"]))
+        try:
+            subprocess.run([SOURCE, "japanese"], check=True, capture_output=True)
+            time.sleep(1)
+            for mode in ("key", "front", "back", "below", "panel", "reassert"):
+                for repetition in range(1, 4):
+                    result = run(args.out / f"{mode}-{repetition}", "same-pid", "press", mode)
+                    created = result.get("created", {})
+                    if (result.get("status") != 0 or result.get("confirmStatus") != 0 or result.get("aResigned") != 0
+                            or result.get("reassertStatus", 0) != 0
+                            or not created.get("visible") or created.get("wid") not in created.get("order", [])
+                            or not all(result.get(key) for key in ("markedThroughout", "markUnchanged", "keyThroughout",
+                                                                   "firstResponderThroughout", "environmentIntact", "confirmCleared"))):
+                        break
+        finally:
+            subprocess.run([SOURCE, "restore", original["current"], str(int(original["parent"])),
+                            str(int(original["palette"]))], check=True, capture_output=True)
+        return
     if args.native:
         for repetition in range(1, 4):
             result = native(args.out / f"native-{repetition}", args.native, args.cross_app)
@@ -337,7 +387,7 @@ def main():
     if args.browser:
         for repetition in range(1, 4):
             result = browser(args.out / f"{args.browser}-{args.link}-{repetition}", args.browser,
-                             args.link, args.variant, args.cross_app, args.covered)
+                             args.link, args.variant, args.cross_app, args.covered, args.popup_x)
             if (not result.get("destination") or not result.get("confirmed") or result.get("earlyHumanEvents")
                     or result.get("changed") or result.get("focusNotices") or result.get("status") or result.get("confirm")):
                 break

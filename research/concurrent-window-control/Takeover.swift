@@ -633,6 +633,17 @@ struct Takeover {
                 return ["front": front(), "focused": focused.flatMap { attr("AXTitle", of: $0) } ?? "",
                         "pointer": [pointer.x, pointer.y], "targetFocused": focused.map { CFEqual($0, window) } ?? false]
             }
+            if mode == "reassert" {
+                guard title == "Parachute IME A", front() == pid, let frame = rect(window) else { exit(4) }
+                let matches = windows().filter {
+                    $0[kCGWindowOwnerPID as String] as? Int32 == pid && cgRect($0) == frame
+                }
+                guard matches.count == 1, let id = matches[0][kCGWindowNumber as String] as? UInt32 else { exit(4) }
+                let status = skyFocus(UInt32(id))
+                emit("matrix-reassert", ["status": status ?? -1, "state": snapshot()])
+                if status != 0 { exit(4) }
+                return
+            }
             if mode == "layout" || mode == "layout-covered" {
                 let x = mode == "layout-covered" ? (title.hasSuffix(" A") ? 40.0 : 85.0)
                     : (title.hasSuffix(" A") ? 40.0 : 790.0)
@@ -759,7 +770,7 @@ struct Takeover {
             if status != .success { exit(4) }
             return
         }
-        if args.count == 3, args[0] == "placement-menu", let pid = Int32(args[1]), let pair = ChromePair(pid),
+        if (3...4).contains(args.count), args[0] == "placement-menu", let pid = Int32(args[1]), let pair = ChromePair(pid),
            let aWindow = pair.window(titleA), let a = pair.windowID(aWindow), front() == pid,
            let focused = focusedWindow(pair.app), CFEqual(focused, aWindow) {
             let new = args[2] == "new"
@@ -783,7 +794,15 @@ struct Takeover {
                 $0[kCGWindowOwnerPID as String] as? Int32 == pid && $0[kCGWindowLayer as String] as? Int == 0
                 && !old.contains($0[kCGWindowNumber as String] as? Int ?? -1)
             }
-            emit("menu-result", ["status": status.rawValue, "newBounds": added.compactMap(cgRect).map { [$0.minX,$0.minY,$0.width,$0.height] },
+            let frames = added.compactMap(cgRect)
+            let overlap = args.count == 4 ? UInt32(args[3]).map { display in
+                frames.map { frame -> Double in
+                    let clip = frame.intersection(CGDisplayBounds(display))
+                    return clip.isNull ? 0 : clip.width
+                }
+            } ?? [] : []
+            emit("menu-result", ["status": status.rawValue, "newBounds": frames.map { [$0.minX,$0.minY,$0.width,$0.height] },
+                                 "virtualWidth": overlap,
                                  "aStillFocused": focusedWindow(pair.app).map { CFEqual($0, aWindow) } ?? false,
                                  "a": a])
             return
@@ -826,7 +845,7 @@ struct Takeover {
         }
         switch args[0] {
         case "overlap":
-            guard (6...7).contains(args.count), let display = UInt32(args[2]), let overlap = Double(args[3]),
+            guard (6...8).contains(args.count), let display = UInt32(args[2]), let overlap = Double(args[3]),
                   (0...1).contains(overlap), ["covered", "exposed", "overlay"].contains(args[4]),
                   let seconds = Double(args[5]), (0...15).contains(seconds), CGPreflightScreenCaptureAccess(),
                   CGDisplayIsActive(display) != 0, display != CGMainDisplayID(),
@@ -834,7 +853,7 @@ struct Takeover {
             let bounds = CGDisplayBounds(display)
             let main = CGDisplayBounds(CGMainDisplayID())
             guard bounds.maxX == main.minX else { exit(4) }
-            let count = args.count == 7 ? Int(args[6]) ?? 0 : 1
+            let count = args.count >= 7 ? Int(args[6]) ?? 0 : 1
             guard (1...3).contains(count) else { exit(4) }
             let targets = [bWindow] + (2..<(count + 1)).compactMap { pair.window(titleB + String($0)) }
             guard targets.count == count else { exit(4) }
@@ -907,6 +926,14 @@ struct Takeover {
             let buttons = targets.map { window in
                 element(window, ["AXWebArea"]).flatMap { element($0, ["AXButton"], label: "Fixture increment") }
             }
+            if args.count == 8 {
+                emit("overlap-ready")
+                let deadline = ProcessInfo.processInfo.systemUptime + 8
+                while !FileManager.default.fileExists(atPath: args[7]) {
+                    guard ProcessInfo.processInfo.systemUptime < deadline, pair.humanFocus(a, b) else { exit(4) }
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+            }
             let start = ProcessInfo.processInfo.systemUptime
             var toggled = false
             repeat {
@@ -917,7 +944,13 @@ struct Takeover {
                     toggled = true
                 }
                 for id in ids { await captureFresh(pid, id, display, windowOnly: true) }
-                emit("overlap-state", pair.state(a, b))
+                var state = pair.state(a, b)
+                state["allZ"] = topAmong([a] + ids)
+                state["frames"] = ([a] + ids).map { id in
+                    windowFrame(id, pid: pid).map { [$0.minX, $0.minY, $0.width, $0.height] } ?? []
+                }
+                state["spaces"] = ids.map { skyWindowSpaces(UInt32($0)) ?? [] }
+                emit("overlap-state", state)
                 if seconds > 0 { try? await Task.sleep(for: .milliseconds(450)) }
             } while ProcessInfo.processInfo.systemUptime - start <= seconds + 0.45 && seconds > 0
         case "sweep-move":
@@ -926,11 +959,11 @@ struct Takeover {
                   let initial = rect(bWindow), let human = rect(aWindow), human.contains(initial) else { exit(4) }
             let bounds = CGDisplayBounds(display)
             let method = args[3]
-            guard ["ax", "sls", "straddle"].contains(method) else { exit(2) }
+            guard ["ax", "sls", "straddle", "pixel"].contains(method) else { exit(2) }
             let left = bounds.midX < human.midX
             let x = method == "straddle" ? (left ? bounds.maxX - initial.width * 0.25 : bounds.minX - initial.width * 0.75)
                 : bounds.minX + 10
-            let target = CGPoint(x: x, y: bounds.minY + 35)
+            let target = CGPoint(x: method == "pixel" ? bounds.maxX - 1 : x, y: bounds.minY + 35)
             let spaces = skyWindowSpaces(UInt32(b)) ?? []
             let status = method == "sls" ? skyMove(UInt32(b), target, symbol: "SLSMoveWindow") ?? -1
                 : position(bWindow, target).rawValue

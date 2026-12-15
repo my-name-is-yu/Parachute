@@ -308,13 +308,17 @@ def background_ax(out, pid, mode):
     b = str(identity["b"])
     virtual = mode in ("fresh-virtual", "placement-restore")
     move = mode in ("ax", "sls", "straddle")
-    menu = mode in ("new", "placement-restore")
+    menu = mode in ("new", "placement-restore", "placement-new-pixel")
     placed = {"occluded": False}
     if not virtual:
         placement = call("placement", "place-behind", pid, "occluded")
         placed = next(iter(rows(out / "placement.jsonl")), {})
         if placement or not placed.get("occluded") or not placed.get("aFocused") or not placed.get("visibleArea"):
             raise RuntimeError(f"B not covered on the main display: {placed}")
+    if mode == "placement-new-pixel":
+        display = str(rows(out.parent / "display.jsonl")[-1]["did"])
+        if call("seed-pixel", "sweep-move", pid, display, "pixel"):
+            raise RuntimeError("could not seed the one-pixel window")
     if call("source-before", "ime-state"):
         raise RuntimeError("could not read input source")
     previous = rows(out / "source-before.jsonl")[-1]
@@ -346,10 +350,12 @@ def background_ax(out, pid, mode):
                 if mode == "straddle" and moved and 0 < moved[-1].get("virtualFraction", 0) < .5:
                     result["capture"] = call("straddle-capture", "fresh-capture", pid, str(display))
             elif menu:
-                if mode == "placement-restore":
+                if mode in ("placement-restore", "placement-new-pixel"):
                     result["close"] = call("close", "close-fixture-b", pid)
                 if not result.get("close"):
-                    result["menu"] = call(mode, "placement-menu", pid, "new" if mode == "new" else "restore")
+                    result["menu"] = call(mode, "placement-menu", pid,
+                                          "restore" if mode == "placement-restore" else "new",
+                                          *([display] if mode == "placement-new-pixel" else []))
             elif mode.startswith("fresh-"):
                 display = rows(out.parent / "display.jsonl")[-1]["did"] if virtual else 0
                 for stage in ("before", "after", "later"):
@@ -788,7 +794,8 @@ def main():
     parser.add_argument("--background-ax", choices=("editable", "link", "fresh-main", "fresh-virtual",
                                                    "ax-link-local", "ax-link-unfocus", "ax-link-menu", "ax-omnibox-inventory",
                                                    "ax-link-web", "ax-omnibox-go", "ax-history-back",
-                                                   "ax", "sls", "straddle", "new", "placement-restore"))
+                                                   "ax", "sls", "straddle", "new", "placement-restore",
+                                                   "placement-new-pixel"))
     parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--virtual", action="store_true")
     parser.add_argument("--experiment-active-move", action="store_true")
@@ -819,7 +826,8 @@ def main():
     if args.background_ax:
         with ExitStack() as stack:
             display = None
-            if args.background_ax in ("fresh-virtual", "ax", "sls", "straddle", "new", "placement-restore"):
+            if args.background_ax in ("fresh-virtual", "ax", "sls", "straddle", "new", "placement-restore",
+                                      "placement-new-pixel"):
                 log = args.out / "display.jsonl"
                 stack.enter_context(child(log, ROOT / ".work/takeover-display", "--persistent"))
                 display = wait_for(log, lambda r: r["kind"] == "virtual")["did"]

@@ -5,15 +5,27 @@ import SwiftUI
 final class IMEFixture: NSObject, NSApplicationDelegate {
     private var windows: [NSWindow] = []
     private var timer: Timer?
+    private var created: NSWindow?
+    private var keyObserver: NSObjectProtocol?
+    private weak var markedEditor: NSTextView?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         for (title, x) in [("B", 760.0), ("A", 80.0)] {
             let window = NSWindow(contentRect: NSRect(x: x, y: 440, width: 460, height: 280),
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.title = "Parachute IME " + title
-            window.contentView = NSHostingView(rootView: IMEView(role: title))
+            window.contentView = NSHostingView(rootView: IMEView(role: title) { [weak self] in
+                if title == "B", let index = CommandLine.arguments.firstIndex(of: "--new-window"),
+                   CommandLine.arguments.indices.contains(index + 1) {
+                    self?.create(CommandLine.arguments[index + 1])
+                }
+            })
             window.orderFrontRegardless()
             windows.append(window)
+        }
+        keyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification,
+                                                              object: windows[1], queue: nil) { _ in
+            MainActor.assumeIsolated { self.sample(kind: "a-resigned-key") }
         }
         if !CommandLine.arguments.contains("--background") {
             NSApp.activate(ignoringOtherApps: true)
@@ -25,16 +37,57 @@ final class IMEFixture: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func sample() {
-        let editor = windows.last?.firstResponder as? NSTextView
+    private func sample(kind: String = "editor") {
+        let responder = windows.last?.firstResponder as? NSTextView
+        if responder?.hasMarkedText() == true { markedEditor = responder }
+        let editor = markedEditor ?? responder
         let marked = editor?.markedRange()
-        emit("editor", ["marked": editor?.hasMarkedText() ?? false, "markedLength": marked?.length ?? 0,
-                        "key": NSApp.keyWindow?.windowNumber ?? -1, "text": editor?.string ?? ""])
+        let pointer = CGEvent(source: nil)?.location ?? .zero
+        emit(kind, ["marked": editor?.hasMarkedText() ?? false, "markedLength": marked?.length ?? 0,
+                    "key": NSApp.keyWindow?.windowNumber ?? -1, "text": editor?.string ?? "",
+                    "firstResponder": editor != nil && responder === editor,
+                    "front": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1,
+                    "pointer": [pointer.x, pointer.y]])
+    }
+
+    private func create(_ mode: String) {
+        guard created == nil, let a = windows.last else { return }
+        sample(kind: "before-create")
+        let rect = NSRect(x: 620, y: 380, width: 420, height: 250)
+        let window: NSWindow
+        if mode == "panel" {
+            window = NSPanel(contentRect: rect, styleMask: [.titled, .nonactivatingPanel],
+                             backing: .buffered, defer: false)
+        } else {
+            window = NSWindow(contentRect: rect, styleMask: [.titled, .closable],
+                              backing: .buffered, defer: false)
+        }
+        window.title = "Parachute IME Created"
+        created = window
+        switch mode {
+        case "key": window.makeKeyAndOrderFront(nil)
+        case "front", "panel": window.orderFront(nil)
+        case "back": window.orderBack(nil)
+        case "below": window.order(.below, relativeTo: a.windowNumber)
+        default: return
+        }
+        emit("created", ["mode": mode, "wid": window.windowNumber, "visible": window.isVisible,
+                         "key": NSApp.keyWindow?.windowNumber ?? -1])
+        sample(kind: "after-create")
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) {
+            emit("created-order", ["order": self.windowsOnScreen([a.windowNumber, window.windowNumber])])
+        }
+    }
+
+    private func windowsOnScreen(_ ids: [Int]) -> [Int] {
+        let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { $0[kCGWindowNumber as String] as? Int }.filter { ids.contains($0) }
     }
 }
 
 private struct IMEView: View {
     let role: String
+    let action: () -> Void
     @State private var text = ""
     @State private var color = Color.red
     var body: some View {
@@ -44,6 +97,7 @@ private struct IMEView: View {
             Button("Fixture action") {
                 color = color == .red ? .blue : .red
                 emit("swiftui-action", ["role": role])
+                action()
             }
             Canvas { context, size in
                 context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(color))
