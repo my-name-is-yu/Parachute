@@ -1,6 +1,7 @@
 #import "Camera.h"
 #import "Glyphs.h"
 #import "Preview.h"
+#import "Toast.h"
 #include "Layout.hpp"
 
 @implementation CameraView
@@ -18,6 +19,59 @@
 
 enum Mode { Hidden, Card, Icon };
 
+// Text on top of video, sized and filled like the glyph controls beside it.
+static NSDictionary *overlayText() {
+    return @{NSFontAttributeName:[NSFont systemFontOfSize:11 weight:NSFontWeightSemibold],
+             NSForegroundColorAttributeName:NSColor.whiteColor};
+}
+static void fillOverlay(NSRect rect) {
+    NSBezierPath *capsule = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(rect,.5,.5)
+        xRadius:NSHeight(rect)/2-.5 yRadius:NSHeight(rect)/2-.5];
+    [[NSColor colorWithWhite:0 alpha:glyph::controlFill] setFill];
+    [capsule fill];
+    [[NSColor colorWithWhite:1 alpha:glyph::controlRim] setStroke];
+    [capsule stroke];
+}
+
+// Shows that the camera is live. Display only: clicks fall through to the preview.
+@interface LiveBadge : NSView
+@end
+
+@implementation LiveBadge
+- (instancetype)init {
+    NSString *title = cameraStateTitle(CameraState::Live);
+    double w = ceil([title sizeWithAttributes:overlayText()].width)+26;
+    if (!(self = [super initWithFrame:NSMakeRect(0,0,w,glyph::controlSize)])) return nil;
+    self.accessibilityElement = YES;
+    self.accessibilityRole = NSAccessibilityStaticTextRole;
+    self.accessibilityLabel = title;
+    return self;
+}
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (void)drawRect:(NSRect)rect {
+    NSRect b = self.bounds;
+    fillOverlay(b);
+    [cameraStateColor(CameraState::Live) setFill];
+    glyph::dot(NSMakePoint(11,NSMidY(b)),7);
+    NSString *title = cameraStateTitle(CameraState::Live);
+    NSSize size = [title sizeWithAttributes:overlayText()];
+    [title drawAtPoint:NSMakePoint(19,NSMidY(b)-size.height/2) withAttributes:overlayText()];
+}
+@end
+
+// A text button drawn like the glyph controls, for actions that need a word.
+@interface OverlayButton : NSButton
+@end
+
+@implementation OverlayButton
+- (void)drawRect:(NSRect)rect {
+    fillOverlay(self.bounds);
+    NSSize size = [self.title sizeWithAttributes:overlayText()];
+    [self.title drawAtPoint:NSMakePoint(NSMidX(self.bounds)-size.width/2,NSMidY(self.bounds)-size.height/2)
+             withAttributes:overlayText()];
+}
+@end
+
 @interface Preview ()
 @property Camera *camera;
 @property(copy) NSString *sourceName;
@@ -28,8 +82,11 @@ enum Mode { Hidden, Card, Icon };
 @property Mode mode;
 @property NSRect area, cardFrame, iconFrame;
 @property CameraView *card;
-@property NSButton *fold, *hide;
+@property NSButton *fold, *hide, *stop;
+@property LiveBadge *badge;
+@property(weak) Toast *toast;
 - (void)show:(Mode)mode;
+- (void)showControls:(BOOL)visible;
 @end
 
 @interface Surface : NSView
@@ -53,10 +110,8 @@ enum Mode { Hidden, Card, Icon };
         options:NSTrackingInVisibleRect|NSTrackingActiveAlways|NSTrackingMouseEnteredAndExited
         owner:self userInfo:nil]];
 }
-- (void)mouseEntered:(NSEvent *)event {
-    if (self.owner.mode == Card) self.owner.fold.hidden = self.owner.hide.hidden = NO;
-}
-- (void)mouseExited:(NSEvent *)event { self.owner.fold.hidden = self.owner.hide.hidden = YES; }
+- (void)mouseEntered:(NSEvent *)event { [self.owner showControls:self.owner.mode == Card]; }
+- (void)mouseExited:(NSEvent *)event { [self.owner showControls:NO]; }
 - (void)resetCursorRects {
     [self addCursorRect:self.bounds cursor:self.owner.mode == Icon ? NSCursor.pointingHandCursor : NSCursor.openHandCursor];
     if (self.owner.mode != Card) return;
@@ -148,8 +203,19 @@ enum Mode { Hidden, Card, Icon };
     _card.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
     _card.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
     [surface addSubview:_card];
+    _badge = [LiveBadge new];
+    _badge.frame = NSMakeRect(8,_cardFrame.size.height-8-NSHeight(_badge.frame),NSWidth(_badge.frame),NSHeight(_badge.frame));
+    _badge.autoresizingMask = NSViewMinYMargin|NSViewMaxXMargin;
+    [surface addSubview:_badge];
     _fold = [self control:glyph::Collapse title:@"Collapse to Icon" x:58 action:@selector(foldCard:)];
     _hide = [self control:glyph::Close title:@"Hide Preview" x:30 action:@selector(hideCard:)];
+    _stop = [OverlayButton buttonWithTitle:@"Stop Camera" target:self action:@selector(stopCamera:)];
+    _stop.bordered = NO;
+    double w = ceil([_stop.title sizeWithAttributes:overlayText()].width)+20;
+    _stop.frame = NSMakeRect(NSMinX(_fold.frame)-6-w,NSMinY(_fold.frame),w,glyph::controlSize);
+    _stop.autoresizingMask = NSViewMinXMargin|NSViewMinYMargin;
+    [_panel.contentView addSubview:_stop];
+    [self showControls:NO];
 }
 - (NSButton *)control:(glyph::Kind)kind title:(NSString *)title x:(double)x action:(SEL)action {
     NSButton *button = [NSButton buttonWithImage:glyph::controlImage(kind,title) target:self action:action];
@@ -164,7 +230,22 @@ enum Mode { Hidden, Card, Icon };
 }
 - (void)selectMode:(NSMenuItem *)sender { [self show:(Mode)(sender.tag-1)]; }
 - (void)foldCard:(id)sender { [self show:Icon]; }
-- (void)hideCard:(id)sender { [self show:Hidden]; }
+- (void)hideCard:(id)sender {
+    [self show:Hidden];
+    if (_camera.state != CameraState::Live) return;
+    __weak Camera *camera = _camera;
+    _toast = [Toast showText:@"Preview hidden. Video is still live." button:@"Stop Camera"
+                      action:^{ [camera stop]; } near:NSEvent.mouseLocation duration:3];
+}
+- (void)stopCamera:(id)sender { [_camera stop]; }
+// Stop Camera joins the other controls only while video is live. The badge steps
+// aside when a small preview has no room for both.
+- (void)showControls:(BOOL)visible {
+    BOOL live = _camera.state == CameraState::Live;
+    _fold.hidden = _hide.hidden = !visible;
+    _stop.hidden = !visible || !live;
+    _badge.hidden = !live || _mode != Card || (!_stop.hidden && NSIntersectsRect(_badge.frame,_stop.frame));
+}
 - (void)show:(Mode)mode {
     _mode = mode;
     if (mode != Hidden && !_panel) [self createPanel];
@@ -172,11 +253,11 @@ enum Mode { Hidden, Card, Icon };
     for (int i=0;i<3;i++) [_menu itemWithTag:i+1].state = mode==i ? NSControlStateValueOn : NSControlStateValueOff;
     if (mode == Hidden) { [_panel orderOut:nil]; return; }
     _card.hidden = mode == Icon;
-    _fold.hidden = _hide.hidden = YES;
     NSSize small = NSMakeSize(layout::iconSize,layout::iconSize);
     if (NSIsEmptyRect(_iconFrame)) _iconFrame = layout::swapSize(_cardFrame,small,_area);
     NSRect frame = mode == Card ? _cardFrame : _iconFrame;
     [_panel setFrame:frame display:NO];
+    [self showControls:NO];
     _panel.contentView.layer.cornerRadius = mode == Icon ? 24 : 13;
     _panel.contentView.needsDisplay = YES;
     [_panel invalidateCursorRectsForView:_panel.contentView];
@@ -207,6 +288,7 @@ enum Mode { Hidden, Card, Icon };
     if (_panel.visible) return NO;
     [self selectMode:[_menu itemWithTag:Card+1]];
     if (!_panel.visible || _card.hidden || _panel.keyWindow || !NSContainsRect(_area,_panel.frame)) return NO;
+    if (!_badge.hidden || [_panel.contentView hitTest:NSMakePoint(NSMidX(_badge.frame),NSMidY(_badge.frame))] != _panel.contentView) return NO;
     if (![_camera testRenderingIn:_card]) { NSLog(@"Video test failed"); return NO; }
     NSView *view = _panel.contentView;
     if ([view hitTest:NSMakePoint(50,50)] != view) return NO;
@@ -221,6 +303,10 @@ enum Mode { Hidden, Card, Icon };
         modifierFlags:0 timestamp:0 windowNumber:_panel.windowNumber context:nil eventNumber:0
         trackingNumber:0 userData:nullptr]];
     if (_fold.hidden || [view hitTest:NSMakePoint(NSMidX(_fold.frame),NSMidY(_fold.frame))] != _fold) return NO;
+    if (!_stop.hidden || NSIntersectsRect(_stop.frame,_fold.frame) || NSMinX(_stop.frame) < 0) return NO;
+    Toast *toast = [Toast showText:@"Test" button:@"Stop Camera" action:nil near:NSEvent.mouseLocation duration:3];
+    if (!toast.panel.visible || toast.panel.keyWindow || toast.panel.sharingType != NSWindowSharingNone) return NO;
+    [toast close];
     [_fold performClick:nil];
     if (_panel.frame.size.width != layout::iconSize || !_card.hidden) return NO;
     [self dragFrom:NSMakePoint(24,24) by:NSZeroPoint];
@@ -266,6 +352,9 @@ enum Mode { Hidden, Card, Icon };
 - (CameraState)state { return _camera.state; }
 // Updates that belong to the preview itself, run before the app-wide handler.
 - (void)cameraChanged {
+    // Close only this preview's toast: the other camera's warning still applies.
+    if (_camera.state != CameraState::Live && _toast == Toast.current) [_toast close];
+    [self showControls:!_hide.hidden];
 }
 - (void)onChange:(void (^)(void))handler {
     __weak Preview *weak = self;
