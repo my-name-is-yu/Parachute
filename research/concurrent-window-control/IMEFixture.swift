@@ -7,6 +7,7 @@ final class IMEFixture: NSObject, NSApplicationDelegate {
     private var timer: Timer?
     private var created: NSWindow?
     private var keyObserver: NSObjectProtocol?
+    private var placementObservers: [NSObjectProtocol] = []
     private weak var markedEditor: NSTextView?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -26,6 +27,13 @@ final class IMEFixture: NSObject, NSApplicationDelegate {
         keyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification,
                                                               object: windows[1], queue: nil) { _ in
             MainActor.assumeIsolated { self.sample(kind: "a-resigned-key") }
+        }
+        for (notice, kind) in [(NSWindow.didBecomeKeyNotification, "b-became-key"),
+                               (NSWindow.didChangeScreenNotification, "b-changed-screen"),
+                               (NSWindow.didChangeOcclusionStateNotification, "b-changed-occlusion")] {
+            placementObservers.append(NotificationCenter.default.addObserver(forName: notice, object: windows[0], queue: nil) { _ in
+                MainActor.assumeIsolated { self.sample(kind: kind) }
+            })
         }
         if !CommandLine.arguments.contains("--background") {
             NSApp.activate(ignoringOtherApps: true)
@@ -53,6 +61,17 @@ final class IMEFixture: NSObject, NSApplicationDelegate {
     private func create(_ mode: String) {
         guard created == nil, let a = windows.last else { return }
         sample(kind: "before-create")
+        if mode == "screen" || mode == "occlusion" {
+            let b = windows[0]
+            if mode == "screen" {
+                guard let display = NSScreen.screens.first(where: { $0 != a.screen }) else { return }
+                b.setFrameOrigin(NSPoint(x: display.frame.minX + 40, y: display.frame.minY + 60))
+            } else {
+                b.orderOut(nil)
+            }
+            sample(kind: "after-create")
+            return
+        }
         let rect = NSRect(x: 620, y: 380, width: 420, height: 250)
         let window: NSWindow
         if mode == "panel" {

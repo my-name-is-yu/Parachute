@@ -273,7 +273,12 @@ def run(out, route, op, creation=None):
 
         result = {}
         try:
-            if matrix("focus", a.pid, "A", "focus", "AXTextField"):
+            for attempt in range(4 if creation in ("screen", "occlusion") else 1):
+                if matrix(f"focus-{attempt}" if creation in ("screen", "occlusion") else "focus",
+                          a.pid, "A", "focus", "AXTextField") == 0:
+                    break
+                time.sleep(.25)
+            else:
                 raise RuntimeError("AX focus failed")
             subprocess.run([SOURCE, "japanese"], check=True, capture_output=True)
             time.sleep(.7)
@@ -311,6 +316,9 @@ def run(out, route, op, creation=None):
                                      if r["kind"] == "created-order"), {}))
                 resigns = [r for r in before_confirm if r["kind"] == "a-resigned-key" and marked["t"] <= r["t"] < stop]
                 result.update(created=created, aResigned=len(resigns))
+                if creation in ("screen", "occlusion"):
+                    result["notifications"] = [r["kind"] for r in before_confirm
+                                               if r["kind"].startswith("b-") and now <= r["t"] < stop]
             result["confirmStatus"] = matrix("confirm", a.pid, "A", "confirm")
             time.sleep(.15)
             human = rows(out / "a.jsonl")
@@ -352,6 +360,7 @@ def main():
     parser.add_argument("--native", choices=("Finder", "TextEdit"))
     parser.add_argument("--covered", action="store_true")
     parser.add_argument("--window-creation", action="store_true")
+    parser.add_argument("--window-placement", choices=("screen", "occlusion"))
     args = parser.parse_args()
     if args.variant == "popup-pixel" and (args.browser != "electron" or args.link != "new"
                                          or args.cross_app or args.popup_x is None):
@@ -359,6 +368,28 @@ def main():
     if args.popup_x is not None and args.variant != "popup-pixel":
         parser.error("--popup-x requires popup-pixel")
     args.out.mkdir()
+    if args.window_placement:
+        original = json.loads(subprocess.check_output([SOURCE, "state"]))
+        try:
+            subprocess.run([SOURCE, "japanese"], check=True, capture_output=True)
+            time.sleep(1)
+            with ExitStack() as stack:
+                if args.window_placement == "screen":
+                    log = args.out / "display.jsonl"
+                    stack.enter_context(child(log, ROOT / ".work/takeover-display", "--persistent"))
+                    wait_for(log, lambda row: row["kind"] == "virtual")
+                for i in range(1, 4):
+                    result = run(args.out / f"{args.window_placement}-{i}", "same-pid", "press", args.window_placement)
+                    expected = {"screen": "b-changed-screen", "occlusion": "b-changed-occlusion"}[args.window_placement]
+                    if (result.get("status") != 0 or result.get("confirmStatus") != 0 or result.get("aResigned") != 0
+                            or expected not in result.get("notifications", [])
+                            or not all(result.get(key) for key in ("markedThroughout", "markUnchanged", "keyThroughout",
+                                                                   "firstResponderThroughout", "environmentIntact", "confirmCleared"))):
+                        break
+        finally:
+            subprocess.run([SOURCE, "restore", original["current"], str(int(original["parent"])),
+                            str(int(original["palette"]))], check=True, capture_output=True)
+        return
     if args.window_creation:
         original = json.loads(subprocess.check_output([SOURCE, "state"]))
         try:

@@ -959,8 +959,31 @@ struct Takeover {
                   let initial = rect(bWindow), let human = rect(aWindow), human.contains(initial) else { exit(4) }
             let bounds = CGDisplayBounds(display)
             let method = args[3]
-            guard ["ax", "sls", "straddle", "pixel"].contains(method) else { exit(2) }
+            guard ["ax", "sls", "straddle", "pixel", "staged-ax", "staged-sls", "staged-cgs", "physical-pixel"].contains(method) else { exit(2) }
             let left = bounds.midX < human.midX
+            if method.hasPrefix("staged-") || method == "physical-pixel" {
+                let symbol = method == "staged-sls" ? "SLSMoveWindow" : "CGSMoveWindow"
+                for fraction in method == "physical-pixel" ? [1 - 1 / initial.width] : [0.25, 0.49, 0.51, 0.75, 1.0] {
+                    let x = left ? bounds.maxX - initial.width * fraction
+                                 : bounds.minX - initial.width * (1 - fraction)
+                    let target = CGPoint(x: x.rounded(), y: initial.minY)
+                    let issue = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                    let status = method == "staged-ax" || method == "physical-pixel"
+                        ? position(bWindow, target).rawValue
+                        : skyMove(UInt32(b), target, symbol: symbol) ?? -1
+                    try? await Task.sleep(for: .milliseconds(400))
+                    guard let actual = windowFrame(b, pid: pid, includeOffscreen: true) else { exit(4) }
+                    let overlap = actual.intersection(bounds)
+                    emit("staged-park", [
+                        "requested": fraction, "actual": overlap.isNull ? 0 : overlap.width * overlap.height / (actual.width * actual.height),
+                        "status": status, "issued": issue, "spaces": skyWindowSpaces(UInt32(b)) ?? [],
+                        "aFocused": pair.humanFocus(a, b), "bAXFocused": focusedWindow(pair.app).map { CFEqual($0, bWindow) } ?? false,
+                        "frame": [actual.minX, actual.minY, actual.width, actual.height],
+                    ])
+                    if status != 0 || !pair.humanFocus(a, b) { break }
+                }
+                return
+            }
             let x = method == "straddle" ? (left ? bounds.maxX - initial.width * 0.25 : bounds.minX - initial.width * 0.75)
                 : bounds.minX + 10
             let target = CGPoint(x: method == "pixel" ? bounds.maxX - 1 : x, y: bounds.minY + 35)

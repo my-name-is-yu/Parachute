@@ -307,7 +307,7 @@ def background_ax(out, pid, mode):
     identity = rows(out / "identify.jsonl")[-1]
     b = str(identity["b"])
     virtual = mode in ("fresh-virtual", "placement-restore")
-    move = mode in ("ax", "sls", "straddle")
+    move = mode in ("ax", "sls", "straddle", "staged-ax", "staged-sls", "staged-cgs", "physical-pixel")
     menu = mode in ("new", "placement-restore", "placement-new-pixel")
     placed = {"occluded": False}
     if not virtual:
@@ -345,7 +345,7 @@ def background_ax(out, pid, mode):
                               and r["inputType"] == "insertCompositionText" and r["human"] == "か")
             if move:
                 display = rows(out.parent / "display.jsonl")[-1]["did"]
-                result["move"] = call(mode, "sweep-move", pid, str(display), mode)
+                result["move"] = call(mode, "sweep-move", pid, str(display), mode, timeout=7)
                 moved = rows(out / f"{mode}.jsonl")
                 if mode == "straddle" and moved and 0 < moved[-1].get("virtualFraction", 0) < .5:
                     result["capture"] = call("straddle-capture", "fresh-capture", pid, str(display))
@@ -795,7 +795,8 @@ def main():
                                                    "ax-link-local", "ax-link-unfocus", "ax-link-menu", "ax-omnibox-inventory",
                                                    "ax-link-web", "ax-omnibox-go", "ax-history-back",
                                                    "ax", "sls", "straddle", "new", "placement-restore",
-                                                   "placement-new-pixel"))
+                                                   "placement-new-pixel", "staged-ax", "staged-sls",
+                                                   "staged-cgs", "physical-pixel"))
     parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--virtual", action="store_true")
     parser.add_argument("--experiment-active-move", action="store_true")
@@ -827,7 +828,7 @@ def main():
         with ExitStack() as stack:
             display = None
             if args.background_ax in ("fresh-virtual", "ax", "sls", "straddle", "new", "placement-restore",
-                                      "placement-new-pixel"):
+                                      "placement-new-pixel", "staged-ax", "staged-sls", "staged-cgs", "physical-pixel"):
                 log = args.out / "display.jsonl"
                 stack.enter_context(child(log, ROOT / ".work/takeover-display", "--persistent"))
                 display = wait_for(log, lambda r: r["kind"] == "virtual")["did"]
