@@ -39,6 +39,7 @@ static BOOL instant = NO;
 @property NSImageView *glyph;
 @property NSButton *fold, *hide;
 @property NSTimer *motion;
+@property(copy) void (^finishMotion)(void);
 @property NSTimeInterval restoredAt;
 - (void)show:(Mode)mode;
 - (NSRect)shown;
@@ -46,6 +47,7 @@ static BOOL instant = NO;
 - (void)dropped;
 - (void)toggleSize;
 - (void)stopMotion;
+- (void)finishTransition;
 - (void)fadeControls:(BOOL)visible;
 @end
 
@@ -87,7 +89,8 @@ static BOOL instant = NO;
         [self addCursorRect:NSMakeRect(i&1 ? w-c : 0, i&2 ? h-c : 0,c,c) cursor:NSCursor.crosshairCursor];
 }
 - (void)mouseDown:(NSEvent *)event {
-    [self.owner stopMotion];
+    // A click completes a show, hide or collapse at once; a spring keeps running until a drag starts.
+    [self.owner finishTransition];
     start = [self.window convertPointToScreen:event.locationInWindow];
     initial = self.owner.shown;
     NSRect area = self.owner.area;
@@ -107,6 +110,12 @@ static BOOL instant = NO;
     NSPoint point = [self.window convertPointToScreen:event.locationInWindow];
     double dx = point.x-start.x, dy = point.y-start.y;
     if (!moved && hypot(dx,dy)<3) return;
+    if (!moved) {
+        [self.owner stopMotion];
+        initial = self.owner.shown;
+        start = point;
+        dx = dy = 0;
+    }
     moved = YES;
     NSRect area = self.owner.area;
     NSRect next = grip == Corner ? layout::resize(initial,area,left,bottom,dx,dy)
@@ -295,6 +304,13 @@ static NSImage *controlGlyph(BOOL close) {
 - (void)stopMotion {
     [_motion invalidate];
     _motion = nil;
+    _finishMotion = nil;
+}
+- (void)finishTransition {
+    void (^finish)(void) = _finishMotion;
+    if (!finish) return;
+    [self stopMotion];
+    finish();
 }
 // Springs settle in about a third of a second; other changes ease out over 0.2 seconds.
 - (void)animateTo:(NSRect)frame alpha:(double)alpha icon:(double)icon spring:(BOOL)spring done:(void (^)(void))done {
@@ -316,6 +332,10 @@ static NSImage *controlGlyph(BOOL close) {
     double distance = MAX(MAX(fabs(NSMinX(frame)-NSMinX(from)),fabs(NSMinY(frame)-NSMinY(from))),
                           MAX(fabs(NSWidth(frame)-NSWidth(from)),fabs(NSHeight(frame)-NSHeight(from))));
     CFTimeInterval began = CACurrentMediaTime();
+    if (!spring) _finishMotion = ^{
+        apply(1);
+        if (done) done();
+    };
     __weak Preview *weakSelf = self;
     _motion = [NSTimer timerWithTimeInterval:1./120 repeats:YES block:^(NSTimer *timer) {
         double t = CACurrentMediaTime()-began;
@@ -326,7 +346,7 @@ static NSImage *controlGlyph(BOOL close) {
         apply(settled ? 1 : p);
         if (!settled) return;
         [timer invalidate];
-        if (strong.motion == timer) strong.motion = nil;
+        if (strong.motion == timer) [strong stopMotion];
         if (done) done();
     }];
     [NSRunLoop.currentRunLoop addTimer:_motion forMode:NSRunLoopCommonModes];
@@ -415,6 +435,7 @@ static NSImage *controlGlyph(BOOL close) {
     if (NSIsEmptyRect(_iconFrame)) _iconFrame = layout::swapSize(_cardFrame,small,_area);
     NSRect frame = mode == Card ? _cardFrame : _iconFrame;
     [_panel invalidateCursorRectsForView:_panel.contentView];
+    if (mode == Card) [_peer yieldTo:frame];
     if (!wasVisible) {
         // Grow in from slightly smaller while fading in.
         [self place:layout::scaled(frame,.9)];
@@ -550,6 +571,13 @@ static NSImage *controlGlyph(BOOL close) {
     ok = ok && NSEqualRects(original,other.shown) && !NSIntersectsRect(original,self.shown);
     [self show:Icon];
     ok = ok && other.mode == Card && NSEqualRects(original,other.shown);
+    // Restoring an icon that the other preview is stacked on pushes the other one aside.
+    NSRect icon = self.shown, card = other.shown;
+    [other dragFrom:NSMakePoint(NSWidth(card)/2+pad,NSHeight(card)/2+pad)
+        by:NSMakePoint(NSMidX(icon)-NSMidX(card),NSMidY(icon)-NSMidY(card))];
+    ok = ok && !NSIntersectsRect(icon,other.shown);
+    [self show:Card];
+    ok = ok && !NSIntersectsRect(self.shown,other.shown);
     [self show:Hidden];
     ok = ok && other.panel.visible;
     [self hideBoth:nil];
