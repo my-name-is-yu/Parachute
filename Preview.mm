@@ -17,6 +17,178 @@
 
 enum Mode { Hidden, Card, Icon };
 
+// Draw on top of video: a 45% black capsule with white text, the same on any wallpaper.
+static NSDictionary *overlayText() {
+    return @{NSFontAttributeName:[NSFont systemFontOfSize:11 weight:NSFontWeightSemibold],
+             NSForegroundColorAttributeName:NSColor.whiteColor};
+}
+static NSColor *overlayFill() { return [NSColor colorWithWhite:0 alpha:.45]; }
+
+// Shows that the camera is live. Display only: clicks fall through to the preview.
+@interface LiveBadge : NSView
+@end
+
+@implementation LiveBadge
+- (instancetype)init {
+    if (!(self = [super initWithFrame:NSMakeRect(0,0,ceil([@"Live" sizeWithAttributes:overlayText()].width)+28,20)])) return nil;
+    self.accessibilityElement = YES;
+    self.accessibilityRole = NSAccessibilityStaticTextRole;
+    self.accessibilityLabel = @"Live";
+    return self;
+}
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+- (void)drawRect:(NSRect)rect {
+    NSRect b = self.bounds;
+    [overlayFill() setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:b xRadius:NSHeight(b)/2 yRadius:NSHeight(b)/2] fill];
+    [NSColor.systemRedColor setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(8,NSMidY(b)-3.5,7,7)] fill];
+    NSSize size = [@"Live" sizeWithAttributes:overlayText()];
+    [@"Live" drawAtPoint:NSMakePoint(20,NSMidY(b)-size.height/2) withAttributes:overlayText()];
+}
+@end
+
+// A short note beside the pointer with one action. Closes after a few seconds,
+// stays while the pointer is on it, and can be swiped away.
+@interface Toast : NSPanel
++ (Toast *)showNear:(NSPoint)point text:(NSString *)text button:(NSString *)title target:(id)target action:(SEL)action;
+- (void)closeAfter:(NSTimeInterval)delay;
+- (void)dismiss:(BOOL)animated;
+- (void)offsetBy:(NSPoint)delta;
+- (void)settle;
+@end
+
+@interface ToastView : NSVisualEffectView
+@property(weak) Toast *toast;
+@end
+
+@implementation Toast {
+    NSTimer *timer;
+    NSRect home;
+}
++ (Toast *)showNear:(NSPoint)point text:(NSString *)text button:(NSString *)title target:(id)target action:(SEL)action {
+    NSTextField *label = [NSTextField labelWithString:text];
+    label.font = [NSFont systemFontOfSize:13];
+    [label sizeToFit];
+    NSButton *button = [NSButton buttonWithTitle:title target:target action:action];
+    button.controlSize = NSControlSizeSmall;
+    [button sizeToFit];
+    const double h = 36;
+    const double w = 16+NSWidth(label.frame)+12+NSWidth(button.frame)+8;
+    label.frame = NSMakeRect(16,round((h-NSHeight(label.frame))/2),NSWidth(label.frame),NSHeight(label.frame));
+    button.frame = NSMakeRect(w-8-NSWidth(button.frame),round((h-NSHeight(button.frame))/2),NSWidth(button.frame),NSHeight(button.frame));
+
+    NSRect area = NSScreen.mainScreen.visibleFrame;
+    for (NSScreen *screen in NSScreen.screens)
+        if (NSMouseInRect(point,screen.frame,NO)) area = screen.visibleFrame;
+    NSRect frame = layout::fit(NSMakeRect(point.x+12,point.y-h-16,w,h),NSInsetRect(area,8,8));
+    Toast *toast = [[Toast alloc] initWithContentRect:frame
+        styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
+        backing:NSBackingStoreBuffered defer:NO];
+    toast->home = frame;
+    toast.releasedWhenClosed = NO;
+    toast.opaque = NO;
+    toast.backgroundColor = NSColor.clearColor;
+    toast.hasShadow = YES;
+    toast.hidesOnDeactivate = NO;
+    toast.level = NSPopUpMenuWindowLevel;
+    toast.sharingType = NSWindowSharingNone;
+    toast.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+        NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorTransient;
+    ToastView *content = [[ToastView alloc] initWithFrame:NSMakeRect(0,0,w,h)];
+    content.toast = toast;
+    content.material = NSVisualEffectMaterialPopover;
+    content.state = NSVisualEffectStateActive;
+    NSImage *mask = [NSImage imageWithSize:NSMakeSize(h+1,h) flipped:NO drawingHandler:^BOOL(NSRect r) {
+        [[NSBezierPath bezierPathWithRoundedRect:r xRadius:h/2 yRadius:h/2] fill];
+        return YES;
+    }];
+    mask.capInsets = NSEdgeInsetsMake(h/2,h/2,h/2,h/2);
+    mask.resizingMode = NSImageResizingModeStretch;
+    content.maskImage = mask;
+    [content addSubview:label];
+    [content addSubview:button];
+    toast.contentView = content;
+    toast.alphaValue = 0;
+    [toast orderFrontRegardless];
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = .15;
+        toast.animator.alphaValue = 1;
+    }];
+    NSAccessibilityPostNotificationWithUserInfo(NSApp, NSAccessibilityAnnouncementRequestedNotification,
+        @{NSAccessibilityAnnouncementKey:text, NSAccessibilityPriorityKey:@(NSAccessibilityPriorityHigh)});
+    [toast closeAfter:3];
+    return toast;
+}
+- (void)closeAfter:(NSTimeInterval)delay {
+    [timer invalidate];
+    __weak Toast *weak = self;
+    timer = delay > 0 ? [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(NSTimer *) {
+        [weak dismiss:YES];
+    }] : nil;
+}
+- (void)dismiss:(BOOL)animated { [self dismissToward:NSZeroPoint animated:animated]; }
+- (void)dismissToward:(NSPoint)direction animated:(BOOL)animated {
+    [timer invalidate];
+    timer = nil;
+    if (!self.visible) return;
+    if (!animated) { [self orderOut:nil]; return; }
+    BOOL still = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    NSRect end = NSOffsetRect(self.frame,still ? 0 : direction.x*24,still ? 0 : direction.y*24);
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = .2;
+        self.animator.alphaValue = 0;
+        [self.animator setFrame:end display:YES];
+    } completionHandler:^{ [self orderOut:nil]; }];
+}
+// Follow the pointer or the fingers, then either leave in that direction or return.
+- (void)offsetBy:(NSPoint)delta {
+    [self setFrameOrigin:NSMakePoint(NSMinX(home)+delta.x,NSMinY(home)+delta.y)];
+}
+- (void)settle {
+    NSPoint delta = NSMakePoint(NSMinX(self.frame)-NSMinX(home),NSMinY(self.frame)-NSMinY(home));
+    double distance = hypot(delta.x,delta.y);
+    if (distance > 40) {
+        [self dismissToward:NSMakePoint(delta.x/distance,delta.y/distance) animated:YES];
+        return;
+    }
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = .2;
+        [self.animator setFrame:self->home display:YES];
+    }];
+}
+@end
+
+@implementation ToastView {
+    NSPoint start, scrolled;
+}
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea *area in self.trackingAreas) [self removeTrackingArea:area];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingInVisibleRect|NSTrackingActiveAlways|NSTrackingMouseEnteredAndExited
+        owner:self userInfo:nil]];
+}
+- (void)mouseEntered:(NSEvent *)event { [self.toast closeAfter:0]; }
+- (void)mouseExited:(NSEvent *)event { if (self.toast.visible) [self.toast closeAfter:1.5]; }
+- (void)mouseDown:(NSEvent *)event { start = NSEvent.mouseLocation; }
+- (void)mouseDragged:(NSEvent *)event {
+    NSPoint now = NSEvent.mouseLocation;
+    [self.toast offsetBy:NSMakePoint(now.x-start.x,now.y-start.y)];
+}
+- (void)mouseUp:(NSEvent *)event { [self.toast settle]; }
+- (void)scrollWheel:(NSEvent *)event {
+    if (!event.hasPreciseScrollingDeltas || event.momentumPhase != NSEventPhaseNone) return;
+    if (event.phase == NSEventPhaseBegan) scrolled = NSZeroPoint;
+    double sign = event.isDirectionInvertedFromDevice ? 1 : -1;
+    scrolled.x += sign*event.scrollingDeltaX;
+    scrolled.y -= sign*event.scrollingDeltaY;
+    [self.toast offsetBy:scrolled];
+    if (event.phase == NSEventPhaseEnded || event.phase == NSEventPhaseCancelled) [self.toast settle];
+}
+@end
+
 @interface Preview ()
 @property Camera *camera;
 @property(copy) NSString *sourceName;
@@ -27,94 +199,11 @@ enum Mode { Hidden, Card, Icon };
 @property Mode mode;
 @property NSRect area, cardFrame, iconFrame;
 @property CameraView *card;
-@property NSButton *fold, *hide;
-@property NSView *badge;
-@property NSPanel *toast;
-@property NSTimer *toastTimer;
+@property NSButton *fold, *hide, *stop;
+@property LiveBadge *badge;
+@property Toast *toast;
 - (void)show:(Mode)mode;
-- (void)stopCamera;
-@end
-
-static NSString *stateTitle(CameraState state) {
-    switch (state) {
-        case CameraStarting: return @"Starting";
-        case CameraLive: return @"Live";
-        case CameraDisconnected: return @"Disconnected";
-        default: return @"";
-    }
-}
-
-static NSColor *stateColor(CameraState state) {
-    switch (state) {
-        case CameraStarting: return NSColor.systemOrangeColor;
-        case CameraLive: return NSColor.systemRedColor;
-        default: return NSColor.systemGrayColor;
-    }
-}
-
-// The status dot. Stays visible on the card and on the icon. Clicking it stops the camera.
-@interface Badge : NSView
-@property(weak) Preview *owner;
-@property CameraState state;
-@property BOOL compact, hovering;
-@end
-
-@implementation Badge
-+ (NSDictionary *)textStyle {
-    return @{NSFontAttributeName:[NSFont systemFontOfSize:11 weight:NSFontWeightSemibold],
-             NSForegroundColorAttributeName:NSColor.whiteColor};
-}
-- (BOOL)active { return _state == CameraStarting || _state == CameraLive; }
-- (NSSize)fittingSize {
-    if (_compact) return NSMakeSize(18,18);
-    return NSMakeSize(ceil([stateTitle(_state) sizeWithAttributes:Badge.textStyle].width)+30,20);
-}
-- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-- (void)updateTrackingAreas {
-    [super updateTrackingAreas];
-    for (NSTrackingArea *area in self.trackingAreas) [self removeTrackingArea:area];
-    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
-        options:NSTrackingInVisibleRect|NSTrackingActiveAlways|NSTrackingMouseEnteredAndExited
-        owner:self userInfo:nil]];
-}
-- (void)mouseEntered:(NSEvent *)event { self.hovering = YES; self.needsDisplay = YES; }
-- (void)mouseExited:(NSEvent *)event { self.hovering = NO; self.needsDisplay = YES; }
-- (void)resetCursorRects {
-    if (self.active) [self addCursorRect:self.bounds cursor:NSCursor.pointingHandCursor];
-}
-// Keep the click here so it never starts a drag of the preview.
-- (void)mouseDown:(NSEvent *)event {}
-- (void)mouseDragged:(NSEvent *)event {}
-- (void)mouseUp:(NSEvent *)event {
-    if (self.active && NSPointInRect([self convertPoint:event.locationInWindow fromView:nil],self.bounds))
-        [self.owner stopCamera];
-}
-- (void)drawRect:(NSRect)rect {
-    NSRect b = self.bounds;
-    BOOL stop = _hovering && self.active;
-    if (_compact) {
-        NSRect dot = NSInsetRect(b,2,2);
-        [[NSColor colorWithWhite:.11 alpha:1] setFill];
-        [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
-        [stateColor(_state) setFill];
-        [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(dot,2,2)] fill];
-        if (stop) {
-            [NSColor.whiteColor setFill];
-            NSRect square = NSInsetRect(dot,5,5);
-            [[NSBezierPath bezierPathWithRoundedRect:square xRadius:1 yRadius:1] fill];
-        }
-        return;
-    }
-    [[NSColor colorWithWhite:0 alpha:stop ? .72 : .55] setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:b xRadius:NSHeight(b)/2 yRadius:NSHeight(b)/2] fill];
-    NSRect dot = NSMakeRect(8,NSMidY(b)-4,8,8);
-    [stateColor(_state) setFill];
-    if (stop) [[NSBezierPath bezierPathWithRoundedRect:dot xRadius:1.5 yRadius:1.5] fill];
-    else [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
-    NSString *title = stop ? @"Stop" : stateTitle(_state);
-    NSSize size = [title sizeWithAttributes:Badge.textStyle];
-    [title drawAtPoint:NSMakePoint(22,NSMidY(b)-size.height/2) withAttributes:Badge.textStyle];
-}
+- (void)showControls:(BOOL)visible;
 @end
 
 @interface Surface : NSView
@@ -138,10 +227,8 @@ static NSColor *stateColor(CameraState state) {
         options:NSTrackingInVisibleRect|NSTrackingActiveAlways|NSTrackingMouseEnteredAndExited
         owner:self userInfo:nil]];
 }
-- (void)mouseEntered:(NSEvent *)event {
-    if (self.owner.mode == Card) self.owner.fold.hidden = self.owner.hide.hidden = NO;
-}
-- (void)mouseExited:(NSEvent *)event { self.owner.fold.hidden = self.owner.hide.hidden = YES; }
+- (void)mouseEntered:(NSEvent *)event { [self.owner showControls:self.owner.mode == Card]; }
+- (void)mouseExited:(NSEvent *)event { [self.owner showControls:NO]; }
 - (void)resetCursorRects {
     [self addCursorRect:self.bounds cursor:self.owner.mode == Icon ? NSCursor.pointingHandCursor : NSCursor.openHandCursor];
     if (self.owner.mode != Card) return;
@@ -233,12 +320,24 @@ static NSColor *stateColor(CameraState state) {
     _card.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
     _card.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
     [surface addSubview:_card];
-    Badge *badge = [Badge new];
-    badge.owner = self;
-    _badge = badge;
-    [surface addSubview:badge];
+    _badge = [LiveBadge new];
+    _badge.frame = NSMakeRect(8,_cardFrame.size.height-NSHeight(_badge.frame)-8,NSWidth(_badge.frame),NSHeight(_badge.frame));
+    _badge.autoresizingMask = NSViewMinYMargin|NSViewMaxXMargin;
+    [surface addSubview:_badge];
     _fold = [self control:@"minus.circle.fill" title:@"Collapse to Icon" x:74 action:@selector(foldCard:)];
     _hide = [self control:@"xmark.circle.fill" title:@"Hide" x:44 action:@selector(hideCard:)];
+    _stop = [NSButton buttonWithTitle:@"" target:self action:@selector(stopCamera:)];
+    _stop.bordered = NO;
+    _stop.attributedTitle = [[NSAttributedString alloc] initWithString:@"Stop Camera" attributes:overlayText()];
+    _stop.wantsLayer = YES;
+    _stop.layer.backgroundColor = overlayFill().CGColor;
+    _stop.layer.cornerRadius = 11;
+    double w = ceil(_stop.attributedTitle.size.width)+20;
+    _stop.frame = NSMakeRect(NSMinX(_fold.frame)-6-w,NSMidY(_fold.frame)-11,w,22);
+    _stop.autoresizingMask = NSViewMinXMargin|NSViewMinYMargin;
+    _stop.hidden = YES;
+    [_panel.contentView addSubview:_stop];
+    [self cameraChanged];
 }
 - (NSButton *)control:(NSString *)symbol title:(NSString *)title x:(double)x action:(SEL)action {
     NSButton *button = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:title]
@@ -257,108 +356,23 @@ static NSColor *stateColor(CameraState state) {
 - (void)foldCard:(id)sender { [self show:Icon]; }
 - (void)hideCard:(id)sender {
     [self show:Hidden];
-    if (_camera.state == CameraLive) [self showToast];
+    if (_camera.streaming) [self showToast];
 }
-- (void)stopCamera {
-    [_camera stop];
-    [self closeToast:NO];
-}
-- (void)updateBadge {
-    Badge *badge = (Badge *)_badge;
-    CameraState state = _camera.state;
-    if (state != CameraLive) [self closeToast:NO];
-    if (!badge) return;
-    badge.state = state;
-    badge.compact = _mode == Icon;
-    badge.hidden = state == CameraOff;
-    badge.toolTip = badge.active ? @"Stop camera" : nil;
-    NSSize size = badge.fittingSize;
-    NSRect b = _panel.contentView.bounds;
-    // The icon is round, so sit the dot on its upper right edge rather than in the corner.
-    double inset = NSWidth(b)*.235;
-    badge.frame = badge.compact ? NSMakeRect(NSMidX(b)+inset-size.width/2,NSMidY(b)+inset-size.height/2,size.width,size.height)
-                                : NSMakeRect(8,NSHeight(b)-size.height-8,size.width,size.height);
-    badge.autoresizingMask = NSViewMinYMargin|(badge.compact ? NSViewMinXMargin : NSViewMaxXMargin);
-    badge.needsDisplay = YES;
-    [_panel invalidateCursorRectsForView:badge];
-}
-// A small note near the cursor so hiding the preview is not mistaken for stopping the video.
 - (void)showToast {
-    [self closeToast:NO];
-    NSTextField *label = [NSTextField labelWithString:@"Preview hidden. Video is still live."];
-    label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-    label.textColor = NSColor.labelColor;
-    [label sizeToFit];
-    NSButton *stop = [NSButton buttonWithTitle:@"Stop camera" target:self action:@selector(stopFromToast:)];
-    stop.controlSize = NSControlSizeSmall;
-    stop.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize weight:NSFontWeightMedium];
-    [stop sizeToFit];
-    double h = 40, w = 14+NSWidth(label.frame)+12+NSWidth(stop.frame)+10;
-    label.frame = NSMakeRect(14,round((h-NSHeight(label.frame))/2),NSWidth(label.frame),NSHeight(label.frame));
-    stop.frame = NSMakeRect(w-10-NSWidth(stop.frame),round((h-NSHeight(stop.frame))/2),NSWidth(stop.frame),NSHeight(stop.frame));
-
-    NSPoint mouse = NSEvent.mouseLocation;
-    NSRect area = _area;
-    for (NSScreen *screen in NSScreen.screens)
-        if (NSMouseInRect(mouse,screen.frame,NO)) area = screen.visibleFrame;
-    NSRect frame = layout::fit(NSMakeRect(mouse.x+12,mouse.y-h-16,w,h),NSInsetRect(area,8,8));
-    _toast = [[NSPanel alloc] initWithContentRect:frame
-        styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
-        backing:NSBackingStoreBuffered defer:NO];
-    _toast.opaque = NO;
-    _toast.backgroundColor = NSColor.clearColor;
-    _toast.hasShadow = YES;
-    _toast.hidesOnDeactivate = NO;
-    _toast.level = NSPopUpMenuWindowLevel;
-    _toast.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-    _toast.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
-        NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorTransient;
-    NSVisualEffectView *content = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0,0,w,h)];
-    content.material = NSVisualEffectMaterialHUDWindow;
-    content.state = NSVisualEffectStateActive;
-    NSImage *mask = [NSImage imageWithSize:NSMakeSize(21,21) flipped:NO drawingHandler:^BOOL(NSRect r) {
-        [[NSBezierPath bezierPathWithRoundedRect:r xRadius:10 yRadius:10] fill];
-        return YES;
-    }];
-    mask.capInsets = NSEdgeInsetsMake(10,10,10,10);
-    mask.resizingMode = NSImageResizingModeStretch;
-    content.maskImage = mask;
-    [content addSubview:label];
-    [content addSubview:stop];
-    [content addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
-        options:NSTrackingInVisibleRect|NSTrackingActiveAlways|NSTrackingMouseEnteredAndExited
-        owner:self userInfo:nil]];
-    _toast.contentView = content;
-    _toast.alphaValue = 0;
-    [_toast orderFrontRegardless];
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-        context.duration = .15;
-        self.toast.animator.alphaValue = 1;
-    }];
-    [self scheduleToastClose:3];
+    [_toast dismiss:NO];
+    _toast = [Toast showNear:NSEvent.mouseLocation text:@"Preview hidden. Video is still live."
+        button:@"Stop Camera" target:self action:@selector(stopCamera:)];
 }
-- (void)scheduleToastClose:(NSTimeInterval)delay {
-    [_toastTimer invalidate];
-    __weak Preview *weak = self;
-    _toastTimer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(NSTimer *) {
-        [weak closeToast:YES];
-    }];
+- (void)stopCamera:(id)sender { [_camera stop]; }
+// Stop Camera appears with the other controls only while video is live.
+- (void)showControls:(BOOL)visible {
+    _fold.hidden = _hide.hidden = !visible;
+    _stop.hidden = !visible || !_camera.streaming;
+    _badge.hidden = !_camera.streaming || _mode != Card || (!_stop.hidden && NSIntersectsRect(_badge.frame,_stop.frame));
 }
-// Pause the countdown while the pointer is on the toast.
-- (void)mouseEntered:(NSEvent *)event { [_toastTimer invalidate]; }
-- (void)mouseExited:(NSEvent *)event { if (_toast) [self scheduleToastClose:1.5]; }
-- (void)stopFromToast:(id)sender { [self stopCamera]; }
-- (void)closeToast:(BOOL)animated {
-    [_toastTimer invalidate];
-    _toastTimer = nil;
-    NSPanel *toast = _toast;
-    _toast = nil;
-    if (!toast) return;
-    if (!animated) { [toast orderOut:nil]; return; }
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-        context.duration = .2;
-        toast.animator.alphaValue = 0;
-    } completionHandler:^{ [toast orderOut:nil]; }];
+- (void)cameraChanged {
+    if (!_camera.streaming) [_toast dismiss:YES];
+    [self showControls:!_hide.hidden];
 }
 - (void)show:(Mode)mode {
     _mode = mode;
@@ -367,13 +381,12 @@ static NSColor *stateColor(CameraState state) {
     for (int i=0;i<3;i++) [_menu itemWithTag:i+1].state = mode==i ? NSControlStateValueOn : NSControlStateValueOff;
     if (mode == Hidden) { [_panel orderOut:nil]; return; }
     _card.hidden = mode == Icon;
-    _fold.hidden = _hide.hidden = YES;
-    if (mode == Card) [self closeToast:NO];
+    if (mode == Card) [_toast dismiss:NO];
     NSSize small = NSMakeSize(layout::iconSize,layout::iconSize);
     if (NSIsEmptyRect(_iconFrame)) _iconFrame = layout::swapSize(_cardFrame,small,_area);
     NSRect frame = mode == Card ? _cardFrame : _iconFrame;
     [_panel setFrame:frame display:NO];
-    [self updateBadge];
+    [self showControls:NO];
     _panel.contentView.layer.cornerRadius = mode == Icon ? 24 : 13;
     _panel.contentView.needsDisplay = YES;
     [_panel invalidateCursorRectsForView:_panel.contentView];
@@ -404,7 +417,7 @@ static NSColor *stateColor(CameraState state) {
     if (_panel.visible) return NO;
     [self selectMode:[_menu itemWithTag:Card+1]];
     if (!_panel.visible || _card.hidden || _panel.keyWindow || !NSContainsRect(_area,_panel.frame)) return NO;
-    if (!_badge.hidden || _toast) return NO;
+    if (!_badge.hidden || [_panel.contentView hitTest:NSMakePoint(NSMidX(_badge.frame),NSMidY(_badge.frame))] != _panel.contentView) return NO;
     if (![_camera testRenderingIn:_card]) { NSLog(@"Video test failed"); return NO; }
     NSView *view = _panel.contentView;
     if ([view hitTest:NSMakePoint(50,50)] != view) return NO;
@@ -419,6 +432,14 @@ static NSColor *stateColor(CameraState state) {
         modifierFlags:0 timestamp:0 windowNumber:_panel.windowNumber context:nil eventNumber:0
         trackingNumber:0 userData:nullptr]];
     if (_fold.hidden || [view hitTest:NSMakePoint(NSMidX(_fold.frame),NSMidY(_fold.frame))] != _fold) return NO;
+    if (!_stop.hidden || NSIntersectsRect(_stop.frame,_fold.frame) || NSMinX(_stop.frame) < 0) return NO;
+    [self showToast];
+    NSButton *stopToast = nil;
+    for (NSView *sub in _toast.contentView.subviews)
+        if ([sub isKindOfClass:NSButton.class]) stopToast = (NSButton *)sub;
+    if (!_toast.visible || _toast.keyWindow || _toast.sharingType != NSWindowSharingNone || !stopToast) return NO;
+    [_toast dismiss:NO];
+    if (_toast.visible) return NO;
     [_fold performClick:nil];
     if (_panel.frame.size.width != layout::iconSize || !_card.hidden) return NO;
     [self dragFrom:NSMakePoint(24,24) by:NSZeroPoint];
@@ -427,15 +448,6 @@ static NSColor *stateColor(CameraState state) {
     NSRect icon = _panel.frame;
     [self dragFrom:NSMakePoint(24,24) by:NSMakePoint(-20,20)];
     if (!NSEqualRects(NSOffsetRect(icon,-20,20),_panel.frame)) return NO;
-    NSRect dot = _badge.frame;
-    if (hypot(NSMidX(dot)-24,NSMidY(dot)-24)+NSWidth(dot)/2-2 > 24 || [view hitTest:NSMakePoint(NSMidX(dot),NSMidY(dot))] != view) return NO;
-    [self showToast];
-    NSButton *stop = nil;
-    for (NSView *sub in _toast.contentView.subviews)
-        if ([sub isKindOfClass:NSButton.class]) stop = (NSButton *)sub;
-    if (!_toast.visible || _toast.keyWindow || !stop) return NO;
-    [stop performClick:nil];
-    if (_toast) return NO;
     [self dragFrom:NSMakePoint(24,24) by:NSZeroPoint];
     if (!NSEqualRects(NSOffsetRect(before,-20,20),_panel.frame)) return NO;
     [view mouseEntered:[NSEvent enterExitEventWithType:NSEventTypeMouseEntered location:NSMakePoint(50,50)
@@ -473,7 +485,7 @@ static NSColor *stateColor(CameraState state) {
 - (void)onChange:(void (^)(void))handler {
     __weak Preview *weak = self;
     _camera.changed = ^{
-        [weak updateBadge];
+        [weak cameraChanged];
         if (handler) handler();
     };
 }
@@ -492,7 +504,7 @@ static NSColor *stateColor(CameraState state) {
 - (void)close {
     _camera.changed = nil;
     [_camera stop];
-    [self closeToast:NO];
+    [_toast dismiss:NO];
     [_panel orderOut:nil];
 
 }
