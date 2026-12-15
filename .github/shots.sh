@@ -2,8 +2,8 @@ set -x
 clang -framework ApplicationServices .github/click.c -o /tmp/click
 mkdir -p /tmp/media
 shoot() { # name mode
-  defaults write local.parachute.camera PreviewMode.Mac -int $2
-  defaults write local.parachute.camera PreviewMode.iPhone -int 0
+  defaults write local.parachute.camera Preview.Mac.mode -int $2
+  defaults write local.parachute.camera Preview.iPhone.mode -int 0
   ./Parachute.app/Contents/MacOS/Parachute & pid=$!
   sleep 5
   read x y w h < <(/tmp/click)
