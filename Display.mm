@@ -179,6 +179,7 @@ int main(int argc, char **argv) {
         NSMenuItem *phoneItem = [item.menu addItemWithTitle:@"iPhone" action:NULL keyEquivalent:@""];
         macItem.submenu = [NSMenu new];
         phoneItem.submenu = [NSMenu new];
+        [Preview setPrivateDisplays:@[@(ids.mac),@(ids.phone)]];
         NSScreen *main = NSScreen.screens.firstObject;
         Preview *macPreview = [[Preview alloc] initWithDisplay:(CameraView *)macWindow.contentView screen:main menu:macItem.submenu phone:NO];
         Preview *phonePreview = [[Preview alloc] initWithDisplay:(CameraView *)phoneWindow.contentView screen:main menu:phoneItem.submenu phone:YES];
@@ -205,7 +206,7 @@ int main(int argc, char **argv) {
             bool backedOff = check.idle();
             check.remember(CGMainDisplayID(),CGPointMake(1,0));
             ok = backedOff && !check.idle() && check.excluded(ids.mac) && check.excluded(ids.phone) && !check.excluded(CGMainDisplayID())
-                && [Preview testLayout] && [macPreview testPair:phonePreview] && [macPreview testModes] && [phonePreview testModes]
+                && [Preview testLayout] && [macPreview testPair:phonePreview] && [macPreview testModes] && [phonePreview testModes] && [macPreview testDisplays]
                 && macPreview.state == CameraState::Off && phonePreview.state == CameraState::Off
                 && testToast()
                 && [front isEqual:NSWorkspace.sharedWorkspace.frontmostApplication]

@@ -30,6 +30,42 @@ struct InstantScope {
     ~InstantScope() { instant = old; }
 };
 static BOOL reduceMotion() { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+
+// A display a preview can sit on. Parachute's own virtual displays are left out:
+// anything placed on them would show up in the camera feed.
+struct Place {
+    NSString *key;
+    CGRect frame, area;
+    CGDirectDisplayID display;
+};
+static std::vector<CGDirectDisplayID> privateDisplays;
+// Self-tests stand in their own display arrangement.
+static const std::vector<Place> *testPlaces = nullptr;
+// Display IDs change between launches, so the remembered display is named by
+// vendor, model and serial number instead.
+static NSString *displayKey(CGDirectDisplayID display) {
+    return [NSString stringWithFormat:@"%u-%u-%u", CGDisplayVendorNumber(display),
+            CGDisplayModelNumber(display), CGDisplaySerialNumber(display)];
+}
+static std::vector<Place> places() {
+    if (testPlaces) return *testPlaces;
+    std::vector<Place> list;
+    for (NSScreen *screen in NSScreen.screens) {
+        CGDirectDisplayID display = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+        if (std::find(privateDisplays.begin(), privateDisplays.end(), display) != privateDisplays.end()) continue;
+        list.push_back({displayKey(display), screen.frame, screen.visibleFrame, display});
+    }
+    if (list.empty()) {
+        NSScreen *main = NSScreen.screens.firstObject;
+        list.push_back({@"main", main.frame, main.visibleFrame, CGMainDisplayID()});
+    }
+    return list;
+}
+static std::vector<CGRect> frames(const std::vector<Place> &list) {
+    std::vector<CGRect> result;
+    for (const Place &place : list) result.push_back(place.frame);
+    return result;
+}
 static NSCursor *resizeCursor(BOOL left, BOOL right, BOOL bottom, BOOL top) {
     if (@available(macOS 15.0, *)) {
         NSUInteger position = 0;
@@ -65,6 +101,10 @@ static NSCursor *resizeCursor(BOOL left, BOOL right, BOOL bottom, BOOL top) {
 // Whether the card was last settled into a corner rather than placed freely.
 @property BOOL cornered;
 @property BOOL behind;
+// The display the preview is on, the one it was last put on, and the one a
+// gesture started on.
+@property(copy) NSString *here, *home, *grabbedOn;
+- (BOOL)enterDisplayAt:(NSPoint)point;
 - (void)show:(Mode)mode;
 - (NSRect)shown;
 - (void)place:(NSRect)frame;
@@ -173,6 +213,7 @@ struct Track {
     if (grip == Edge) left = NSMidX(initial) > NSMidX(area);
     moved = NO;
     pressed = YES;
+    self.owner.grabbedOn = self.owner.here;
     grabbed = grip == Move && self.owner.mode == Card;
     if (grabbed) [NSCursor.closedHandCursor push];
     travel = NSZeroPoint;
@@ -184,6 +225,13 @@ struct Track {
     // The hover controls step aside while the preview is moving.
     if (NSEqualPoints(travel,NSZeroPoint)) [self.owner fadeControls:NO];
     travel = NSMakePoint(dx,dy);
+    // The preview belongs to the display under the pointer, or under its middle
+    // when two fingers move it, and shrinks if it is too big for that display.
+    NSPoint probe = scrolling ? NSMakePoint(NSMidX(initial)+dx,NSMidY(initial)+dy) : NSMakePoint(start.x+dx,start.y+dy);
+    if (grip == Move && [self.owner enterDisplayAt:probe] && self.owner.mode == Card) {
+        double w = MIN(NSWidth(initial),layout::widest(self.owner.area));
+        initial = NSInsetRect(initial,(NSWidth(initial)-w)/2,(NSHeight(initial)-w*9/16)/2);
+    }
     NSRect area = self.owner.area;
     NSRect next = grip == Corner ? layout::resize(initial,area,left,bottom,dx,dy)
                 : grip != Move ? layout::resizeEdge(initial,area,grip == Side,left,bottom,dx,dy)
@@ -228,6 +276,7 @@ struct Track {
         [self.owner stopMotion];
         grip = Move;
         initial = self.owner.shown;
+        self.owner.grabbedOn = self.owner.here;
         offset = travel = NSZeroPoint;
         scrolling = YES;
         track.clear();
@@ -281,6 +330,11 @@ struct Track {
     if (!(self = [super init])) return nil;
     _area = screen.visibleFrame;
     _phone = phone;
+    // Saved frames are relative to the display they were saved on.
+    NSUserDefaults *saves = NSUserDefaults.standardUserDefaults;
+    _home = [saves stringForKey:[self key:@"display"]];
+    NSString *savedArea = [saves stringForKey:[self key:@"area"]];
+    if (savedArea && NSRectFromString(savedArea).size.width > 0) _area = NSRectFromString(savedArea);
     _restoredAt = -INFINITY;
     _cornered = YES;
     [self resetFrame];
@@ -299,6 +353,7 @@ struct Track {
     NSRect iconFrame = icon ? NSRectFromString(icon) : NSZeroRect;
     if ([defaults objectForKey:[self key:@"cornered"]]) _cornered = [defaults boolForKey:[self key:@"cornered"]];
     if (iconFrame.size.width == layout::iconSize) _iconFrame = layout::fit(iconFrame,_area);
+    [self moveTo:self.homePlace];
     _sourceName = display.sourceName;
     _menu = menu;
     _camera = [[Camera alloc] initWithDisplay:display menu:menu phone:phone];
@@ -510,11 +565,56 @@ struct Track {
         }];
     }
 }
+// The display the preview belongs on: the one it was last put on while that is
+// connected, otherwise the main display.
+- (Place)homePlace {
+    std::vector<Place> list = places();
+    for (const Place &place : list)
+        if ([place.key isEqualToString:_home]) return place;
+    return list.front();
+}
+// Take the card and icon spots along to another display.
+- (void)moveTo:(const Place &)place {
+    if (!NSEqualRects(place.area,_area)) {
+        _cardFrame = layout::moveBetween(_cardFrame,_area,place.area,_cornered);
+        if (!NSIsEmptyRect(_iconFrame)) _iconFrame = layout::moveBetween(_iconFrame,_area,place.area,_cornered);
+        _area = place.area;
+    }
+    _here = place.key;
+}
+- (BOOL)enterDisplayAt:(NSPoint)point {
+    std::vector<Place> list = places();
+    int i = layout::screenAt(frames(list),point);
+    if (i < 0 || [list[i].key isEqualToString:_here]) return NO;
+    _area = list[i].area;
+    _here = list[i].key;
+    double w = MIN(NSWidth(_cardFrame),layout::widest(_area));
+    _cardFrame.size = NSMakeSize(w,w*9/16);
+    return YES;
+}
+// Icons in a pile share a display.
+- (void)joinDisplayOf:(Preview *)other {
+    [self moveTo:Place{other.here, NSZeroRect, other.area, 0}];
+    _home = other.home;
+}
+// Whether another display adjoins this one past its left (-1) or right (1) edge,
+// at the given height. Pushing a preview that way moves it there instead of away.
+- (BOOL)displayBeyond:(int)side at:(double)y {
+    std::vector<Place> list = places();
+    for (const Place &place : list) {
+        if (![place.key isEqualToString:_here]) continue;
+        double x = side < 0 ? NSMinX(place.frame)-1 : NSMaxX(place.frame)+1;
+        return layout::screenAt(frames(list),NSMakePoint(x,y)) >= 0;
+    }
+    return NO;
+}
 - (void)save {
     if (instant) return;
     [NSUserDefaults.standardUserDefaults setObject:NSStringFromRect(_cardFrame) forKey:[self key:@"frame"]];
     [NSUserDefaults.standardUserDefaults setInteger:_mode forKey:[self key:@"mode"]];
     [NSUserDefaults.standardUserDefaults setBool:_cornered forKey:[self key:@"cornered"]];
+    [NSUserDefaults.standardUserDefaults setObject:NSStringFromRect(_area) forKey:[self key:@"area"]];
+    if (_home) [NSUserDefaults.standardUserDefaults setObject:_home forKey:[self key:@"display"]];
     // The icon behind saves the pile's place, not its own offset one, so a relaunch doesn't drift.
     BOOL piled = _mode == Icon && _peer.isIcon;
     NSRect icon = piled && _behind ? _peer.iconFrame : _iconFrame;
@@ -543,6 +643,7 @@ struct Track {
 // Tuck in behind the other icon, so collapsed previews are always in one place.
 - (void)pileUnder:(Preview *)front {
     [self finishTransition];
+    [self joinDisplayOf:front];
     _behind = YES;
     front.behind = NO;
     _iconFrame = layout::behind(front.iconFrame,_area);
@@ -578,6 +679,7 @@ struct Track {
     if (!other.isIcon) return;
     [other finishTransition];
     [other stopMotion];
+    [other joinDisplayOf:self];
     _behind = NO;
     other.behind = YES;
     other.iconFrame = layout::behind(_iconFrame,_area);
@@ -612,8 +714,18 @@ struct Track {
 // Command is held.
 - (void)droppedWithVelocity:(NSPoint)velocity moved:(NSPoint)moved free:(BOOL)free {
     NSRect here = self.shown;
+    // A throw that would carry the preview onto another display lands there.
+    if (!free && hypot(velocity.x,velocity.y) >= layout::intentSpeed) {
+        CGPoint p = layout::projection(velocity);
+        [self enterDisplayAt:NSMakePoint(NSMidX(here)+p.x,NSMidY(here)+p.y)];
+    }
+    // Across displays, only a fling picks the corner, not the distance travelled.
+    if (![_here isEqualToString:_grabbedOn]) moved = NSZeroPoint;
+    _home = _here;
+    int tucked = free ? 0 : layout::tuck(here,velocity,_area);
+    if (tucked && [self displayBeyond:tucked at:NSMidY(here)]) tucked = 0;
     if (_mode == Card && !free) {
-        int side = layout::tuck(here,velocity,_area);
+        int side = tucked;
         if (side) {
             NSRect corner = layout::aim(here,velocity,_area);
             corner.origin.x = side < 0 ? NSMinX(_area)+layout::margin : NSMaxX(_area)-layout::margin-NSWidth(here);
@@ -625,7 +737,7 @@ struct Track {
         }
     }
     // Pushed off the side, an icon (with the pile) goes away; it comes back in that corner.
-    if (_mode == Icon && !free && layout::tuck(here,velocity,_area)) {
+    if (_mode == Icon && !free && tucked) {
         _iconFrame = layout::snap(layout::fit(here,_area),_area);
         _cornered = YES;
         if (_peer.isIcon) [_peer show:Hidden];
@@ -757,7 +869,10 @@ struct Track {
     }
     // Icons never scatter: a second icon joins the first one's pile, in front.
     BOOL pile = mode == Icon && !wasIcon && _peer.isIcon;
-    if (pile) _iconFrame = _peer.iconFrame;
+    if (pile) {
+        [self joinDisplayOf:_peer];
+        _iconFrame = _peer.iconFrame;
+    }
     else if (mode == Icon && !_peer.isIcon) _iconFrame = layout::avoid(_iconFrame,_peer.occupied,_area);
     NSRect frame = mode == Card ? _cardFrame : _iconFrame;
     [_panel invalidateCursorRectsForView:_panel.contentView];
@@ -777,12 +892,15 @@ struct Track {
     if (pile) [_peer pileUnder:self];
     [_panel display];
 }
+// Displays were connected, removed or rearranged: go back to the remembered
+// display if it is there, or to the same corner of the main display if not.
 - (void)updateScreen:(NSScreen *)screen {
-    _area = screen.visibleFrame;
+    (void)screen;
+    [self finishTransition];
+    [self moveTo:self.homePlace];
     double w = MIN(_cardFrame.size.width, MIN(_area.size.width,_area.size.height*16/9));
     _cardFrame.size = NSMakeSize(w,w*9/16);
     _cardFrame = layout::fit(_cardFrame,_area);
-    [self finishTransition];
     NSRect icon = _iconFrame;
     _iconFrame = NSZeroRect;
     if (_mode == Hidden) return;
@@ -791,8 +909,11 @@ struct Track {
     if (_mode == Icon && !NSIsEmptyRect(icon)) _iconFrame = layout::fit(icon,_area);
     else _iconFrame = layout::swapSize(_cardFrame,NSMakeSize(layout::iconSize,layout::iconSize),_area);
     if (_mode == Icon && _peer.isIcon) {
-        if (_behind) _iconFrame = layout::behind(_peer.iconFrame,_area);
-        else if (_peer.behind) {
+        if (_behind) {
+            [self joinDisplayOf:_peer];
+            _iconFrame = layout::behind(_peer.iconFrame,_area);
+        } else if (_peer.behind) {
+            [_peer joinDisplayOf:self];
             _peer.iconFrame = layout::behind(_iconFrame,_area);
             [_peer place:_peer.iconFrame];
         }
@@ -861,6 +982,66 @@ struct Track {
     NSRect r = self.shown, a = NSInsetRect(_area,layout::margin,layout::margin);
     return (fabs(NSMinX(r)-NSMinX(a)) < .01 || fabs(NSMaxX(r)-NSMaxX(a)) < .01) &&
            (fabs(NSMinY(r)-NSMinY(a)) < .01 || fabs(NSMaxY(r)-NSMaxY(a)) < .01);
+}
++ (void)setPrivateDisplays:(NSArray<NSNumber *> *)displays {
+    privateDisplays.clear();
+    for (NSNumber *display in displays) privateDisplays.push_back(display.unsignedIntValue);
+}
+// Moving between displays, with a second display to the right of the main one.
+- (BOOL)testDisplays {
+    InstantScope scope;
+    if (_panel.visible || privateDisplays.empty()) return NO;
+    std::vector<Place> real = places();
+    for (const Place &place : real)
+        if (std::find(privateDisplays.begin(),privateDisplays.end(),place.display) != privateDisplays.end()) return NO;
+    const Place main = real.front();
+    const CGRect frame = CGRectMake(NSMaxX(main.frame),NSMinY(main.frame),1280,800);
+    const Place external{@"external", frame, CGRectMake(NSMinX(frame),NSMinY(frame),1280,775), 0};
+    const std::vector<Place> both{main, external}, mainOnly{main};
+    struct Restore { ~Restore() { testPlaces = nullptr; } } restore;
+    testPlaces = &both;
+    _home = nil;
+    [self moveTo:main];
+    [self resetFrame];
+    [self show:Card];
+    const double m = layout::margin;
+    auto cornered = [&](NSRect area, BOOL right, BOOL top) {
+        NSRect r = self.shown;
+        return NSContainsRect(area,r) && (right ? NSMaxX(r) == NSMaxX(area)-m : NSMinX(r) == NSMinX(area)+m) &&
+               (top ? NSMaxY(r) == NSMaxY(area)-m : NSMinY(r) == NSMinY(area)+m);
+    };
+    // Dropped on the other display's lower left, it settles in that corner there, however far it travelled.
+    NSRect start = self.shown;
+    NSPoint grab = NSMakePoint(NSWidth(start)/2+pad,NSHeight(start)/2+pad);
+    [self dragFrom:grab by:NSMakePoint(NSMinX(frame)+240-NSMidX(start),NSMinY(frame)+160-NSMidY(start))];
+    BOOL ok = cornered(external.area,NO,NO) && [_home isEqualToString:@"external"];
+    if (!ok) NSLog(@"Drag to display failed: %@", NSStringFromRect(self.shown));
+    // The display is removed: the card goes to the same corner of the main display,
+    // and comes back when the display does.
+    testPlaces = &mainOnly;
+    [self updateScreen:nil];
+    BOOL fellBack = cornered(main.area,NO,NO) && [_home isEqualToString:@"external"];
+    testPlaces = &both;
+    [self updateScreen:nil];
+    BOOL returned = cornered(external.area,NO,NO);
+    if (!fellBack || !returned) NSLog(@"Display removal failed: %d %d %@", fellBack, returned, NSStringFromRect(self.shown));
+    // Collapsed there, the icon stays on that display.
+    [self show:Icon];
+    BOOL icon = NSContainsRect(external.area,self.shown) && self.inCorner;
+    [self show:Card];
+    // A fast fling to the left carries it back to the main display.
+    [self throwFrom:grab by:NSMakePoint(-200,0) over:.05 flags:0];
+    BOOL thrown = NSContainsRect(main.area,self.shown) && self.inCorner && [_home isEqualToString:main.key];
+    // Pushed past an edge with no display beyond, it still tucks away as an icon.
+    [self dragFrom:grab by:NSMakePoint(NSMinX(main.area)-NSMinX(self.shown)-.8*NSWidth(self.shown),0)];
+    BOOL tucked = _mode == Icon && NSContainsRect(main.area,self.shown);
+    if (!icon || !thrown || !tucked) NSLog(@"Display moves failed: %d %d %d %@", icon, thrown, tucked, NSStringFromRect(self.shown));
+    [self show:Hidden];
+    testPlaces = nullptr;
+    _home = nil;
+    [self moveTo:main];
+    [self resetFrame];
+    return ok && fellBack && returned && icon && thrown && tucked && !_panel.visible;
 }
 - (BOOL)isAbove:(Preview *)other {
     NSArray<NSNumber *> *order = [NSWindow windowNumbersWithOptions:0];

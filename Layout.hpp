@@ -2,6 +2,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace layout {
 constexpr double iconSize = 48;
@@ -42,6 +43,29 @@ inline CGRect snap(CGRect rect, CGRect area) {
     rect.origin.x = right ? CGRectGetMaxX(area) - margin - rect.size.width : CGRectGetMinX(area) + margin;
     rect.origin.y = top ? CGRectGetMaxY(area) - margin - rect.size.height : CGRectGetMinY(area) + margin;
     return fit(rect, area);
+}
+// Displays: frames in global coordinates, the main display first.
+// The index of the display whose frame holds the point, or -1 between displays.
+inline int screenAt(const std::vector<CGRect> &frames, CGPoint p) {
+    for (size_t i = 0; i < frames.size(); i++)
+        if (CGRectContainsPoint(frames[i], p)) return (int)i;
+    return -1;
+}
+// The largest 16:9 card width that fits in the area with a margin all round.
+inline double widest(CGRect area) {
+    return std::min(area.size.width, area.size.height*16/9) - 2*margin;
+}
+// The same place on another display: the same corner for a preview that sits
+// in one, otherwise the same relative position. The size shrinks to fit.
+inline CGRect moveBetween(CGRect rect, CGRect from, CGRect to, bool cornered) {
+    const double w = std::min(rect.size.width, std::max(1., widest(to)));
+    const double h = rect.size.height * w / rect.size.width;
+    auto share = [](double v, double lo, double len) { return len > 0 ? std::clamp((v-lo)/len, 0., 1.) : .5; };
+    const double fx = share(CGRectGetMidX(rect), CGRectGetMinX(from), CGRectGetWidth(from));
+    const double fy = share(CGRectGetMidY(rect), CGRectGetMinY(from), CGRectGetHeight(from));
+    CGRect moved = CGRectMake(CGRectGetMinX(to) + fx*CGRectGetWidth(to) - w/2,
+                              CGRectGetMinY(to) + fy*CGRectGetHeight(to) - h/2, w, h);
+    return cornered ? snap(moved, to) : fit(moved, to);
 }
 // Stack next to another preview that already holds the same corner: above or
 // below, or beside it when neither fits on screen.

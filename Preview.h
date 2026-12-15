@@ -18,6 +18,9 @@
 // Brings back the preview as it was when the app last quit.
 - (void)restore;
 - (BOOL)testModes;
+- (BOOL)testDisplays;
+// Parachute's own virtual displays, where a preview must never go.
++ (void)setPrivateDisplays:(NSArray<NSNumber *> *)displays;
 + (BOOL)testLayout;
 - (void)close;
 @end
