@@ -19,5 +19,7 @@
 - (void)restore;
 - (BOOL)testModes;
 + (BOOL)testLayout;
+// The menu bar icon's place on screen, where previews come from and go back to.
++ (void)setOrigin:(NSRect (^)(void))origin;
 - (void)close;
 @end

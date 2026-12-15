@@ -29,6 +29,7 @@ struct InstantScope {
     InstantScope() { instant = YES; }
     ~InstantScope() { instant = old; }
 };
+static NSRect (^origin)(void);
 static BOOL reduceMotion() { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
 static NSCursor *resizeCursor(BOOL left, BOOL right, BOOL bottom, BOOL top) {
     if (@available(macOS 15.0, *)) {
@@ -65,6 +66,8 @@ static NSCursor *resizeCursor(BOOL left, BOOL right, BOOL bottom, BOOL top) {
 // Whether the card was last settled into a corner rather than placed freely.
 @property BOOL cornered;
 @property BOOL behind;
+// Travelling to or from the menu bar, with the controls kept hidden.
+@property BOOL travelling;
 - (void)show:(Mode)mode;
 - (NSRect)shown;
 - (void)place:(NSRect)frame;
@@ -385,6 +388,19 @@ struct Track {
 - (void)foldCard:(id)sender { [self show:Icon]; }
 - (void)hideCard:(id)sender { [self show:Hidden]; }
 - (NSRect)shown { return NSInsetRect(_panel.frame,pad,pad); }
++ (void)setOrigin:(NSRect (^)(void))block { origin = [block copy]; }
+// Where the preview leaves from and returns to, or empty when the menu bar icon
+// isn't on the preview's screen (another display, or a hidden menu bar).
+- (NSRect)departure:(NSRect)frame {
+    NSRect button = origin ? origin() : NSZeroRect;
+    if (NSIsEmptyRect(button) || NSIsEmptyRect(frame)) return NSZeroRect;
+    for (NSScreen *screen in NSScreen.screens) {
+        if (!NSPointInRect(NSMakePoint(NSMidX(button),NSMidY(button)),screen.frame)) continue;
+        if (!NSIntersectsRect(screen.visibleFrame,_area)) return NSZeroRect;
+        return layout::departure(frame,button,screen.frame);
+    }
+    return NSZeroRect;
+}
 - (void)place:(NSRect)frame {
     [_panel setFrame:NSInsetRect(frame,-pad,-pad) display:YES];
     [self updateCorners];
@@ -409,6 +425,7 @@ struct Track {
     [_motion invalidate];
     _motion = nil;
     _finishMotion = nil;
+    _travelling = NO;
 }
 - (void)finishTransition {
     void (^finish)(void) = _finishMotion;
@@ -439,23 +456,24 @@ struct Track {
     double v0 = d2 > 1 ? MIN(MAX((velocity.x*px+velocity.y*py)/d2,0.),40.) : 0;
     double fromAlpha = _panel.alphaValue, fromIcon = self.iconness;
     double duration = alpha > fromAlpha ? .15 : .2;
-    void (^apply)(double) = ^(double p) {
+    void (^apply)(double,double) = ^(double p, double fade) {
         double q = MIN(MAX(p,0.),1.);
         [self place:layout::lerp(from,frame,p)];
-        self.panel.alphaValue = fromAlpha + (alpha-fromAlpha)*q;
+        self.panel.alphaValue = fromAlpha + (alpha-fromAlpha)*fade;
         [self morph:fromIcon + (icon-fromIcon)*q];
         [self.panel invalidateShadow];
     };
     if (instant) {
-        apply(1);
+        apply(1,1);
         if (done) done();
         return;
     }
     double distance = MAX(MAX(fabs(NSMinX(frame)-NSMinX(from)),fabs(NSMinY(frame)-NSMinY(from))),
                           MAX(fabs(NSWidth(frame)-NSWidth(from)),fabs(NSHeight(frame)-NSHeight(from))));
     CFTimeInterval began = CACurrentMediaTime();
-    if (!spring) _finishMotion = ^{
-        apply(1);
+    // A click completes anything that appears or disappears; a move keeps running until a drag starts.
+    if (!spring || alpha != fromAlpha) _finishMotion = ^{
+        apply(1,1);
         if (done) done();
     };
     __weak Preview *weakSelf = self;
@@ -465,7 +483,9 @@ struct Track {
         BOOL settled = spring ? t > .9 || (t > .1 && fabs(1-p)*distance < .25) : t >= duration;
         Preview *strong = weakSelf;
         if (!strong) { [timer invalidate]; return; }
-        apply(settled ? 1 : p);
+        // The fade keeps its own time, so a spring still finishes appearing in 0.15 s.
+        double fade = spring ? layout::easeOut(t/duration) : p;
+        apply(settled ? 1 : p, settled ? 1 : fade);
         if (!settled) return;
         [timer invalidate];
         if (strong.motion == timer) [strong stopMotion];
@@ -475,7 +495,7 @@ struct Track {
 }
 - (void)fadeControls:(BOOL)visible {
     if (!_fold) return;
-    if (visible && _mode == Hidden) return;
+    if (visible && (_mode == Hidden || _travelling)) return;
     BOOL icon = _mode == Icon;
     // The close mark sits on the outer edge, away from the icon peeking out behind,
     // and the camera name on the other edge, with the mark nudged away from it.
@@ -740,7 +760,8 @@ struct Track {
             [_panel orderOut:nil];
             return;
         }
-        [self animateTo:layout::scaled(self.shown,.9) alpha:0 icon:self.iconness spring:NO done:^{
+        NSRect home = [self departure:self.shown];
+        [self animateTo:NSIsEmptyRect(home) ? layout::scaled(self.shown,.9) : home alpha:0 icon:self.iconness spring:NO done:^{
             [self.camera showPreviewIn:nil];
             [self.panel orderOut:nil];
             self.panel.alphaValue = 1;
@@ -762,18 +783,24 @@ struct Track {
     NSRect frame = mode == Card ? _cardFrame : _iconFrame;
     [_panel invalidateCursorRectsForView:_panel.contentView];
     if (mode == Card) [_peer yieldTo:frame];
+    // Coming out of the menu bar icon shows where the preview lives; without one in view
+    // it grows in from slightly smaller where it will rest.
+    NSRect home = wasVisible ? NSZeroRect : [self departure:frame];
     if (!wasVisible) {
-        // Grow in from slightly smaller while fading in.
-        [self place:layout::scaled(frame,.9)];
+        [self place:NSIsEmptyRect(home) ? layout::scaled(frame,.9) : home];
         _panel.alphaValue = 0;
         [self morph:mode == Icon];
         [_panel orderFrontRegardless];
     }
-    [self animateTo:frame alpha:1 icon:mode == Icon spring:NO done:^{
+    BOOL travel = !NSIsEmptyRect(home);
+    [self animateTo:frame alpha:1 icon:mode == Icon spring:travel done:^{
+        // The controls held back while travelling show up once it rests under the pointer.
+        if (travel && NSPointInRect(NSEvent.mouseLocation,self.panel.frame)) [self fadeControls:YES];
         if (self.mode != mode) return;
         self.card.hidden = mode == Icon;
         if (mode == Icon) [self.camera showPreviewIn:nil];
     }];
+    if (travel && _motion) _travelling = YES;
     if (pile) [_peer pileUnder:self];
     [_panel display];
 }
@@ -886,6 +913,12 @@ struct Track {
     // Fast enough is enough, however short; drift on the other axis is ignored.
     CGRect fast = layout::aim(card,CGPointMake(-500,90),area,CGPointMake(-8,30));
     if (CGRectGetMinX(fast) != layout::margin || CGRectGetMinY(fast) != layout::margin) return NO;
+    // A preview leaves from just under the menu bar icon, in its own shape, and stays on screen.
+    CGRect screen = CGRectMake(0,0,1000,724), button = CGRectMake(900,700,32,24);
+    CGRect from = layout::departure(card,button,screen);
+    if (CGRectGetWidth(from) != 32 || CGRectGetHeight(from) != 18 || CGRectGetMaxY(from) != 700 ||
+        CGRectGetMidX(from) != 916) return NO;
+    if (CGRectGetMaxX(layout::departure(card,CGRectMake(990,700,32,24),screen)) != 1000) return NO;
     // Pushing past an edge resists and stops at half the width.
     CGRect pushed = layout::fitLoose(CGRectOffset(card,1000,0),area);
     if (CGRectGetMaxX(pushed) != 1000+160 || CGRectGetMinY(pushed) != 100) return NO;
