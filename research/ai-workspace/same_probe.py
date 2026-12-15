@@ -100,7 +100,7 @@ def fixture_trial(out, trial):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
-    parser.add_argument("suite", choices=("mouse", "ax", "fixture", "drag-sweep"))
+    parser.add_argument("suite", choices=("mouse", "ax", "fixture", "drag-sweep", "wheel-sweep"))
     parser.add_argument("--isolated-synthetic-vm", action="store_true", required=True)
     args = parser.parse_args()
     args.out.mkdir()
@@ -112,6 +112,8 @@ def main():
     else:
         if args.suite == "drag-sweep":
             cases = [("raw-enter-tablet-drag", ("raw", 3, "enter-tablet", "drag"))]
+        elif args.suite == "wheel-sweep":
+            cases = [("phased-wheel", ("sky", 2, "wheel-phase", "scroll"))]
         elif args.suite == "mouse":
             cases = [(f"{n}-{op}", (n, m, v, op)) for n, m, v in MOUSE
                      for op in (("drag", "scroll", "right", "link") if n in ("cg", "sky", "raw") else ("drag",))]
@@ -120,7 +122,7 @@ def main():
             cases += [(f"ax-{op}", ("ax", 0, "", op)) for op in ("value", "selected", "replace", "insert", "submit", "reload", "cancel")]
         run = chrome_trial
     for name, case in cases:
-        for i in range(1, 4):
+        for i in range(1, 3 if args.suite == "wheel-sweep" else 4):
             out = args.out / name / str(i)
             out.mkdir(parents=True)
             try:
@@ -128,7 +130,7 @@ def main():
             except (ValueError, OSError, RuntimeError, sp.SubprocessError) as e:
                 result = {"error": str(e)}
             finally:
-                if args.suite == "drag-sweep" and (out / "profile").is_dir():
+                if args.suite in ("drag-sweep", "wheel-sweep") and (out / "profile").is_dir():
                     shutil.rmtree(out / "profile")
             (out / "result.json").write_text(json.dumps(result) + "\n")
             print(name, i, {k: v for k, v in result.items() if k not in ("events", "aEvents", "bEvents")}, flush=True)

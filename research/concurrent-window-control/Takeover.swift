@@ -579,6 +579,58 @@ struct Takeover {
             _ = skyMove(UInt32(id), start.origin, symbol: "SLSMoveWindow")
             return
         }
+        if args.first == "observe-ime", args.count == 2, let pid = Int32(args[1]), let pair = ChromePair(pid) {
+            var observer: AXObserver?
+            guard AXObserverCreate(pid, { _, node, name, _ in
+                emit("focus-notice", ["name": name as String, "role": attr("AXRole", of: node) ?? "",
+                                      "title": attr("AXTitle", of: node) ?? ""])
+            }, &observer) == .success, let observer else { exit(4) }
+            let statuses = ["AXFocusedUIElementChanged", "AXFocusedWindowChanged"].map {
+                AXObserverAddNotification(observer, pair.app, $0 as CFString, nil).rawValue
+            }
+            let center = DistributedNotificationCenter.default()
+            let names = ["NSTextInputContextKeyboardSelectionDidChangeNotification",
+                         "com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged"]
+            let tokens = names.map { name in
+                center.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { note in
+                    emit("distributed-notice", ["name": note.name.rawValue])
+                }
+            }
+            defer { tokens.forEach { center.removeObserver($0) } }
+            CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+            emit("observer-ready", ["statuses": statuses])
+            try? await Task.sleep(for: .seconds(9))
+            return
+        }
+        if args.count == 3, args[0] == "placement-menu", let pid = Int32(args[1]), let pair = ChromePair(pid),
+           let aWindow = pair.window(titleA), let a = pair.windowID(aWindow), front() == pid,
+           let focused = focusedWindow(pair.app), CFEqual(focused, aWindow) {
+            let new = args[2] == "new"
+            guard new || args[2] == "restore" else { exit(2) }
+            guard let bar = ax(pair.app, "AXMenuBar"), CFGetTypeID(bar) == AXUIElementGetTypeID(),
+                  let menu = element(unsafeDowncast(bar, to: AXUIElement.self), ["AXMenuBarItem"],
+                                     label: new ? "File" : "History") else { exit(4) }
+            let labels = new ? ["New Window"] : ["Reopen Closed Window", "Reopen Closed Tab", "Restore Window"]
+            guard let item = labels.lazy.compactMap({ element(menu, ["AXMenuItem"], label: $0) }).first else {
+                let children = (ax(menu, "AXChildren") as? [AXUIElement] ?? []).flatMap {
+                    ax($0, "AXChildren") as? [AXUIElement] ?? []
+                }
+                emit("menu-inventory", ["titles": children.compactMap { attr("AXTitle", of: $0) }])
+                exit(4)
+            }
+            let old = Set(windows().filter { $0[kCGWindowOwnerPID as String] as? Int32 == pid }
+                .compactMap { $0[kCGWindowNumber as String] as? Int })
+            let status = perform("AXPress", item)
+            try? await Task.sleep(for: .milliseconds(420))
+            let added = windows().filter {
+                $0[kCGWindowOwnerPID as String] as? Int32 == pid && $0[kCGWindowLayer as String] as? Int == 0
+                && !old.contains($0[kCGWindowNumber as String] as? Int ?? -1)
+            }
+            emit("menu-result", ["status": status.rawValue, "newBounds": added.compactMap(cgRect).map { [$0.minX,$0.minY,$0.width,$0.height] },
+                                 "aStillFocused": focusedWindow(pair.app).map { CFEqual($0, aWindow) } ?? false,
+                                 "a": a])
+            return
+        }
         guard args.count >= 2, let pid = Int32(args[1]), let pair = ChromePair(pid),
               let aWindow = pair.window(titleA), let bWindow = pair.window(titleB) else {
             emit("refused", ["reason": "requires Chrome AX and two unique Parachute fixture windows"])
@@ -588,7 +640,7 @@ struct Takeover {
             guard let screen = NSScreen.screens.first, screen.frame.width >= 1450 else { exit(3) }
             let primary = CGDisplayBounds(CGMainDisplayID())
             let wideA = args.count == 3 && args[2] == "cover"
-            for (window, x, size) in [(bWindow, 790.0, CGSize(width: 700, height: 650)),
+            for (window, x, size) in [(bWindow, 790.0, CGSize(width: wideA ? 630 : 700, height: wideA ? 535 : 650)),
                                       (aWindow, 40.0, CGSize(width: wideA ? 800 : 700, height: wideA ? 730 : 650))] {
                 let size = resize(window, size)
                 usleep(250_000)
@@ -616,6 +668,29 @@ struct Takeover {
             exit(3)
         }
         switch args[0] {
+        case "sweep-move":
+            guard args.count == 4, let display = UInt32(args[2]), display != CGMainDisplayID(),
+                  CGDisplayIsActive(display) != 0, pair.humanFocus(a, b),
+                  let initial = rect(bWindow), let human = rect(aWindow), human.contains(initial) else { exit(4) }
+            let bounds = CGDisplayBounds(display)
+            let method = args[3]
+            guard ["ax", "sls", "straddle"].contains(method) else { exit(2) }
+            let left = bounds.midX < human.midX
+            let x = method == "straddle" ? (left ? bounds.maxX - initial.width * 0.25 : bounds.minX - initial.width * 0.75)
+                : bounds.minX + 10
+            let target = CGPoint(x: x, y: bounds.minY + 35)
+            let spaces = skyWindowSpaces(UInt32(b)) ?? []
+            let status = method == "sls" ? skyMove(UInt32(b), target, symbol: "SLSMoveWindow") ?? -1
+                : position(bWindow, target).rawValue
+            try? await Task.sleep(for: .milliseconds(350))
+            guard let actual = windowFrame(b, pid: pid, includeOffscreen: true) else { exit(4) }
+            let overlap = actual.intersection(bounds)
+            let fraction = overlap.isNull ? 0 : overlap.width * overlap.height / (actual.width * actual.height)
+            emit("sweep-move", ["status": status, "virtualFraction": fraction, "beforeSpaces": spaces,
+                                "afterSpaces": skyWindowSpaces(UInt32(b)) ?? [], "aFocused": pair.humanFocus(a, b)])
+        case "close-fixture-b":
+            guard let button = ax(bWindow, "AXCloseButton"), CFGetTypeID(button) == AXUIElementGetTypeID(),
+                  perform("AXPress", unsafeDowncast(button, to: AXUIElement.self)) == .success else { exit(4) }
         case "mirror-panel":
             guard (3...4).contains(args.count), args[2] == "\(b)", pair.humanFocus(a, b),
                   CGPreflightScreenCaptureAccess(), NSApplication.shared.setActivationPolicy(.accessory) else { exit(4) }
@@ -635,8 +710,17 @@ struct Takeover {
             let frame = CGRect(origin: desired, size: CGSize(width: size.x, height: size.y))
             guard restore(pair, b, bWindow, frame) else { exit(4) }
         case "place-behind":
-            guard args.count == 3, ["occluded", "offscreen"].contains(args[2]), NSScreen.screens.count == 1,
-                  pair.humanFocus(a, b), let aFrame = rect(aWindow) else { exit(4) }
+            guard args.count == 3, ["occluded", "offscreen"].contains(args[2]),
+                  args[2] == "occluded" || NSScreen.screens.count == 1,
+                  let aFrame = rect(aWindow) else { exit(4) }
+            if !pair.humanFocus(a, b), args[2] == "occluded", front() == pid {
+                _ = perform("AXRaise", aWindow)
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            guard pair.humanFocus(a, b) else {
+                emit("behind-preflight", pair.state(a, b))
+                exit(4)
+            }
             let bounds = CGDisplayBounds(CGMainDisplayID())
             let occlude = args[2] == "occluded"
             let destination = occlude ? CGPoint(x: aFrame.minX + 20, y: aFrame.minY + 20)
@@ -686,6 +770,7 @@ struct Takeover {
             let deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 10_000_000_000
             while clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline {
                 var state = pair.state(a, b)
+                state["aFrame"] = rect(aWindow).map { [$0.minX, $0.minY, $0.width, $0.height] } ?? []
                 if let otherPID, let otherID {
                     state["aFocused"] = fixtureAIsKey(otherPID, otherID, b)
                     state["z"] = topAmong([otherID, b])
@@ -933,17 +1018,16 @@ struct Takeover {
             let list = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
             guard let window = list.windows.first(where: { Int($0.windowID) == b && $0.owningApplication?.processID == pid }),
                   let screen = list.displays.first(where: { $0.displayID == display }),
-                  screen.frame.contains(window.frame) else { emit("fresh-error", ["reason": "target not within capture display"]); exit(4) }
+                  screen.frame.intersects(window.frame) else { emit("fresh-error", ["reason": "target not on capture display"]); exit(4) }
             for (mode, filter) in [("window", SCContentFilter(desktopIndependentWindow: window)),
                                    ("display", SCContentFilter(display: screen, including: [window]))] {
                 let config = SCStreamConfiguration()
                 config.showsCursor = false
                 config.ignoreShadowsSingleWindow = true
-                if mode == "display" {
-                    config.sourceRect = window.frame.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
-                }
-                config.width = Int(window.frame.width)
-                config.height = Int(window.frame.height)
+                let region = mode == "display" ? screen.frame.intersection(window.frame) : window.frame
+                if mode == "display" { config.sourceRect = region.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY) }
+                config.width = Int(region.width)
+                config.height = Int(region.height)
                 let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
                 let marker = CGRect(x: 8, y: image.height - 30, width: 38, height: 18)
                 let clock = CGRect(x: image.width - 116, y: image.height - 28, width: 108, height: 24)
@@ -957,7 +1041,8 @@ struct Takeover {
                     bitmap.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
                     return SHA256.hash(data: Data(bytes: bytes, count: bitmap.bytesPerRow * bitmap.height)).description
                 }
-                emit("fresh-capture", ["mode": mode, "marker": hash(marker), "clock": hash(clock)])
+                emit("fresh-capture", ["mode": mode, "marker": hash(marker), "clock": hash(clock),
+                                       "width": image.width, "height": image.height])
             }
         } catch {
             emit("fresh-error", ["error": String(describing: error)])
@@ -1311,20 +1396,51 @@ struct Takeover {
             let status = AXUIElementCopyParameterizedAttributeValue(field, "AXReplaceRangeWithText" as CFString,
                                                                     parameter, &result)
             emit("input-step", ["op": op, "status": status.rawValue, "value": attr("AXValue", of: field) ?? ""])
-        case "ax-link", "ax-link-local", "ax-link-unfocus", "ax-link-menu":
-            let label = op == "ax-link-local" ? "Fixture same tab" : "Fixture new tab"
+        case "ax-link", "ax-link-local", "ax-link-unfocus", "ax-link-menu", "ax-link-web":
+            let label = ["ax-link-local", "ax-link-web"].contains(op) ? "Fixture same tab" : "Fixture new tab"
             guard let link = element(web, ["AXLink"], label: label) else { exit(4) }
             if op == "ax-link-unfocus" {
                 let status = set("AXFocused", kCFBooleanFalse, on: link)
                 emit("link-unfocus", ["status": status.rawValue])
                 guard status == .success, pair.humanFocus(a, b) else { exit(4) }
             }
+            if op == "ax-link-web" {
+                emit("web-action-inventory", ["actions": actions(web), "linkFocusSettable": settable("AXFocused", link)])
+                guard actions(web).contains("AXPress"), settable("AXFocused", link),
+                      set("AXFocused", kCFBooleanTrue, on: link) == .success,
+                      pair.humanFocus(a, b) else { return }
+                emit("input-step", ["op": op, "status": perform("AXPress", web).rawValue])
+                return
+            }
             let action = op == "ax-link-menu" ? "AXShowMenu" : "AXPress"
             emit("input-step", ["op": op, "actions": actions(link), "status": perform(action, link).rawValue])
-        case "ax-omnibox-inventory":
+        case "ax-omnibox-inventory", "ax-omnibox-go":
             guard let window = pair.window(titleB),
                   let field = element(window, ["AXTextField"], label: "Address and search bar") else { exit(4) }
             emit("input-step", ["op": op, "settable": settable("AXValue", field), "actions": actions(field)])
+            if op == "ax-omnibox-go" {
+                guard let link = element(web, ["AXLink"], label: "Fixture same tab"),
+                      let destination = ax(link, "AXURL") else { exit(4) }
+                let url = (destination as? URL)?.absoluteString ?? destination as? String
+                guard let url, let host = URL(string: url)?.host, ["127.0.0.1", "localhost"].contains(host) else { exit(4) }
+                let status = set("AXValue", url as CFString, on: field)
+                emit("input-step", ["op": op, "status": status.rawValue, "readback": attr("AXValue", of: field) == url])
+                guard status == .success, pair.humanFocus(a, b) else { return }
+                if actions(field).contains("AXConfirm") {
+                    emit("input-step", ["op": op, "status": perform("AXConfirm", field).rawValue])
+                } else if let go = element(window, ["AXButton"], label: "Go"), actions(go).contains("AXPress") {
+                    emit("input-step", ["op": op, "status": perform("AXPress", go).rawValue])
+                } else {
+                    emit("no-omnibox-go", ["actions": actions(field)])
+                }
+            }
+        case "ax-history-back":
+            guard let window = pair.window(titleB), let back = element(window, ["AXButton"], label: "Back") else { exit(4) }
+            let enabled = (ax(back, "AXEnabled") as? Bool) == true
+            emit("history-inventory", ["enabled": enabled, "actions": actions(back)])
+            if enabled, actions(back).contains("AXPress") {
+                emit("input-step", ["op": op, "status": perform("AXPress", back).rawValue])
+            }
         case "submit", "field-confirm", "tab-focus":
             let label = ["submit": "Fixture submit", "field-confirm": "Fixture text", "tab-focus": "Fixture controlled"][op]!
             guard let target = element(web, op == "submit" ? ["AXButton"] : ["AXTextField"], label: label) else { exit(4) }

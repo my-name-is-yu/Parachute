@@ -94,6 +94,11 @@ for (const type of ["input", "change", "keydown", "click", "focusin", "focusout"
 for (const type of ["scroll", "focus", "blur", "resize"]) {
   window.addEventListener(type, event => push(type, event));
 }
+if (role === "B" && new URLSearchParams(location.search).has("seed")) {
+  history.pushState({}, "", "?role=B");
+  push("history-seeded");
+  addEventListener("popstate", () => push("history-back"));
+}
 let previous = "";
 setInterval(() => {
   const next = JSON.stringify(values());

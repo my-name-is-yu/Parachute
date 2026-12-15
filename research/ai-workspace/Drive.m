@@ -130,9 +130,10 @@ int main(int argc, const char **argv) {
         if ([op isEqual:@"route-probe"] && (!routeProbe || mode>3)) return 2;
         NSString *variant = (sameMouse || (routeProbe && argc==10)) ? @(argv[9]) : @"";
         if (sameMouse) {
-            if (mode<1 || mode>3 || ![@[@"plain",@"move",@"hover",@"tablet",@"hid-source",@"session-source",@"enter-tablet"] containsObject:variant]) return 2;
+            if (mode<1 || mode>3 || ![@[@"plain",@"move",@"hover",@"tablet",@"hid-source",@"session-source",@"enter-tablet",@"wheel-phase"] containsObject:variant]) return 2;
             op=[op substringFromIndex:5];
             if (![@[@"click",@"drag",@"scroll",@"right"] containsObject:op]) return 2;
+            if ([variant isEqual:@"wheel-phase"] && ![op isEqual:@"scroll"]) return 2;
         }
         if (routeProbe && variant.length && (mode!=3 || ![variant isEqual:@"window-focus"])) return 2;
         NSString *title = argc >= 9 ? @(argv[6]) : human ? @"Parachute Workspace Human Fixture" : @"Parachute Workspace Agent Fixture";
@@ -232,11 +233,12 @@ int main(int argc, const char **argv) {
             usleep(50000);
         }
         int64_t group = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) % 1000000000;
+        BOOL phasedWheel = [variant isEqual:@"wheel-phase"];
         NSUInteger steps = count ? count * 2 : [op isEqual:@"double"] ? 5 : [op isEqual:@"drag"] ? 5 :
-                           [op isEqual:@"scroll"] ? 2 : 3;
+                           [op isEqual:@"scroll"] && !phasedWheel ? 2 : 3;
         int status = 0;
         for (NSUInteger i = 0; i < steps; i++) {
-            if (sameMouse && i==0 && ![@[@"move",@"hover",@"enter-tablet"] containsObject:variant]) continue;
+            if (sameMouse && i==0 && !phasedWheel && ![@[@"move",@"hover",@"enter-tablet"] containsObject:variant]) continue;
             if (Front() != front || !CGRectEqualToRect(Target(pid, wid, title), box)) { status = 3; break; }
             CGEventRef e;
             CGPoint p = local;
@@ -255,9 +257,13 @@ int main(int argc, const char **argv) {
                     [unicode getCharacters:chars range:NSMakeRange(0,unicode.length)];
                     CGEventKeyboardSetUnicodeString(e,unicode.length,chars);
                 }
-            } else if ([op isEqual:@"scroll"] && i == 1) {
-                e = CGEventCreateScrollWheelEvent(source, kCGScrollEventUnitPixel, 1, scroll);
+            } else if (phasedWheel || ([op isEqual:@"scroll"] && i == 1)) {
+                e = CGEventCreateScrollWheelEvent(source, kCGScrollEventUnitPixel, 1, phasedWheel && i==2 ? 0 : scroll);
                 CGEventSetLocation(e, global);
+                if (phasedWheel) {
+                    CGEventSetIntegerValueField(e,kCGScrollWheelEventIsContinuous,1);
+                    CGEventSetIntegerValueField(e,kCGScrollWheelEventScrollPhase,1<<i);
+                }
             } else {
                 BOOL right = [op isEqual:@"right"];
                 CGEventType type = mouse[i];

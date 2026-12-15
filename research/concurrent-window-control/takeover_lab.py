@@ -21,7 +21,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path not in ("/trial?role=A", "/trial?role=B", "/trial?role=C"):
+        if self.path not in ("/trial?role=A", "/trial?role=B", "/trial?role=C", "/trial?role=B&seed=1"):
             self.send_error(404)
             return
         self.send_response(200)
@@ -305,11 +305,13 @@ def background_ax(out, pid, mode):
 
     identity = rows(out / "identify.jsonl")[-1]
     b = str(identity["b"])
-    virtual = mode == "fresh-virtual"
+    virtual = mode in ("fresh-virtual", "placement-restore")
+    move = mode in ("ax", "sls", "straddle")
+    menu = mode in ("new", "placement-restore")
     placed = {"occluded": False}
     if not virtual:
         placement = call("placement", "place-behind", pid, "occluded")
-        placed = rows(out / "placement.jsonl")[-1]
+        placed = next(iter(rows(out / "placement.jsonl")), {})
         if placement or not placed.get("occluded") or not placed.get("aFocused") or not placed.get("visibleArea"):
             raise RuntimeError(f"B not covered on the main display: {placed}")
     if call("source-before", "ime-state"):
@@ -325,13 +327,29 @@ def background_ax(out, pid, mode):
     elif mode != "editable":
         operations = [mode]
     try:
-        with child(out / "watch.jsonl", BIN, "watch", pid):
+        with ExitStack() as stack:
+            stack.enter_context(child(out / "watch.jsonl", BIN, "watch", pid))
+            if mode in ("ax-link-local", "ax-link-web", "ax-omnibox-go", "ax-history-back"):
+                log = out / "observer.jsonl"
+                stack.enter_context(child(log, BIN, "observe-ime", pid))
+                wait_for(log, lambda r: r["kind"] == "observer-ready")
             wait_for(out / "watch.jsonl", lambda r: r["aFocused"])
             if call("source-select", "ime-select", pid) or call("compose", "ime-key", pid, "compose"):
                 raise RuntimeError("IME setup refused")
             marked = wait_for(out / "page.jsonl", lambda r: r["role"] == "A" and r["kind"] == "input"
                               and r["inputType"] == "insertCompositionText" and r["human"] == "か")
-            if mode.startswith("fresh-"):
+            if move:
+                display = rows(out.parent / "display.jsonl")[-1]["did"]
+                result["move"] = call(mode, "sweep-move", pid, str(display), mode)
+                moved = rows(out / f"{mode}.jsonl")
+                if mode == "straddle" and moved and 0 < moved[-1].get("virtualFraction", 0) < .5:
+                    result["capture"] = call("straddle-capture", "fresh-capture", pid, str(display))
+            elif menu:
+                if mode == "placement-restore":
+                    result["close"] = call("close", "close-fixture-b", pid)
+                if not result.get("close"):
+                    result["menu"] = call(mode, "placement-menu", pid, "new" if mode == "new" else "restore")
+            elif mode.startswith("fresh-"):
                 display = rows(out.parent / "display.jsonl")[-1]["did"] if virtual else 0
                 for stage in ("before", "after", "later"):
                     if stage == "after":
@@ -375,7 +393,7 @@ def background_ax(out, pid, mode):
                            and r["bounds"] == marked["bounds"] and r["kind"] not in ("blur", "compositionend")
                            for r in a),
             aNativeIntact=bool(watch) and all(r["aFocused"] and all(r[k] == watch[0][k]
-                                             for k in ("x", "y", "z", "front")) for r in watch),
+                                             for k in ("x", "y", "z", "front", "aFrame")) for r in watch),
             samples=len(watch))
     last_b = max((r for r in page if r["role"] == "B"), key=lambda r: r["seq"])
     captures = [r for r in rows(out / "capture.jsonl") if r["kind"] == "behind-capture" and r["hash"] != "missing"]
@@ -397,7 +415,7 @@ def background_ax(out, pid, mode):
         raise RuntimeError("input source restoration failed; aborting suite")
 
 
-def trial(out, command, force, enhanced=False, cover=False, display=None):
+def trial(out, command, force, enhanced=False, cover=False, display=None, history=False):
     out.mkdir()
     profile = ROOT / ".work" / f"takeover-chromium-{time.monotonic_ns()}"
     flags = ["--no-first-run", "--no-default-browser-check", "--disable-background-networking",
@@ -405,8 +423,11 @@ def trial(out, command, force, enhanced=False, cover=False, display=None):
     if force:
         flags += ["--force-renderer-accessibility"]
     try:
-        with pages(out) as url, child(out / "chrome.log", CHROME, *flags, f"{url}?role=B") as chrome:
+        with pages(out) as url, child(out / "chrome.log", CHROME, *flags,
+                                      f"{url}?role=B" + ("&seed=1" if history else "")) as chrome:
             wait_for(out / "page.jsonl", lambda r: r["kind"] == "ready" and r["role"] == "B")
+            if history:
+                wait_for(out / "page.jsonl", lambda r: r["kind"] == "history-seeded")
             subprocess.run([CHROME, *flags, "--new-window", f"{url}?role=A"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True)
             wait_for(out / "page.jsonl", lambda r: r["kind"] == "ready" and r["role"] == "A")
@@ -760,7 +781,9 @@ def main():
     parser.add_argument("--shared-space", action="store_true")
     parser.add_argument("--ime", nargs="+", choices=["control", "relay"])
     parser.add_argument("--background-ax", choices=("editable", "link", "fresh-main", "fresh-virtual",
-                                                   "ax-link-local", "ax-link-unfocus", "ax-link-menu", "ax-omnibox-inventory"))
+                                                   "ax-link-local", "ax-link-unfocus", "ax-link-menu", "ax-omnibox-inventory",
+                                                   "ax-link-web", "ax-omnibox-go", "ax-history-back",
+                                                   "ax", "sls", "straddle", "new", "placement-restore"))
     parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--virtual", action="store_true")
     parser.add_argument("--experiment-active-move", action="store_true")
@@ -791,13 +814,15 @@ def main():
     if args.background_ax:
         with ExitStack() as stack:
             display = None
-            if args.background_ax == "fresh-virtual":
+            if args.background_ax in ("fresh-virtual", "ax", "sls", "straddle", "new", "placement-restore"):
                 log = args.out / "display.jsonl"
                 stack.enter_context(child(log, ROOT / ".work/takeover-display", "--persistent"))
                 display = wait_for(log, lambda r: r["kind"] == "virtual")["did"]
             for i in range(args.reps):
                 trial(args.out / f"background-ax-{i + 1}", lambda out, pid: background_ax(out, pid, args.background_ax),
-                      args.force_ax, args.runtime_ax, cover=True, display=display)
+                      args.force_ax, args.runtime_ax, cover=True,
+                      display=display if args.background_ax in ("fresh-virtual", "placement-restore") else None,
+                      history=args.background_ax == "ax-history-back")
     if args.space_moves:
         space_moves(args.out, args.space_moves, args.reps, args.runtime_ax, args.force_ax, args.shared_space)
     for method in args.ime or []:

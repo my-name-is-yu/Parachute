@@ -35,7 +35,30 @@ TextEdit の `open -n` で同じファイルを 2 PID から開き、B で保存
 - **Chrome の AX**：`AXManualAccessibility` を要求した背景試験では、3 回ともブラウザ側の AX ノードの一部は見えたが、ページの `AXWebArea` とテスト用検索ボタンを取得できなかった。外側のノードで `AXReplaceRangeWithText` が列挙されても、レンダラーから入力できる証拠にはならない。`AXInsertText`・ページ側の置換／`AXPress` は未判定。
 - **A の日本語変換中に B に Return**：別 PID の Chrome A/B では **3/3**、B の合成フォームが送信され、A は自分に Return を送るまで未確定文字を保持した。比較時点で A の前面 PID・AX フォーカス・ポインタ・窓情報に変化はなく、A の DOM blur／compositionend もなかった。計測範囲で never-steal。物理入力・瞬間的な変化・同一 PID・B の独立 IME は未検証。
 
-次の同一インスタンス試験では、既知の AX Web ノードが取得できる合成ページを陽性対照にし、同一 PID の B で `AXPress` や選択範囲付きテキスト操作が実際に DOM 状態を変えるか、A の変換・フォーカス・選択を保てるかを測る。AX が通っても Canvas や新規窓まで通るとは扱わない。一般入力については、B の窓番号が届いた後に A に振り分けられる境界を、イベントの発生源を固定して比較する。
+## 最終順位：同じインスタンスと別 PID
+
+1. **同じ PID・プロファイルで B を仮想画面に事前配置し、AX で操作**：最も要求に近い。同じ Chrome のまま、A の「か」を未確定で維持し、B のクリック・編集・送信が各 3/3。仮想画面に置いた B は SCWindow／SCDisplay の両方で持続的なマーカー変化と時計の更新を 3/3 取得。配置後の計測範囲では **never-steal**。A を戻してから変換を始めたので、配置自体の成功ではない。主画面の完全遮蔽では B の DOM だけ変わり、IME 中の画素は 0/2（別に準備失敗 1 回）。[キャプチャ比較](CAPTURE-SWEEP.md)。
+2. **同じ GUI 内の別 PID**：汎用入力ではこの経路が最も強く、合成 Chrome の Canvas ドラッグ・テキスト・スクロールと保存パネルで成功。別 PID への Return と A の変換維持は 3/3（計測範囲で **never-steal**）。ただし普段のプロファイルをそのまま使えない。`--profile-directory` では PID は分かれず、別 `user-data-dir` の APFS 複製もローカル作業を書き戻せないため製品仕様には不合格。
+3. **同じ PID の窓生成・リンク、一般入力**：新規タブを開く AX リンクは B を前面化。前面化しない同一タブ遷移でも A の変換が終わる。復元後だけ正常な **brief-steal** も不合格。AX で変更できる UI と、Canvas のように一般入力配送を要する UI は別で、後者は未実証。
+
+いずれも手製のハーネスと合成ページによる結果。実際のアプリ状態、物理入力、純正 Skydive／Codex Computer Use との互換性は未検証。指定どおり純正クライアントは VM では試さない。
+
+### 最終追試：A が「か」を変換中に B を操作
+
+| 順位 | 同一 PID の操作 | 判定 |
+|---|---|---|
+| 1 | B を約 25% だけ仮想画面にはみ出させる | **配置は never-steal 3/3**。B の Space はそのままで、A の変換・フォーカス・窓枠・窓順・前面 PID・ポインタを維持。SCWindow は 3/3 で画像取得、仮想 SCDisplay は 0/3（`-3811`）。ライブ更新も未検証のため仮想画面経路としては不完全。 |
+| 2 | 遮蔽した B を `SLSMoveWindow` で移す | 成功値でも仮想画面との重なりは 0、Space 不変。A は変換・フォーカス・配置を維持したが目的未達。 |
+| 3 | B のアドレス欄に AXValue を書く | 読み戻しは一致し A は維持。公開アクションは `AXPress`／`AXShowMenu`、Go／Confirm は見つからず、遷移なし。 |
+| 4 | B の履歴 Back ボタンを AXPress | 有効・成功値、A は維持。合成した同一ページ履歴の `popstate` は観測できず、遷移は未確認。 |
+| 5 | B のリンクに AX フォーカス→WebArea の既定アクション | リンクのフォーカス属性は設定可能だが、WebArea は `AXShowMenu`／`AXScrollToVisible` のみ。フォーカス変更自体は行わず、未成立。 |
+| 6 | 遮蔽した B を AXPosition で仮想画面へ | B は全体が移り Space も切替。A の前面 PID・枠・ポインタは同じでも B がキーになり、A の変換が終了。打ち切り。 |
+| 7 | File → New Window | 同じ PID で主画面に新規窓（`[62,122,800,730]`）。A は blur・変換終了。失敗確定のため新規窓は移動せず。 |
+| 8 | B の同一タブリンクを AXPress | 遷移先を確認。A の前面 PID・枠・窓順・ポインタ・DOM フォーカスが維持されたまま変換が終了。AX 監視は準備時の通知を受信したが、操作中に焦点変化通知・観測対象の分散通知なし。アプリ内の NSTextInputContext／TSM 文書切替は外から観測できず、原因未確定。 |
+| 9 | 仮想画面の B を閉じてメニューから復元 | History → Restore Window は B を元の仮想画面の枠（`[-1270,35,630,535]`）に戻したが、新しい B がキーになり A の変換終了。 |
+| 10 | Canvas に連続ホイールジェスチャー | SkyLight で begin/change/end を送信。A は 2/2 で変換・フォーカス・窓・ポインタを維持したが B の wheel イベント 0/2。打ち切り。 |
+
+[最終追試の生ログ](evidence/final-same-instance.tar.gz)。配置だけの成功を仮想画面全体の成功とは数えない。単発の失敗・未成立条件はそこで打ち切り、残した配置・キャプチャ対照は 3 回、Canvas は 2 回で判定した。
 
 ## 再現
 
@@ -44,6 +67,8 @@ TextEdit の `open -n` で同じファイルを 2 PID から開き、B で保存
 ```sh
 python3 profile_probe.py .work/profile-repro --isolated-synthetic-vm
 python3 workspace_probe.py .work/workspace-repro route stale shared-file ax ime-return --isolated-synthetic-vm
+python3 same_probe.py .work/wheel-repro wheel-sweep --isolated-synthetic-vm
+(cd ../concurrent-window-control && bash takeover.sh .work/straddle-repro --runtime-ax --background-ax straddle --allow-synthetic-hid --reps 3)
 ```
 
 [試行ログ](evidence/workspace-status.tar.gz)
