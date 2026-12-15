@@ -1,4 +1,5 @@
 #import "Camera.h"
+#import "Glyphs.h"
 #import "Preview.h"
 #include "Layout.hpp"
 
@@ -98,7 +99,8 @@ enum Mode { Hidden, Card, Icon };
     if (self.owner.mode != Icon) return;
     [[NSColor colorWithWhite:.11 alpha:.96] setFill];
     NSRectFill(rect);
-    [(self.owner.phone ? @"📱" : @"💻") drawAtPoint:NSMakePoint(8,7) withAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:28]}];
+    [[NSColor colorWithWhite:1 alpha:.9] setStroke];
+    glyph::draw(self.owner.phone ? glyph::Phone : glyph::Laptop, NSInsetRect(self.bounds, 11, 11));
 }
 @end
 
@@ -146,16 +148,14 @@ enum Mode { Hidden, Card, Icon };
     _card.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
     _card.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
     [surface addSubview:_card];
-    _fold = [self control:@"minus.circle.fill" title:@"Collapse to Icon" x:74 action:@selector(foldCard:)];
-    _hide = [self control:@"xmark.circle.fill" title:@"Hide" x:44 action:@selector(hideCard:)];
+    _fold = [self control:glyph::Collapse title:@"Collapse to Icon" x:74 action:@selector(foldCard:)];
+    _hide = [self control:glyph::Close title:@"Hide Preview" x:44 action:@selector(hideCard:)];
 }
-- (NSButton *)control:(NSString *)symbol title:(NSString *)title x:(double)x action:(SEL)action {
-    NSButton *button = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:title]
-        target:self action:action];
+- (NSButton *)control:(glyph::Kind)kind title:(NSString *)title x:(double)x action:(SEL)action {
+    NSButton *button = [NSButton buttonWithImage:glyph::controlImage(kind,24,title) target:self action:action];
     button.toolTip = title;
     button.bordered = NO;
-    button.contentTintColor = NSColor.whiteColor;
-    button.imageScaling = NSImageScaleProportionallyUpOrDown;
+    button.imageScaling = NSImageScaleNone;
     NSRect b = _panel.contentView.bounds;
     button.frame = NSMakeRect(b.size.width-x,b.size.height-32,24,24);
     button.autoresizingMask = NSViewMinXMargin|NSViewMinYMargin;
@@ -280,6 +280,5 @@ enum Mode { Hidden, Card, Icon };
     _camera.changed = nil;
     [_camera stop];
     [_panel orderOut:nil];
-
 }
 @end
