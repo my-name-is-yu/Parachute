@@ -180,6 +180,11 @@ int main(int argc, char **argv) {
         macItem.submenu = [NSMenu new];
         phoneItem.submenu = [NSMenu new];
         NSScreen *main = NSScreen.screens.firstObject;
+        __weak NSStatusBarButton *button = item.button;
+        [Preview setOrigin:^NSRect {
+            NSWindow *bar = button.window;
+            return bar ? [bar convertRectToScreen:[button convertRect:button.bounds toView:nil]] : NSZeroRect;
+        }];
         Preview *macPreview = [[Preview alloc] initWithDisplay:(CameraView *)macWindow.contentView screen:main menu:macItem.submenu phone:NO];
         Preview *phonePreview = [[Preview alloc] initWithDisplay:(CameraView *)phoneWindow.contentView screen:main menu:phoneItem.submenu phone:YES];
         [macPreview addPairControls:item.menu other:phonePreview];
@@ -264,6 +269,7 @@ int main(int argc, char **argv) {
         [phoneWindow orderOut:nil];
         [macPreview close];
         [phonePreview close];
+        [Preview setOrigin:nil];
         [NSStatusBar.systemStatusBar removeStatusItem:item];
         return ok ? 0 : 1;
     }

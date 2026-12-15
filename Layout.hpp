@@ -161,6 +161,14 @@ inline CGRect lerp(CGRect a, CGRect b, double p) {
 inline CGRect scaled(CGRect rect, double s) {
     return CGRectInset(rect, rect.size.width*(1-s)/2, rect.size.height*(1-s)/2);
 }
+// The preview's shape shrunk to the menu bar icon's width and hung just below it,
+// kept on the screen. A preview shown from the menu grows out of this and hides back into it.
+inline CGRect departure(CGRect frame, CGRect button, CGRect screen) {
+    double w = std::min(frame.size.width, std::max(button.size.width, 24.));
+    double h = w*frame.size.height/frame.size.width;
+    double x = std::clamp(CGRectGetMidX(button)-w/2, CGRectGetMinX(screen), CGRectGetMaxX(screen)-w);
+    return CGRectMake(x, CGRectGetMinY(button)-h, w, h);
+}
 // Keep the nearest corner anchored when switching between the card and icon.
 inline CGRect swapSize(CGRect rect, CGSize size, CGRect area) {
     if (CGRectGetMidX(rect) > CGRectGetMidX(area)) rect.origin.x += rect.size.width-size.width;
