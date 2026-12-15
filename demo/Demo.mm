@@ -364,7 +364,7 @@ int main(int argc, char **argv) {
             moveCursor(center(mac), .5);
             caption(@"Two-finger swipe left");
             wait(.4);
-            swipe(mac, NSMakePoint(-160, 30), .18);
+            swipe(mac, NSMakePoint(-260, 30), .15);
             wait(1.3);
             moveCursor(center(mac), .5);
             caption(@"Pinch out");
