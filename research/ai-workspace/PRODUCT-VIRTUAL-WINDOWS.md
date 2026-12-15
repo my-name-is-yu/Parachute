@@ -98,6 +98,39 @@ In an initial installed-build smoke check, a new TextEdit document appeared on t
 
 Evidence: `~/.devin-files/parachute-virtual-windows/auto-product-xurcp2go/`.
 
+### Post-reboot validation of the installed app
+
+Before reboot, the current build and a pre-observer build both stalled in AppKit/SkyLight initialization, before constructing the workspace. A separate window-list probe also stalled in SkyLight. After reboot, the installed `--self-test` returned exit 0 and printed `Dual display test: PASS` in all three runs, with no source change. This does not identify what originally degraded the graphics session.
+
+With one window of the target app already parked, trigger creation in that app while the separate native IME fixture A has marked text. Exposure counts are physical-display frames whose OCR contains the marker, out of the delivered complete frames scanned. The VM still reports `IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver`; samples are not continuous presentation coverage, and even zero marker frames do not rule out window chrome or missed flashes.
+
+| Target | Placement and physical marker frames (trials 1, 2) | A's front PID / key window, marked text and first responder |
+|---|---|---|
+| Finder via background folder open | 2/2 new folder IDs (654, 655) parked with retry-enabled build; 0/63, 0/64 | 1346 / 486 unchanged, marked and first responder in both |
+| TextEdit via background document open | 2/2 new document IDs (696, 697) parked; 0/63, 0/64 | 1346 / 486 unchanged, marked and first responder in both |
+| Safari via AX `File → New Window` | 2/2 new IDs (1152, 1154) parked; 2/60, 0/58 using the Start Page's Favorites label | 3296 / 981 unchanged, marked and first responder in both |
+| Native save panel attached to an already parked parent | 2/2 actual `NSSavePanel` sheets, new IDs (1116, 1120), already on virtual bounds (-1168, 169, 370, 182) at first observation; 0/65, 0/67 using Save As | 3296 / 981 unchanged, marked and first responder in both |
+
+The save result demonstrates sheet placement with a parked parent, not independent auto-parking of a modal window (the product filters these out). Earlier TextEdit save commands produced no observable sheet and are not counted. A Safari control without any parked Safari window in the workspace left both newly created windows on the physical display, even though OCR detected no Favorites label in those captures. This also shows why an OCR zero cannot prove concealment. The forced-new parked-session trials above used a distinct WindowServer ID per action and show residual exposure.
+
+### Same-PID Chrome: park an existing normal window
+
+Chrome 159.0.8154.59, disposable profile on the VM. Before each usable trial, A was AX focused with observed `compositionupdate か`, B was the existing unfocused window on physical Space 1, and both shared the same frontmost PID. For the trials that moved B, its final bounds were inside the virtual display and B changed Spaces; A stayed on Space 1. No usable trial changed the frontmost PID.
+
+| Mechanism | B moved and changed Spaces | B became AX focused | A's DOM blurred before Return | A committed before Return |
+|---|---:|---:|---:|---:|
+| AX position only | 2/2 | 2/2 | 2/2 | 2/2 |
+| AX size then position | 2/2 | 2/2 | 2/2 | 2/2 |
+| CDP `Browser.setWindowBounds` | 2/2 | 2/2 | 2/2 | 2/2 |
+| Alpha zero → `SLSMoveWindow` → reveal | 0/2 | 0/2 | 0/2 | 0/2 |
+| AX minimize → AX position → AX unminimize | 2/2 | 2/2 | 2/2 | 2/2 |
+
+Chrome's internal AppKit key state was not directly observable. The SLS calls returned success codes, but B's frame and Space remained unchanged; A's marked text committed only on intentional Return, so this is not a parking success. Setup failures with no observed composition are excluded. The minimize sequence was sampled as a whole; it does not identify which of its calls caused the focus change.
+
+The tested Chromium version's `NativeWidgetNSWindowBridge::SetBounds` calls AppKit `setFrame:display:animate:` without AX and conditionally reactivates an already-key window after crossing displays into an inactive Space. The branch's execution was not observed. The existing-window CDP result rules out an AX call as necessary for this symptom in the tested arrangement, but it does not establish whether Space, display change, or prior window ordering caused the focus change. The prior background-created CDP window preserved A in 2/2 under a different creation history. No non-AX mechanism safely parked this existing B, so there was no successful primitive to port to arbitrary apps.
+
+Evidence: `~/.devin-files/parachute-virtual-windows/post-reboot.yFUzgK/` and the sibling `post-reboot-self-test-{1,2,3}.log` files.
+
 ## Real-Mac reproduction (synthetic windows only)
 
 1. On macOS 14 or later, build and run using `make && open Parachute.app`. Open two windows of the same Chrome instance with disposable test pages: a text input for A and a changing clock plus a clickable marker for B. Keep B smaller than 1256 × 664 points.
