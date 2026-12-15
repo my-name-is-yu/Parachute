@@ -22,11 +22,11 @@ On launch, Parachute adds two 1280 × 720 displays named "Parachute Mac" and "Pa
 
 ### Cameras
 
-Open the menu bar item and choose **Mac** or **iPhone** to pick a camera. **Start Both Cameras** starts each camera when there is exactly one candidate for it. **Stop Camera** in a submenu, or **Stop Both Cameras**, clears the video on that display. If the iPhone is not listed, make sure Continuity Camera is available and open the menu again.
+The menu has one row per camera, such as "Mac — Off" or "iPhone — Live". Click a row to start that camera and click it again to stop it. A submenu to choose a device appears only when there are two or more candidates, and the camera used last is remembered. Cameras are detected from launch, so an available iPhone is already listed when you open the menu. **Start Both Cameras** starts both and becomes **Stop Both Cameras** while one is running. **Quit Parachute** (⌘Q) stops the cameras and removes the displays.
 
 ### Previews
 
-**Show Both Previews** and **Hide Both Previews** change both previews at once; each submenu also has its own controls. Drag a preview to move it and drag a corner to resize it. Hover over a preview to show its controls: collapse it to a small icon, or hide it. Click the icon to restore the preview. Positions are kept until the app quits.
+**Show Preview** shows or hides both previews at once, and **Collapse Previews** collapses both to small icons. Drag a preview to move it and drag a corner to resize it. Hover over a preview to show its controls: collapse it to a small icon, or hide it. Click the icon to restore the preview. Positions are kept until the app quits.
 
 Hiding a preview does not stop the camera. The virtual display keeps showing video, so anyone you are sharing it with can still see it. Stop the camera to stop the video.
 

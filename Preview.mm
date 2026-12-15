@@ -18,14 +18,13 @@
 
 enum Mode { Hidden, Card, Icon };
 
-@interface Preview ()
+@interface Preview () <NSMenuItemValidation>
 @property Camera *camera;
 @property(copy) NSString *sourceName;
 @property NSPanel *panel;
-@property NSMenu *menu;
 @property BOOL phone;
 @property(weak) Preview *peer;
-@property Mode mode;
+@property Mode mode, lastShown;
 @property NSRect area, cardFrame, iconFrame;
 @property CameraView *card;
 @property NSButton *fold, *hide;
@@ -113,18 +112,12 @@ enum Mode { Hidden, Card, Icon };
     _phone = phone;
     if (phone) _cardFrame.origin.y += _cardFrame.size.height + 12;
     _sourceName = display.sourceName;
-    _menu = menu;
+    _lastShown = Card;
     _camera = [[Camera alloc] initWithDisplay:display menu:menu phone:phone];
-    [_menu addItem:NSMenuItem.separatorItem];
-    NSInteger modeTag = 1;
-    for (NSString *title in @[@"Hide Preview", @"Show Preview", @"Collapse to Icon"]) {
-        NSMenuItem *entry = [_menu addItemWithTitle:title action:@selector(selectMode:) keyEquivalent:@""];
-        entry.target = self;
-        entry.tag = modeTag++;
-    }
     [self show:Hidden];
     return self;
 }
+
 - (void)createPanel {
     _panel = [[NSPanel alloc] initWithContentRect:_cardFrame
         styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
@@ -162,14 +155,13 @@ enum Mode { Hidden, Card, Icon };
     [_panel.contentView addSubview:button];
     return button;
 }
-- (void)selectMode:(NSMenuItem *)sender { [self show:(Mode)(sender.tag-1)]; }
 - (void)foldCard:(id)sender { [self show:Icon]; }
 - (void)hideCard:(id)sender { [self show:Hidden]; }
 - (void)show:(Mode)mode {
     _mode = mode;
+    if (mode != Hidden) _lastShown = mode;
     if (mode != Hidden && !_panel) [self createPanel];
     [_camera showPreviewIn:mode == Card ? _card : nil];
-    for (int i=0;i<3;i++) [_menu itemWithTag:i+1].state = mode==i ? NSControlStateValueOn : NSControlStateValueOff;
     if (mode == Hidden) { [_panel orderOut:nil]; return; }
     _card.hidden = mode == Icon;
     _fold.hidden = _hide.hidden = YES;
@@ -205,7 +197,7 @@ enum Mode { Hidden, Card, Icon };
 }
 - (BOOL)testModes {
     if (_panel.visible) return NO;
-    [self selectMode:[_menu itemWithTag:Card+1]];
+    [self show:Card];
     if (!_panel.visible || _card.hidden || _panel.keyWindow || !NSContainsRect(_area,_panel.frame)) return NO;
     if (![_camera testRenderingIn:_card]) { NSLog(@"Video test failed"); return NO; }
     NSView *view = _panel.contentView;
@@ -237,26 +229,57 @@ enum Mode { Hidden, Card, Icon };
     [_hide performClick:nil];
     return !_panel.visible;
 }
+// The menu, top to bottom: one row per camera (with its failure reason under it),
+// then the both-cameras item, then the preview items, then the app items and Quit.
 - (void)addPairControls:(NSMenu *)menu other:(Preview *)other {
     _peer = other;
-    [menu insertItemWithTitle:@"Start Both Cameras" action:@selector(startBoth:) keyEquivalent:@"" atIndex:0].target = self;
-    [menu insertItemWithTitle:@"Stop Both Cameras" action:@selector(stopBoth:) keyEquivalent:@"" atIndex:1].target = self;
-    [menu insertItem:NSMenuItem.separatorItem atIndex:2];
     [menu addItem:NSMenuItem.separatorItem];
-    [menu addItemWithTitle:@"Show Both Previews" action:@selector(showBoth:) keyEquivalent:@""].target = self;
-    [menu addItemWithTitle:@"Hide Both Previews" action:@selector(hideBoth:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Start Both Cameras" action:@selector(toggleBoth:) keyEquivalent:@""].target = self;
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItemWithTitle:@"Show Preview" action:@selector(togglePreview:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Collapse Previews" action:@selector(collapseBoth:) keyEquivalent:@""].target = self;
+}
+// Titles and check marks follow the current state each time the menu opens.
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(toggleBoth:)) {
+        BOOL running = [self anyRunning];
+        item.title = running ? @"Stop Both Cameras" : @"Start Both Cameras";
+        return running || _camera.available || _peer.camera.available;
+    }
+    if (item.action == @selector(togglePreview:))
+        item.state = [self previewShown] ? NSControlStateValueOn : NSControlStateValueOff;
+    if (item.action == @selector(collapseBoth:))
+        return _mode == Card || _peer.mode == Card;
+    return YES;
+}
+- (BOOL)anyRunning {
+    auto running = [](CameraState state) { return state == CameraState::Starting || state == CameraState::Live; };
+    return running(_camera.state) || running(_peer.camera.state);
+}
+- (BOOL)previewShown { return _mode != Hidden || _peer.mode != Hidden; }
+- (void)togglePreview:(id)sender {
+    if ([self previewShown]) [self hideBoth:sender];
+    else [self showBoth:sender];
+}
+- (void)toggleBoth:(id)sender {
+    if ([self anyRunning]) [self stopBoth:sender];
+    else [self startBoth:sender];
 }
 - (void)showBoth:(id)sender {
-    [self show:Card];
-    [self.peer show:Card];
+    [self show:_lastShown];
+    [self.peer show:self.peer.lastShown];
+}
+- (void)collapseBoth:(id)sender {
+    if (_mode == Card) [self show:Icon];
+    if (_peer.mode == Card) [self.peer show:Icon];
 }
 - (void)hideBoth:(id)sender {
     [self show:Hidden];
     [self.peer show:Hidden];
 }
 - (void)startBoth:(id)sender {
-    [_camera startOnlyDevice];
-    [self.peer.camera startOnlyDevice];
+    [_camera startPreferredDevice];
+    [self.peer.camera startPreferredDevice];
 }
 - (void)stopBoth:(id)sender {
     [_camera stop];
@@ -275,16 +298,27 @@ enum Mode { Hidden, Card, Icon };
     };
 }
 - (BOOL)testPair:(Preview *)other {
-    if (_panel || other.panel) return NO;
-    [self showBoth:nil];
+    if (_panel || other.panel || [self previewShown]) return NO;
+    NSMenuItem *toggle = [[NSMenuItem alloc] initWithTitle:@"" action:@selector(togglePreview:) keyEquivalent:@""];
+    [self togglePreview:toggle];
+    [self validateMenuItem:toggle];
+    if (toggle.state != NSControlStateValueOn) return NO;
     NSRect original = other.panel.frame;
     BOOL ok = _panel.visible && other.panel.visible && !NSIntersectsRect(original,_panel.frame);
-    [self show:Icon];
-    ok = ok && other.mode == Card && NSEqualRects(original,other.panel.frame);
+    NSMenuItem *collapse = [[NSMenuItem alloc] initWithTitle:@"" action:@selector(collapseBoth:) keyEquivalent:@""];
+    ok = ok && [self validateMenuItem:collapse];
+    [self collapseBoth:collapse];
+    ok = ok && _mode == Icon && other.mode == Icon && ![self validateMenuItem:collapse];
+    [self togglePreview:toggle];
+    [self togglePreview:toggle];
+    ok = ok && _mode == Icon && other.mode == Icon;
+    [other show:Card];
+    ok = ok && NSEqualRects(original,other.panel.frame);
     [self show:Hidden];
     ok = ok && other.panel.visible;
-    [self hideBoth:nil];
-    return ok && !_panel.visible && !other.panel.visible;
+    [self togglePreview:toggle];
+    [self validateMenuItem:toggle];
+    return ok && !_panel.visible && !other.panel.visible && toggle.state == NSControlStateValueOff;
 }
 - (void)close {
     _camera.changed = nil;

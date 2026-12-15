@@ -8,8 +8,9 @@
 @property(readonly) CameraState state;
 // Why the camera last stopped on its own; nil after a manual stop or a new start.
 @property(readonly, copy) NSString *failureReason;
+@property(readonly) BOOL available;
 - (void)showPreviewIn:(NSView *)view;
-- (void)startOnlyDevice;
+- (void)startPreferredDevice;
 - (void)stop;
 - (BOOL)testRenderingIn:(NSView *)host;
 @end
