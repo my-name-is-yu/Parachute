@@ -782,13 +782,9 @@ static NSImage *controlGlyph(BOOL close) {
 }
 // Whether this preview's window is in front of the other's on screen.
 - (BOOL)isAbove:(Preview *)other {
-    NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly,kCGNullWindowID));
-    NSUInteger mine = NSNotFound, theirs = NSNotFound;
-    for (NSUInteger i=0; i<list.count; i++) {
-        NSInteger number = [list[i][(id)kCGWindowNumber] integerValue];
-        if (number == _panel.windowNumber) mine = i;
-        if (number == other.panel.windowNumber) theirs = i;
-    }
+    NSArray<NSNumber *> *order = [NSWindow windowNumbersWithOptions:0];
+    NSUInteger mine = [order indexOfObject:@(_panel.windowNumber)], theirs = [order indexOfObject:@(other.panel.windowNumber)];
+    if (mine == NSNotFound || theirs == NSNotFound) NSLog(@"Window order unknown: %@ %ld %ld", order, (long)_panel.windowNumber, (long)other.panel.windowNumber);
     return mine != NSNotFound && theirs != NSNotFound && mine < theirs;
 }
 + (BOOL)testLayout {
