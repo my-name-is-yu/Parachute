@@ -1,5 +1,6 @@
 #import <Carbon/Carbon.h>
 #include "Cursor.hpp"
+#import "Glyphs.h"
 #import "Preview.h"
 #import "Toast.h"
 #import <AppKit/AppKit.h>
@@ -188,7 +189,8 @@ int main(int argc, char **argv) {
         [item.menu addItemWithTitle:@"Quit Parachute" action:@selector(stop:) keyEquivalent:@"q"].target = app;
         void (^update)(void) = ^{
             int count = macPreview.streaming + phonePreview.streaming;
-            item.button.title = count ? [NSString stringWithFormat:@"🪂 🟢%d", count] : @"🪂";
+            item.button.image = glyph::templateImage(count ? glyph::ParachuteLive : glyph::Parachute, 18,
+                                                     count ? @"Parachute, camera live" : @"Parachute");
         };
         [macPreview onChange:update];
         [phonePreview onChange:update];
