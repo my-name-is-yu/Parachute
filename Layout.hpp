@@ -5,7 +5,7 @@
 
 namespace layout {
 constexpr double iconSize = 48;
-constexpr double margin = 12, iconGap = 8;
+constexpr double margin = 12, pileOffset = 8;
 constexpr double smallWidth = 320, largeWidth = 560;
 inline CGRect fit(CGRect rect, CGRect area) {
     rect.origin.x = std::clamp(rect.origin.x, CGRectGetMinX(area),
@@ -46,24 +46,27 @@ inline CGRect snap(CGRect rect, CGRect area) {
     rect.origin.y = top ? CGRectGetMaxY(area) - margin - rect.size.height : CGRectGetMinY(area) + margin;
     return fit(rect, area);
 }
-// Stack next to another preview that already holds the same corner. Cards stack
-// vertically and icons sit side by side; either falls back to the other direction
-// when the first one does not fit on screen.
-inline CGRect avoid(CGRect rect, CGRect other, CGRect area, bool sideways = false) {
+// Stack next to another preview that already holds the same corner: above or
+// below, or beside it when neither fits on screen.
+inline CGRect avoid(CGRect rect, CGRect other, CGRect area) {
     if (CGRectIsEmpty(other) || !CGRectIntersectsRect(rect, other)) return rect;
     // Prefer the side toward the screen middle; take another side if that one does not fit.
-    const double gap = sideways ? iconGap : margin;
+    const double gap = margin;
     const bool top = CGRectGetMidY(rect) > CGRectGetMidY(area);
     const bool right = CGRectGetMidX(rect) > CGRectGetMidX(area);
     CGRect inward = rect, outward = rect, beside = rect;
     inward.origin.y = top ? CGRectGetMinY(other) - gap - rect.size.height : CGRectGetMaxY(other) + gap;
     outward.origin.y = top ? CGRectGetMaxY(other) + gap : CGRectGetMinY(other) - gap - rect.size.height;
     beside.origin.x = right ? CGRectGetMinX(other) - gap - rect.size.width : CGRectGetMaxX(other) + gap;
-    const CGRect order[] = {fit(sideways ? beside : inward, area), fit(sideways ? inward : outward, area),
-                            fit(sideways ? outward : beside, area)};
+    const CGRect order[] = {fit(inward, area), fit(outward, area), fit(beside, area)};
     for (const CGRect &c : order)
         if (!CGRectIntersectsRect(c, other)) return c;
     return order[0];
+}
+// Icons gather in one pile: the one behind peeks out a little toward the screen middle.
+inline CGRect behind(CGRect front, CGRect area) {
+    const bool top = CGRectGetMidY(front) > CGRectGetMidY(area);
+    return fit(CGRectOffset(front, 0, top ? -pileOffset : pileOffset), area);
 }
 // Where a thrown preview would come to rest, using the scroll view deceleration
 // rate. A throw that is mostly along one axis ignores the other axis, so a
@@ -75,10 +78,32 @@ inline CGPoint projection(CGPoint velocity) {
     else if (y > 2.5*x) velocity.x = 0;
     return CGPointMake(velocity.x*scale, velocity.y*scale);
 }
-// The corner a preview released with this velocity should settle into.
-inline CGRect aim(CGRect rect, CGPoint velocity, CGRect area) {
-    const CGPoint p = projection(velocity);
-    return snap(CGRectOffset(rect, p.x, p.y), area);
+// A gesture counts as meant along an axis once it is either fast or long enough,
+// so a short deliberate swipe still sends a preview to the next corner.
+constexpr double intentSpeed = 400, intentDistance = 40;
+// -1, 0 or 1 for each axis: the side a gesture points to, if it clearly points to one.
+inline CGPoint intent(CGPoint velocity, CGPoint moved) {
+    auto axis = [](double v, double d) {
+        if (std::fabs(v) >= intentSpeed) return v < 0 ? -1. : 1.;
+        if (std::fabs(d) >= intentDistance) return d < 0 ? -1. : 1.;
+        return 0.;
+    };
+    CGPoint side = CGPointMake(axis(velocity.x, moved.x), axis(velocity.y, moved.y));
+    // When one axis clearly dominates, drift on the other does not count.
+    const double sx = std::max(std::fabs(velocity.x)/intentSpeed, std::fabs(moved.x)/intentDistance);
+    const double sy = std::max(std::fabs(velocity.y)/intentSpeed, std::fabs(moved.y)/intentDistance);
+    if (sx > 2.5*sy) side.y = 0;
+    else if (sy > 2.5*sx) side.x = 0;
+    return side;
+}
+// The corner a preview released with this velocity, after moving this far, should
+// settle into: toward the side the gesture points to, or else the nearest one.
+inline CGRect aim(CGRect rect, CGPoint velocity, CGRect area, CGPoint moved = CGPointZero) {
+    const CGPoint p = projection(velocity), side = intent(velocity, moved);
+    CGRect to = snap(CGRectOffset(rect, p.x, p.y), area);
+    if (side.x) to.origin.x = side.x > 0 ? CGRectGetMaxX(area) - margin - rect.size.width : CGRectGetMinX(area) + margin;
+    if (side.y) to.origin.y = side.y > 0 ? CGRectGetMaxY(area) - margin - rect.size.height : CGRectGetMinY(area) + margin;
+    return fit(to, area);
 }
 // While moving, a card may be pushed past the left or right edge with resistance,
 // up to half its width, so it can be tucked away as an icon.
@@ -111,10 +136,11 @@ inline bool pulledOut(CGRect icon, CGPoint velocity, CGRect area) {
 inline double detent(double width) {
     return std::log(width/smallWidth) < std::log(largeWidth/width) ? smallWidth : largeWidth;
 }
-// Damped spring step response (SwiftUI-style response and damping fraction), 0 to 1 with overshoot.
+// Damped spring step response (SwiftUI-style response and damping fraction), 0 to 1.
 // v0 is the starting speed as a fraction of the distance per second, so a throw
 // carries straight into the settle instead of starting from rest.
-inline double spring(double t, double v0 = 0, double response = .2, double damping = .6) {
+// Nearly critically damped, so a preview glides into place without bouncing.
+inline double spring(double t, double v0 = 0, double response = .3, double damping = .92) {
     const double w = 2*M_PI/response, wd = w*std::sqrt(1-damping*damping);
     return 1 - std::exp(-damping*w*t) * (std::cos(wd*t) + (damping*w - v0)/wd*std::sin(wd*t));
 }

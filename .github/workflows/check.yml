@@ -1,0 +1,39 @@
+name: check
+on: { push: { branches: [claude/project-thread-dcj4uy] } }
+jobs:
+  check:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: make 2>&1
+      - run: perl -e 'alarm 180; exec @ARGV' ./Parachute.app/Contents/MacOS/Parachute --self-test
+      - name: Build demos
+        run: |
+          git worktree add ../before origin/claude/project-thread-xukrrk
+          make -C ../before Preview.o Camera.o
+          FW="-framework AppKit -framework CoreGraphics -framework QuartzCore -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework ImageIO"
+          clang++ -std=c++17 -fobjc-arc -mmacosx-version-min=14.0 -Wno-deprecated-declarations -I. demo/Demo.mm Preview.o Camera.o $FW -o demo-after
+          clang++ -std=c++17 -fobjc-arc -mmacosx-version-min=14.0 -Wno-deprecated-declarations -I../before demo/Demo.mm ../before/Preview.o ../before/Camera.o $FW -o demo-before
+      - name: Record
+        run: |
+          for v in before after; do
+            for s in throw tuck fingers both gather; do
+              perl -e 'alarm 60; exec @ARGV' ./demo-$v $s frames/$v-$s 2>&1 | tail -2
+            done
+            perl -e 'alarm 60; exec @ARGV' ./demo-$v setup x 2>&1 | tail -2
+            perl -e 'alarm 60; exec @ARGV' ./demo-$v relaunch frames/$v-relaunch 2>&1 | tail -2
+            perl -e 'alarm 60; exec @ARGV' ./demo-$v stills stills/$v 2>&1 | tail -2
+          done
+      - name: Encode
+        run: |
+          brew install ffmpeg >/dev/null 2>&1 || true
+          mkdir -p media
+          mkdir -p media/stills && cp -R stills/* media/stills/ || true
+          for d in frames/*; do
+            n=$(basename $d)
+            ffmpeg -loglevel error -y -framerate 30 -i $d/%05d.jpg -vf "scale=960:-2" -c:v libx264 -crf 22 -pix_fmt yuv420p media/$n.mp4
+          done
+          ls -la media
+          tar czf media.tgz media
+          echo "MEDIA-BEGIN"; base64 -b 76 -i media.tgz | sed 's/^/M:/'; echo "MEDIA-END"
