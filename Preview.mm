@@ -284,6 +284,8 @@ static NSImage *controlGlyph(BOOL close) {
 @implementation Preview
 - (NSString *)savedKey { return _phone ? @"PreviewFrame.iPhone" : @"PreviewFrame.Mac"; }
 - (NSString *)modeKey { return _phone ? @"PreviewMode.iPhone" : @"PreviewMode.Mac"; }
+- (NSString *)iconKey { return _phone ? @"PreviewIcon.iPhone" : @"PreviewIcon.Mac"; }
+- (NSString *)corneredKey { return _phone ? @"PreviewCornered.iPhone" : @"PreviewCornered.Mac"; }
 - (void)resetFrame {
     double w = MIN(layout::smallWidth, MIN(_area.size.width,_area.size.height*16/9)-24);
     _cardFrame = NSMakeRect(NSMaxX(_area)-w-12, NSMinY(_area)+12,w,w*9/16);
@@ -303,6 +305,14 @@ static NSImage *controlGlyph(BOOL close) {
         double w = MIN(frame.size.width, MIN(_area.size.width,_area.size.height*16/9)-24);
         frame.size = NSMakeSize(w,w*9/16);
         _cardFrame = layout::fit(frame,_area);
+    }
+    // A freely placed icon comes back where it was left.
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *icon = [defaults stringForKey:self.iconKey];
+    NSRect iconFrame = icon ? NSRectFromString(icon) : NSZeroRect;
+    if (iconFrame.size.width == layout::iconSize && [defaults objectForKey:self.corneredKey]) {
+        _cornered = [defaults boolForKey:self.corneredKey];
+        _iconFrame = layout::fit(iconFrame,_area);
     }
     _sourceName = display.sourceName;
     _menu = menu;
@@ -514,6 +524,9 @@ static NSImage *controlGlyph(BOOL close) {
     if (instant) return;
     [NSUserDefaults.standardUserDefaults setObject:NSStringFromRect(_cardFrame) forKey:self.savedKey];
     [NSUserDefaults.standardUserDefaults setInteger:_mode forKey:self.modeKey];
+    [NSUserDefaults.standardUserDefaults setBool:_cornered forKey:self.corneredKey];
+    if (NSIsEmptyRect(_iconFrame)) [NSUserDefaults.standardUserDefaults removeObjectForKey:self.iconKey];
+    else [NSUserDefaults.standardUserDefaults setObject:NSStringFromRect(_iconFrame) forKey:self.iconKey];
 }
 - (void)restore {
     NSInteger mode = [NSUserDefaults.standardUserDefaults integerForKey:self.modeKey];
