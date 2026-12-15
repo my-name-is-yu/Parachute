@@ -529,9 +529,12 @@ static NSImage *controlGlyph(BOOL close) {
 - (BOOL)isIcon { return _mode == Icon && _panel.visible; }
 // Tuck in behind the other icon, so collapsed previews are always in one place.
 - (void)pileUnder:(Preview *)front {
+    // Let a collapse still in progress finish its cleanup first.
+    [self finishTransition];
     _behind = YES;
     front.behind = NO;
     _iconFrame = layout::behind(front.iconFrame,_area);
+    [self save];
     [self animateTo:_iconFrame alpha:1 icon:1 spring:YES done:nil];
     [front.panel orderFrontRegardless];
 }
@@ -539,6 +542,7 @@ static NSImage *controlGlyph(BOOL close) {
 - (void)carry {
     Preview *other = _peer;
     if (!other.isIcon) return;
+    [other finishTransition];
     [other stopMotion];
     _behind = NO;
     other.behind = YES;
@@ -548,6 +552,7 @@ static NSImage *controlGlyph(BOOL close) {
 }
 // Step forward into the pile's place when the icon in front leaves.
 - (void)comeForward:(NSRect)frame {
+    [self finishTransition];
     _behind = NO;
     _iconFrame = frame;
     [self animateTo:frame alpha:1 icon:1 spring:YES done:nil];
@@ -591,7 +596,8 @@ static NSImage *controlGlyph(BOOL close) {
     NSRect to = free ? layout::fit(here,_area) : layout::aim(here,velocity,_area,moved);
     _cornered = !free;
     BOOL pile = _mode == Icon && _peer.isIcon;
-    if (!pile) to = layout::avoid(to,_peer.occupied,_area);
+    // A Command drop stays exactly where it was let go, even on top of the other preview.
+    if (!pile && !free) to = layout::avoid(to,_peer.occupied,_area);
     if (_mode == Card) {
         _cardFrame = to;
         _iconFrame = NSZeroRect;

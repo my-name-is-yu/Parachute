@@ -1,0 +1,9 @@
+name: check
+on: { push: { branches: [claude/project-thread-dcj4uy] } }
+jobs:
+  check:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: make 2>&1
+      - run: perl -e 'alarm 180; exec @ARGV' ./Parachute.app/Contents/MacOS/Parachute --self-test
