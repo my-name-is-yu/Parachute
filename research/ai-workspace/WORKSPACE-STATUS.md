@@ -145,7 +145,7 @@ python3 same_probe.py .work/wheel-repro wheel-sweep --isolated-synthetic-vm
 (cd ../concurrent-window-control && python3 overlap_lab.py .work/three-repro --multiple --isolated-synthetic-vm)
 (cd ../concurrent-window-control && python3 ime_matrix.py .work/chrome-link-repro --browser chrome --covered --isolated-synthetic-vm)
 (cd ../concurrent-window-control && python3 overlap_lab.py .work/three-ime-repro --multiple --ime --isolated-synthetic-vm)
-(cd ../concurrent-window-control && swiftc -swift-version 6 Common.swift IMEFixture.swift -o .work/ime-fixture && python3 ime_matrix.py .work/window-creation-repro --window-creation --isolated-synthetic-vm)
+(cd ../concurrent-window-control && swiftc -swift-version 6 Common.swift ChromeSkyLight.swift IMEFixture.swift -o .work/ime-fixture && python3 ime_matrix.py .work/window-creation-repro --window-creation --isolated-synthetic-vm)
 ```
 
 [試行ログ](evidence/workspace-status.tar.gz)

@@ -606,15 +606,17 @@ struct Takeover {
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, 0.2)
             let title = args[2]
-            let matches = (ax(app, "AXWindows") as? [AXUIElement] ?? []).filter {
+            let appWindows = ax(app, "AXWindows") as? [AXUIElement] ?? []
+            let matches = appWindows.filter {
                 let name = attr("AXTitle", of: $0) ?? ""
                 if name == title || name.hasPrefix(title + " - ") { return true }
+                if title.hasPrefix("ParachuteProbe-"), name == title + ".txt" { return true }
                 guard title.hasPrefix("ParachuteProbe-"), let raw = ax($0, "AXDocument") as? String,
                       let url = URL(string: raw), url.isFileURL else { return false }
                 return url.deletingPathExtension().lastPathComponent == title
             }
             guard matches.count == 1, let window = matches.first else {
-                emit("matrix-window-unavailable", ["title": title, "matches": matches.count])
+                emit("matrix-window-unavailable", ["title": title, "matches": matches.count, "windowCount": appWindows.count])
                 exit(4)
             }
             let mode = args[3]
@@ -959,8 +961,47 @@ struct Takeover {
                   let initial = rect(bWindow), let human = rect(aWindow), human.contains(initial) else { exit(4) }
             let bounds = CGDisplayBounds(display)
             let method = args[3]
-            guard ["ax", "sls", "straddle", "pixel", "staged-ax", "staged-sls", "staged-cgs", "physical-pixel"].contains(method) else { exit(2) }
+            let spaceOnly = ["space-only", "add-space"].contains(method)
+            if spaceOnly {
+                guard let uuid = CGDisplayCreateUUIDFromDisplayID(display)?.takeRetainedValue(),
+                      let destination = skyDisplaySpaces()?.first(where: {
+                          ($0["display"] as? String)?.caseInsensitiveCompare(CFUUIDCreateString(nil, uuid) as String) == .orderedSame
+                      })?["current"] as? UInt64,
+                      let original = skyWindowSpaces(UInt32(b)), !original.isEmpty, !original.contains(destination),
+                      let start = windowFrame(b, pid: pid, includeOffscreen: true) else { exit(4) }
+                let issued = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                let called = method == "add-space" ? skyAddToSpace(UInt32(b), destination) : skyMoveToSpace(UInt32(b), destination)
+                try? await Task.sleep(for: .milliseconds(400))
+                emit(method, [
+                    "called": called, "destination": destination, "issued": issued, "beforeSpaces": original,
+                    "spaces": skyWindowSpaces(UInt32(b)) ?? [], "aFocused": pair.humanFocus(a, b),
+                    "bAXFocused": focusedWindow(pair.app).map { CFEqual($0, bWindow) } ?? false,
+                    "frameUnchanged": windowFrame(b, pid: pid, includeOffscreen: true) == start,
+                ])
+                return
+            }
+            guard ["ax", "sls", "straddle", "pixel", "staged-ax", "staged-sls", "staged-cgs", "physical-pixel", "virtual-edge"].contains(method) else { exit(2) }
             let left = bounds.midX < human.midX
+            if method == "virtual-edge" {
+                for width in [1.0, initial.width * 0.25] {
+                    let target = CGPoint(x: left ? bounds.minX - initial.width + width : bounds.maxX - width,
+                                         y: max(bounds.minY + 40, min(initial.minY, bounds.maxY - initial.height)))
+                    let issued = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                    let status = position(bWindow, target)
+                    try? await Task.sleep(for: .milliseconds(400))
+                    guard let actual = windowFrame(b, pid: pid, includeOffscreen: true) else { exit(4) }
+                    let overlap = actual.intersection(bounds)
+                    emit("virtual-edge", [
+                        "requestedWidth": width, "actualWidth": overlap.isNull ? 0 : overlap.width,
+                        "issued": issued, "status": status.rawValue, "spaces": skyWindowSpaces(UInt32(b)) ?? [],
+                        "aFocused": pair.humanFocus(a, b), "bAXFocused": focusedWindow(pair.app).map { CFEqual($0, bWindow) } ?? false,
+                        "mainOverlap": !actual.intersection(CGDisplayBounds(CGMainDisplayID())).isEmpty,
+                        "frame": [actual.minX, actual.minY, actual.width, actual.height],
+                    ])
+                    if status != .success || !pair.humanFocus(a, b) { break }
+                }
+                return
+            }
             if method.hasPrefix("staged-") || method == "physical-pixel" {
                 let symbol = method == "staged-sls" ? "SLSMoveWindow" : "CGSMoveWindow"
                 for fraction in method == "physical-pixel" ? [1 - 1 / initial.width] : [0.25, 0.49, 0.51, 0.75, 1.0] {

@@ -15,6 +15,7 @@ SOURCE = ROOT.parent / "ai-workspace/.work/input-source"
 DRIVE = ROOT.parent / "ai-workspace/.work/drive"
 FIXTURE = ROOT / ".work/ime-fixture"
 ELECTRON = ROOT / ".work/electron-fixture/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
+PLACEMENTS = ("screen", "occlusion", "space-only", "sticky", "born-virtual")
 
 
 def remove_profile(profile):
@@ -175,17 +176,17 @@ def native(out, kind, cross):
                 files = [out / (title + ".txt") for title in titles]
                 for file in files:
                     file.write_text("")
-                subprocess.run(["open", "-n", "-a", kind, *map(str, files)], check=True)
-                for _ in range(25):
-                    if pids() - before:
-                        break
+                if len(before) > 1:
+                    raise RuntimeError("TextEdit PID not unique")
+                subprocess.run(["open", "-a", kind, *(str(file.resolve()) for file in files)], check=True)
+                deadline = time.monotonic() + 3
+                while not (running := pids()) and time.monotonic() < deadline:
                     time.sleep(.1)
-                launched = pids() - before
-                for pid in launched:
-                    stack.callback(terminate, pid)
-                if len(launched) != 1:
-                    raise RuntimeError("new TextEdit PID not unique")
-                pid, = launched
+                if len(running) != 1:
+                    raise RuntimeError("TextEdit PID not unique after opening synthetic documents")
+                pid, = running
+                for title in titles:
+                    stack.callback(call, "close-" + title, pid, title, "close")
             else:
                 if len(before) != 1:
                     raise RuntimeError("Finder PID not unique")
@@ -273,8 +274,8 @@ def run(out, route, op, creation=None):
 
         result = {}
         try:
-            for attempt in range(4 if creation in ("screen", "occlusion") else 1):
-                if matrix(f"focus-{attempt}" if creation in ("screen", "occlusion") else "focus",
+            for attempt in range(4 if creation in PLACEMENTS else 1):
+                if matrix(f"focus-{attempt}" if creation in PLACEMENTS else "focus",
                           a.pid, "A", "focus", "AXTextField") == 0:
                     break
                 time.sleep(.25)
@@ -284,7 +285,7 @@ def run(out, route, op, creation=None):
             time.sleep(.7)
             if matrix("compose", a.pid, "A", "compose"):
                 raise RuntimeError("compose guard refused")
-            marked = wait_for(out / "a.jsonl", lambda r: r["kind"] == "editor" and r["marked"])
+            marked = wait_for(out / "a.jsonl", lambda r: r["kind"] == "editor" and r["marked"] and r["text"] == "か")
             matrix("before", a.pid, "A", "state")
             now = time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
             if op in ("mouse", "key"):
@@ -316,11 +317,19 @@ def run(out, route, op, creation=None):
                                      if r["kind"] == "created-order"), {}))
                 resigns = [r for r in before_confirm if r["kind"] == "a-resigned-key" and marked["t"] <= r["t"] < stop]
                 result.update(created=created, aResigned=len(resigns))
-                if creation in ("screen", "occlusion"):
+                if creation in PLACEMENTS:
                     result["notifications"] = [r["kind"] for r in before_confirm
                                                if r["kind"].startswith("b-") and now <= r["t"] < stop]
+                    result["placement"] = next((r for r in before_confirm if r["kind"] == "placement"), {})
             result["confirmStatus"] = matrix("confirm", a.pid, "A", "confirm")
-            time.sleep(.15)
+            if result["confirmStatus"] == 0 and creation in PLACEMENTS:
+                try:
+                    wait_for(out / "a.jsonl", lambda r: r["kind"] == "editor" and r["t"] >= stop
+                             and not r["marked"] and r["text"] == "か")
+                except RuntimeError:
+                    pass
+            else:
+                time.sleep(.15)
             human = rows(out / "a.jsonl")
             agent = human if a == b else rows(out / ("page.jsonl" if route == "cross-app" else "b.jsonl"))
             during = [r for r in human if r["kind"] == "editor" and marked["t"] <= r["t"] < stop]
@@ -360,7 +369,7 @@ def main():
     parser.add_argument("--native", choices=("Finder", "TextEdit"))
     parser.add_argument("--covered", action="store_true")
     parser.add_argument("--window-creation", action="store_true")
-    parser.add_argument("--window-placement", choices=("screen", "occlusion"))
+    parser.add_argument("--window-placement", choices=PLACEMENTS)
     args = parser.parse_args()
     if args.variant == "popup-pixel" and (args.browser != "electron" or args.link != "new"
                                          or args.cross_app or args.popup_x is None):
@@ -374,15 +383,22 @@ def main():
             subprocess.run([SOURCE, "japanese"], check=True, capture_output=True)
             time.sleep(1)
             with ExitStack() as stack:
-                if args.window_placement == "screen":
+                if args.window_placement != "occlusion":
                     log = args.out / "display.jsonl"
                     stack.enter_context(child(log, ROOT / ".work/takeover-display", "--persistent"))
                     wait_for(log, lambda row: row["kind"] == "virtual")
                 for i in range(1, 4):
                     result = run(args.out / f"{args.window_placement}-{i}", "same-pid", "press", args.window_placement)
-                    expected = {"screen": "b-changed-screen", "occlusion": "b-changed-occlusion"}[args.window_placement]
+                    expected = {"screen": "b-changed-screen", "occlusion": "b-changed-occlusion",
+                                "sticky": "b-changed-screen"}.get(args.window_placement)
+                    placement = result.get("placement", {})
+                    reached = (placement.get("spaceCall") and placement.get("frameUnchanged")
+                               and placement.get("spaces") != placement.get("beforeSpaces")
+                               if args.window_placement == "space-only"
+                               else result.get("created", {}).get("onVirtual") and result.get("created", {}).get("visible")
+                               if args.window_placement == "born-virtual" else expected in result.get("notifications", []))
                     if (result.get("status") != 0 or result.get("confirmStatus") != 0 or result.get("aResigned") != 0
-                            or expected not in result.get("notifications", [])
+                            or not reached
                             or not all(result.get(key) for key in ("markedThroughout", "markUnchanged", "keyThroughout",
                                                                    "firstResponderThroughout", "environmentIntact", "confirmCleared"))):
                         break

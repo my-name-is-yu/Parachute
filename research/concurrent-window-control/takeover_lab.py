@@ -14,6 +14,7 @@ from run import FIXTURE, PROBE, ROOT, child, invoke, records, spans, wait_for
 BIN = ROOT / ".work/takeover"
 CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 HTML = (ROOT / "takeover-fixture.html").read_bytes()
+SPACE_PLACEMENT = ("space-only", "add-space", "preassign-ime", "virtual-edge")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -319,6 +320,16 @@ def background_ax(out, pid, mode):
         display = str(rows(out.parent / "display.jsonl")[-1]["did"])
         if call("seed-pixel", "sweep-move", pid, display, "pixel"):
             raise RuntimeError("could not seed the one-pixel window")
+    if mode == "preassign-ime":
+        display = str(rows(out.parent / "display.jsonl")[-1]["did"])
+        if call("preassign", "sweep-move", pid, display, "space-only"):
+            raise RuntimeError("preassign call refused")
+        placement = rows(out / "preassign.jsonl")[-1]
+        if placement["destination"] not in placement["spaces"] or not placement["frameUnchanged"]:
+            result = {"preassignedWithoutMove": False, "placement": placement}
+            (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+            print(out.name, json.dumps(result), flush=True)
+            return
     if call("source-before", "ime-state"):
         raise RuntimeError("could not read input source")
     previous = rows(out / "source-before.jsonl")[-1]
@@ -343,10 +354,13 @@ def background_ax(out, pid, mode):
                 raise RuntimeError("IME setup refused")
             marked = wait_for(out / "page.jsonl", lambda r: r["role"] == "A" and r["kind"] == "input"
                               and r["inputType"] == "insertCompositionText" and r["human"] == "か")
-            if move:
+            if move or mode in SPACE_PLACEMENT:
                 display = rows(out.parent / "display.jsonl")[-1]["did"]
-                result["move"] = call(mode, "sweep-move", pid, str(display), mode, timeout=7)
+                result["move"] = call(mode, "sweep-move", pid, str(display),
+                                      "ax" if mode == "preassign-ime" else mode, timeout=7)
                 moved = rows(out / f"{mode}.jsonl")
+                if mode == "add-space" and moved and moved[-1]["destination"] in moved[-1]["spaces"] and moved[-1]["aFocused"]:
+                    result["fullMove"] = call("full-move", "sweep-move", pid, str(display), "ax")
                 if mode == "straddle" and moved and 0 < moved[-1].get("virtualFraction", 0) < .5:
                     result["capture"] = call("straddle-capture", "fresh-capture", pid, str(display))
             elif menu:
@@ -796,7 +810,7 @@ def main():
                                                    "ax-link-web", "ax-omnibox-go", "ax-history-back",
                                                    "ax", "sls", "straddle", "new", "placement-restore",
                                                    "placement-new-pixel", "staged-ax", "staged-sls",
-                                                   "staged-cgs", "physical-pixel"))
+                                                   "staged-cgs", "physical-pixel") + SPACE_PLACEMENT)
     parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--virtual", action="store_true")
     parser.add_argument("--experiment-active-move", action="store_true")
@@ -828,7 +842,7 @@ def main():
         with ExitStack() as stack:
             display = None
             if args.background_ax in ("fresh-virtual", "ax", "sls", "straddle", "new", "placement-restore",
-                                      "placement-new-pixel", "staged-ax", "staged-sls", "staged-cgs", "physical-pixel"):
+                                      "placement-new-pixel", "staged-ax", "staged-sls", "staged-cgs", "physical-pixel") + SPACE_PLACEMENT:
                 log = args.out / "display.jsonl"
                 stack.enter_context(child(log, ROOT / ".work/takeover-display", "--persistent"))
                 display = wait_for(log, lambda r: r["kind"] == "virtual")["did"]

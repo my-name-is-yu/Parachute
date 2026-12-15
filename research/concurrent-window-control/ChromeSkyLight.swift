@@ -14,6 +14,7 @@ private typealias Move = @convention(c) (UInt32, UInt32, UnsafePointer<CGPoint>)
 private typealias ManagedSpaces = @convention(c) (UInt32) -> Unmanaged<CFArray>?
 private typealias WindowSpaces = @convention(c) (UInt32, Int32, CFArray) -> Unmanaged<CFArray>?
 private typealias MoveToSpace = @convention(c) (UInt32, CFArray, UInt64) -> Void
+private typealias AddToSpaces = @convention(c) (UInt32, CFArray, CFArray) -> Void
 
 private let skyPath = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
 
@@ -50,6 +51,15 @@ func skyMoveToSpace(_ window: UInt32, _ space: UInt64) -> Bool {
     guard let connection = load(handle, "CGSMainConnectionID", Connection.self),
           let move = load(handle, "SLSMoveWindowsToManagedSpace", MoveToSpace.self) else { return false }
     move(connection(), [NSNumber(value: window)] as CFArray, space)
+    return true
+}
+
+func skyAddToSpace(_ window: UInt32, _ space: UInt64) -> Bool {
+    guard let handle = dlopen(skyPath, RTLD_LAZY) else { return false }
+    defer { dlclose(handle) }
+    guard let connection = load(handle, "CGSMainConnectionID", Connection.self),
+          let add = load(handle, "SLSAddWindowsToSpaces", AddToSpaces.self) else { return false }
+    add(connection(), [NSNumber(value: window)] as CFArray, [NSNumber(value: space)] as CFArray)
     return true
 }
 

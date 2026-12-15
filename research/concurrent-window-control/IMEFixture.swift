@@ -61,37 +61,60 @@ final class IMEFixture: NSObject, NSApplicationDelegate {
     private func create(_ mode: String) {
         guard created == nil, let a = windows.last else { return }
         sample(kind: "before-create")
-        if mode == "screen" || mode == "occlusion" {
+        if ["screen", "occlusion", "space-only", "sticky"].contains(mode) {
             let b = windows[0]
-            if mode == "screen" {
-                guard let display = NSScreen.screens.first(where: { $0 != a.screen }) else { return }
-                b.setFrameOrigin(NSPoint(x: display.frame.minX + 40, y: display.frame.minY + 60))
-            } else {
+            if mode == "occlusion" {
                 b.orderOut(nil)
+            } else {
+                guard let display = NSScreen.screens.first(where: { $0 != a.screen }) else { return }
+                let id = (display.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+                let spaces = skyWindowSpaces(UInt32(b.windowNumber)) ?? []
+                let frame = b.frame
+                var called = false
+                if mode == "space-only", let id,
+                   let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(),
+                   let destination = skyDisplaySpaces()?.first(where: {
+                       ($0["display"] as? String)?.caseInsensitiveCompare(CFUUIDCreateString(nil, uuid) as String) == .orderedSame
+                   })?["current"] as? UInt64, !spaces.contains(destination) {
+                    called = skyMoveToSpace(UInt32(b.windowNumber), destination)
+                } else if mode != "space-only" {
+                    if mode == "sticky" { b.collectionBehavior.insert(.canJoinAllSpaces) }
+                    b.setFrameOrigin(NSPoint(x: display.frame.minX + 40, y: display.frame.minY + 60))
+                }
+                let spaceCall = called
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(200)) {
+                    emit("placement", ["beforeSpaces": spaces, "spaces": skyWindowSpaces(UInt32(b.windowNumber)) ?? [],
+                                       "spaceCall": spaceCall, "frameUnchanged": b.frame == frame,
+                                       "onVirtual": b.screen == display])
+                }
             }
             sample(kind: "after-create")
             return
         }
-        let rect = NSRect(x: 620, y: 380, width: 420, height: 250)
+        let bornVirtual = mode == "born-virtual"
+        guard !bornVirtual || NSScreen.screens.contains(where: { $0 != a.screen }) else { return }
+        let screen = bornVirtual ? NSScreen.screens.first(where: { $0 != a.screen }) : nil
+        let rect = screen.map { _ in NSRect(x: 40, y: 60, width: 420, height: 250) }
+            ?? NSRect(x: 620, y: 380, width: 420, height: 250)
         let window: NSWindow
         if mode == "panel" {
             window = NSPanel(contentRect: rect, styleMask: [.titled, .nonactivatingPanel],
                              backing: .buffered, defer: false)
         } else {
             window = NSWindow(contentRect: rect, styleMask: [.titled, .closable],
-                              backing: .buffered, defer: false)
+                              backing: .buffered, defer: false, screen: screen)
         }
         window.title = "Parachute IME Created"
         created = window
         switch mode {
         case "key": window.makeKeyAndOrderFront(nil)
-        case "front", "panel": window.orderFront(nil)
+        case "front", "panel", "born-virtual": window.orderFront(nil)
         case "back": window.orderBack(nil)
         case "below": window.order(.below, relativeTo: a.windowNumber)
         default: return
         }
         emit("created", ["mode": mode, "wid": window.windowNumber, "visible": window.isVisible,
-                         "key": NSApp.keyWindow?.windowNumber ?? -1])
+                         "onVirtual": screen != nil && window.screen == screen, "key": NSApp.keyWindow?.windowNumber ?? -1])
         sample(kind: "after-create")
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) {
             emit("created-order", ["order": self.windowsOnScreen([a.windowNumber, window.windowNumber])])
