@@ -26,7 +26,7 @@ Open the menu bar item and choose **Mac** or **iPhone** to pick a camera. **Star
 
 ### Previews
 
-**Show Both Previews** and **Hide Both Previews** change both previews at once; each submenu also has its own controls. Drag a preview to move it and drag a corner to resize it. Hover over a preview to show its controls: collapse it to a small icon, or hide it. Click the icon to restore the preview. Positions are kept until the app quits.
+**Show Both Previews** and **Hide Both Previews** change both previews at once; each submenu also has its own controls. Drag a preview to move it; when you let go, it settles into the nearest screen corner, next to the other preview if that corner is taken. Drag an edge or corner to resize it, or double-click it to switch between small and large. Hover over a preview to show its controls: collapse it to a small icon, or hide it. Click the icon to restore the preview. Positions and sizes are kept across launches.
 
 Hiding a preview does not stop the camera. The virtual display keeps showing video, so anyone you are sharing it with can still see it. Stop the camera to stop the video.
 
