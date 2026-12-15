@@ -1,4 +1,5 @@
 #import "Camera.h"
+#import "Glyphs.h"
 #import <AVFoundation/AVFoundation.h>
 
 static NSString *cameraName(AVCaptureDevice *device) {
@@ -18,14 +19,32 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     return layer;
 }
 
-@interface Camera () <AVCaptureVideoDataOutputSampleBufferDelegate, NSMenuDelegate>
+// "Mac — Live": the state after an em dash, in a dimmer color.
+static NSAttributedString *rowTitle(NSString *name, NSString *status) {
+    NSFont *font = [NSFont menuFontOfSize:0];
+    NSMutableAttributedString *title = [[NSMutableAttributedString alloc] initWithString:name
+        attributes:@{NSFontAttributeName:font}];
+    [title appendAttributedString:[[NSAttributedString alloc] initWithString:[@" — " stringByAppendingString:status]
+        attributes:@{NSFontAttributeName:font, NSForegroundColorAttributeName:NSColor.secondaryLabelColor}]];
+    return title;
+}
+
+static NSImage *stateDot(CameraState state) {
+    return [NSImage imageWithSize:NSMakeSize(10,10) flipped:NO drawingHandler:^BOOL(NSRect) {
+        [cameraStateColor(state) setFill];
+        glyph::dot(NSMakePoint(5,5), 7);
+        return YES;
+    }];
+}
+
+@interface Camera () <AVCaptureVideoDataOutputSampleBufferDelegate>
 @end
 
 @implementation Camera {
     AVSampleBufferDisplayLayer *screen, *pip;
-    NSMenu *sourceMenu;
     BOOL isPhone;
-    NSMenuItem *stopItem, *message;
+    NSMenuItem *row, *message;
+    NSString *note;
     AVCaptureDeviceDiscoverySession *discovery;
     AVCaptureDevice *selected;
     AVCaptureSession *session;
@@ -40,34 +59,82 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     if (!(self = [super init])) return nil;
     queue = dispatch_queue_create("Parachute.capture", DISPATCH_QUEUE_SERIAL);
     screen = videoLayer(display);
-    sourceMenu = menu;
     isPhone = phone;
-    NSInteger index = menu.numberOfItems;
-    message = [menu insertItemWithTitle:@"Camera is off" action:NULL keyEquivalent:@"" atIndex:index++];
+    row = [menu addItemWithTitle:@"" action:NULL keyEquivalent:@""];
+    row.target = self;
+    message = [menu addItemWithTitle:@"" action:NULL keyEquivalent:@""];
+    message.indentationLevel = 1;
+    message.hidden = YES;
+    // Discovery runs from launch and its device list is observed, so the rows are
+    // current when the menu opens and change while it is open.
     discovery = [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:
         @[phone ? AVCaptureDeviceTypeContinuityCamera : AVCaptureDeviceTypeBuiltInWideAngleCamera]
         mediaType:AVMediaTypeVideo position:AVCaptureDevicePositionUnspecified];
-    menu.delegate = self;
-    stopItem = [menu insertItemWithTitle:@"Stop Camera" action:@selector(stopCamera:) keyEquivalent:@"" atIndex:index++];
-    stopItem.target = self;
-    stopItem.hidden = YES;
-
+    [discovery addObserver:self forKeyPath:@"devices" options:0 context:nil];
+    [self refresh];
     return self;
 }
-- (void)menuNeedsUpdate:(NSMenu *)menu {
-    NSInteger index = [menu indexOfItem:message]+1;
-    while ([menu itemAtIndex:index] != stopItem) [menu removeItemAtIndex:index];
-    BOOL found = NO;
-    for (AVCaptureDevice *device in discovery.devices) {
-        if (!device.connected) continue;
-        found = YES;
-        NSMenuItem *entry = [menu insertItemWithTitle:cameraName(device) action:@selector(start:)
-            keyEquivalent:@"" atIndex:index++];
-        entry.target = self;
-        entry.representedObject = device.uniqueID;
-        entry.state = [device.uniqueID isEqual:selected.uniqueID] ? NSControlStateValueOn : NSControlStateValueOff;
+- (void)dealloc {
+    [discovery removeObserver:self forKeyPath:@"devices"];
+}
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    __weak Camera *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf refresh]; });
+}
+- (NSArray<AVCaptureDevice *> *)candidates {
+    NSMutableArray *list = [NSMutableArray array];
+    for (AVCaptureDevice *device in discovery.devices)
+        if (device.connected) [list addObject:device];
+    return list;
+}
+- (NSString *)lastCameraKey { return isPhone ? @"LastCamera.iPhone" : @"LastCamera.Mac"; }
+// The only candidate, or else the camera used last time if it is connected.
+- (AVCaptureDevice *)preferredIn:(NSArray<AVCaptureDevice *> *)list {
+    if (list.count == 1) return list.firstObject;
+    NSString *last = [NSUserDefaults.standardUserDefaults stringForKey:self.lastCameraKey];
+    for (AVCaptureDevice *device in list)
+        if ([device.uniqueID isEqual:last]) return device;
+    return nil;
+}
+// One row per camera. Clicking it starts or stops the camera. A submenu to
+// choose a device appears only when there are two or more candidates.
+- (void)refresh {
+    NSArray<AVCaptureDevice *> *list = self.candidates;
+    AVCaptureDevice *shown = selected ?: [self preferredIn:list];
+    CameraState state = self.state;
+    row.attributedTitle = rowTitle(isPhone ? @"iPhone" : @"Mac", cameraStateTitle(state));
+    row.image = stateDot(state);
+    row.toolTip = shown ? cameraName(shown) : nil;
+    if (list.count > 1) {
+        NSMenu *choices = [NSMenu new];
+        for (AVCaptureDevice *device in list) {
+            NSMenuItem *entry = [choices addItemWithTitle:cameraName(device) action:@selector(start:) keyEquivalent:@""];
+            entry.target = self;
+            entry.representedObject = device.uniqueID;
+            entry.state = [device.uniqueID isEqual:selected.uniqueID] ? NSControlStateValueOn : NSControlStateValueOff;
+        }
+        if (selected) {
+            [choices addItem:NSMenuItem.separatorItem];
+            [choices addItemWithTitle:@"Stop Camera" action:@selector(stopCamera:) keyEquivalent:@""].target = self;
+        }
+        row.submenu = choices;
+        row.action = NULL;
+    } else {
+        row.submenu = nil;
+        row.action = selected || list.count ? @selector(toggle:) : NULL;
     }
-    if (!found) [menu insertItemWithTitle:(isPhone ? @"iPhone (not detected)" : @"Built-in Camera (not detected)") action:NULL keyEquivalent:@"" atIndex:index];
+    // A failure reason, or a hint after Start Both Cameras could not pick a camera.
+    NSString *detail = _failureReason ?: note;
+    message.title = detail ?: @"";
+    message.hidden = detail == nil;
+}
+- (void)notify {
+    [self refresh];
+    if (_changed) _changed();
+}
+- (void)toggle:(id)sender {
+    if (selected) [self stop];
+    else [self startPreferredDevice];
 }
 - (void)showPreviewIn:(NSView *)view {
     previewVisible = view != nil;
@@ -94,15 +161,13 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     [screen.sampleBufferRenderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
     [pip.sampleBufferRenderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
     selected = nil;
-    stopItem.hidden = YES;
-    if (_changed) _changed();
-    message.title = @"Camera is off";
+    note = nil;
+    [self notify];
 }
 - (void)fail:(NSString *)reason {
     [self stop];
     _failureReason = [reason copy];
-    if (_changed) _changed();
-    message.title = reason;
+    [self notify];
     NSLog(@"%@",reason);
 }
 - (void)interrupted:(NSNotification *)notice {
@@ -159,28 +224,23 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
         if (device.connected && [device.uniqueID isEqual:item.representedObject]) return device;
     return nil;
 }
-- (void)startOnlyDevice {
-    if (pending || session) return;
-    [self menuNeedsUpdate:sourceMenu];
-    NSMenuItem *candidate = nil;
-    for (NSMenuItem *entry in sourceMenu.itemArray) {
-        if (entry.action != @selector(start:)) continue;
-        if (candidate) { message.title = @"Choose a camera to use"; return; }
-        candidate = entry;
-    }
-    if (candidate) [self start:candidate];
-    else message.title = @"No camera found";
+- (void)startPreferredDevice {
+    if (selected) return;
+    NSArray<AVCaptureDevice *> *list = self.candidates;
+    AVCaptureDevice *device = [self preferredIn:list];
+    if (device) { [self startDevice:device]; return; }
+    note = list.count ? @"Choose a camera to use" : @"No camera found";
+    [self refresh];
 }
-- (void)start:(NSMenuItem *)sender {
-    AVCaptureDevice *device = [self deviceForItem:sender];
+- (void)start:(NSMenuItem *)sender { [self startDevice:[self deviceForItem:sender]]; }
+- (void)startDevice:(AVCaptureDevice *)device {
     if (!device) { [self fail:@"Selected camera not found"]; return; }
     if ([selected.uniqueID isEqual:device.uniqueID]) return;
     [self stop];
     selected = device;
     pending = YES;
-    stopItem.hidden = NO;
-    if (_changed) _changed();
-    message.title = [cameraName(device) stringByAppendingString:@" — starting…"];
+    [NSUserDefaults.standardUserDefaults setObject:device.uniqueID forKey:self.lastCameraKey];
+    [self notify];
     NSUInteger token = ++generation;
     [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL allowed) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -216,30 +276,40 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
             if (CACurrentMediaTime() - self->lastFrame > 5)
                 [self fail:@"Video stopped. Please select the camera again."];
         }];
-        message.title = [cameraName(selected) stringByAppendingString:@" — live"];
-        if (_changed) _changed();
+        [self notify];
     }
     [self render:sample];
 }
 - (BOOL)streaming { return session && !pending; }
 - (CameraState)state {
     if (selected) return pending ? CameraState::Starting : CameraState::Live;
-    return _failureReason ? CameraState::Failed : CameraState::Off;
+    if (_failureReason) return CameraState::Failed;
+    return self.available ? CameraState::Off : CameraState::NotFound;
+}
+- (BOOL)available { return self.candidates.count > 0; }
+- (BOOL)testMenu {
+    // Refresh twice to check that rebuilding does not duplicate entries.
+    [self refresh];
+    [self refresh];
+    NSArray<AVCaptureDevice *> *list = self.candidates;
+    for (AVCaptureDevice *device in list)
+        if (device.isContinuityCamera != isPhone) return NO;
+    NSLog(@"Camera row: %@",row.attributedTitle.string);
+    NSString *expected = [NSString stringWithFormat:@"%@ — %@", isPhone ? @"iPhone" : @"Mac", list.count ? @"Off" : @"Not Found"];
+    if (![row.attributedTitle.string isEqual:expected] || !message.hidden) return NO;
+    if (list.count == 0) return !row.submenu && !row.action;
+    if (list.count == 1) return !row.submenu && row.action == @selector(toggle:)
+        && [row.toolTip isEqual:cameraName(list.firstObject)];
+    NSMutableSet *ids = [NSMutableSet set];
+    for (NSMenuItem *entry in row.submenu.itemArray) {
+        AVCaptureDevice *device = [self deviceForItem:entry];
+        if (entry.action != @selector(start:) || !device || ![entry.title isEqual:cameraName(device)] || [ids containsObject:device.uniqueID]) return NO;
+        [ids addObject:device.uniqueID];
+    }
+    return !row.action && ids.count == list.count;
 }
 - (BOOL)testRenderingIn:(NSView *)host {
-    // Rebuild twice to check that reopening the menu does not duplicate entries.
-    [self menuNeedsUpdate:sourceMenu];
-    [self menuNeedsUpdate:sourceMenu];
-    NSMutableSet *ids = [NSMutableSet set];
-    for (NSMenuItem *entry in sourceMenu.itemArray) {
-        if (entry.action != @selector(start:)) continue;
-        AVCaptureDevice *device = [self deviceForItem:entry];
-        if (!device || device.isContinuityCamera != isPhone || ![entry.title isEqual:cameraName(device)] || [ids containsObject:device.uniqueID]) return NO;
-        [ids addObject:device.uniqueID];
-        NSLog(@"Camera menu: %@ (%@)",entry.title,device.deviceType);
-    }
-    for (AVCaptureDevice *device in discovery.devices)
-        if (device.connected && ![ids containsObject:device.uniqueID]) return NO;
+    if (![self testMenu]) return NO;
     CVPixelBufferRef pixel = nullptr;
     CMVideoFormatDescriptionRef format = nullptr;
     CMSampleBufferRef frame = nullptr;

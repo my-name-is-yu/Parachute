@@ -141,6 +141,11 @@ static bool testToast() {
     return pressed && !toast.panel.visible && !Toast.current;
 }
 
+// A camera that is not running reads Off, or Not Found where the machine has none.
+static bool stopped(CameraState state) {
+    return state == CameraState::Off || state == CameraState::NotFound;
+}
+
 static bool ready(Displays ids) {
     return isolated(target(ids.mac)) && isolated(target(ids.phone));
 }
@@ -175,19 +180,13 @@ int main(int argc, char **argv) {
         NSStatusItem *item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
         item.menu = [NSMenu new];
         item.button.toolTip = @"Parachute";
-        NSMenuItem *macItem = [item.menu addItemWithTitle:@"Mac" action:NULL keyEquivalent:@""];
-        NSMenuItem *phoneItem = [item.menu addItemWithTitle:@"iPhone" action:NULL keyEquivalent:@""];
-        macItem.submenu = [NSMenu new];
-        phoneItem.submenu = [NSMenu new];
         NSScreen *main = NSScreen.screens.firstObject;
-        Preview *macPreview = [[Preview alloc] initWithDisplay:(CameraView *)macWindow.contentView screen:main menu:macItem.submenu phone:NO];
-        Preview *phonePreview = [[Preview alloc] initWithDisplay:(CameraView *)phoneWindow.contentView screen:main menu:phoneItem.submenu phone:YES];
+        Preview *macPreview = [[Preview alloc] initWithDisplay:(CameraView *)macWindow.contentView screen:main menu:item.menu phone:NO];
+        Preview *phonePreview = [[Preview alloc] initWithDisplay:(CameraView *)phoneWindow.contentView screen:main menu:item.menu phone:YES];
         [macPreview addPairControls:item.menu other:phonePreview];
         [item.menu addItem:NSMenuItem.separatorItem];
-        [item.menu addItemWithTitle:@"Quit Parachute" action:@selector(stop:) keyEquivalent:@""].target = app;
+        [item.menu addItemWithTitle:@"Quit Parachute" action:@selector(stop:) keyEquivalent:@"q"].target = app;
         void (^update)(void) = ^{
-            macItem.state = macPreview.streaming ? NSControlStateValueOn : NSControlStateValueOff;
-            phoneItem.state = phonePreview.streaming ? NSControlStateValueOn : NSControlStateValueOff;
             int count = macPreview.streaming + phonePreview.streaming;
             item.button.title = count ? [NSString stringWithFormat:@"🪂 🟢%d", count] : @"🪂";
         };
@@ -206,7 +205,7 @@ int main(int argc, char **argv) {
             check.remember(CGMainDisplayID(),CGPointMake(1,0));
             ok = backedOff && !check.idle() && check.excluded(ids.mac) && check.excluded(ids.phone) && !check.excluded(CGMainDisplayID())
                 && [macPreview testPair:phonePreview] && [macPreview testModes] && [phonePreview testModes]
-                && macPreview.state == CameraState::Off && phonePreview.state == CameraState::Off
+                && stopped(macPreview.state) && stopped(phonePreview.state)
                 && testToast()
                 && [front isEqual:NSWorkspace.sharedWorkspace.frontmostApplication]
                 && macWindow.visible && phoneWindow.visible && macWindow.screen == target(ids.mac) && phoneWindow.screen == target(ids.phone);
