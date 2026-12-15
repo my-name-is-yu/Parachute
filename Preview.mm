@@ -292,8 +292,6 @@ static NSColor *stateColor(CameraState state) {
     NSButton *stop = [NSButton buttonWithTitle:@"Stop camera" target:self action:@selector(stopFromToast:)];
     stop.controlSize = NSControlSizeSmall;
     stop.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize weight:NSFontWeightMedium];
-    stop.bezelColor = NSColor.systemRedColor;
-    stop.hasDestructiveAction = YES;
     [stop sizeToFit];
     double h = 40, w = 14+NSWidth(label.frame)+12+NSWidth(stop.frame)+10;
     label.frame = NSMakeRect(14,round((h-NSHeight(label.frame))/2),NSWidth(label.frame),NSHeight(label.frame));
