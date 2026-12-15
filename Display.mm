@@ -168,7 +168,7 @@ int runDisplay(bool test) {
         Preview *right = [[Preview alloc] initWithDisplay:(CameraView *)b.contentView screen:main menu:phoneItem.submenu phone:YES];
         [left addPairControls:item.menu other:right];
         [item.menu addItem:NSMenuItem.separatorItem];
-        [item.menu addItemWithTitle:@"Parachute を終了" action:@selector(stop:) keyEquivalent:@""].target = app;
+        [item.menu addItemWithTitle:@"Quit Parachute" action:@selector(stop:) keyEquivalent:@""].target = app;
         void (^update)(void) = ^{
             macItem.state = left.streaming ? NSControlStateValueOn : NSControlStateValueOff;
             phoneItem.state = right.streaming ? NSControlStateValueOn : NSControlStateValueOff;

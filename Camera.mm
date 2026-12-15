@@ -3,7 +3,7 @@
 
 static NSString *cameraName(AVCaptureDevice *device) {
     return device.isContinuityCamera ? [@"iPhone · " stringByAppendingString:device.localizedName]
-                                     : @"Macの内蔵カメラ";
+                                     : @"Built-in Mac Camera";
 }
 
 static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
@@ -44,12 +44,12 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     sourceMenu = menu;
     isPhone = phone;
     NSInteger index = menu.numberOfItems;
-    message = [menu insertItemWithTitle:@"カメラはオフです" action:NULL keyEquivalent:@"" atIndex:index++];
+    message = [menu insertItemWithTitle:@"Camera is off" action:NULL keyEquivalent:@"" atIndex:index++];
     discovery = [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:
         @[phone ? AVCaptureDeviceTypeContinuityCamera : AVCaptureDeviceTypeBuiltInWideAngleCamera]
         mediaType:AVMediaTypeVideo position:AVCaptureDevicePositionUnspecified];
     menu.delegate = self;
-    stopItem = [menu insertItemWithTitle:@"カメラを停止" action:@selector(stopCamera:) keyEquivalent:@"" atIndex:index++];
+    stopItem = [menu insertItemWithTitle:@"Stop Camera" action:@selector(stopCamera:) keyEquivalent:@"" atIndex:index++];
     stopItem.target = self;
     stopItem.hidden = YES;
 
@@ -68,7 +68,7 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
         entry.representedObject = device.uniqueID;
         entry.state = [device.uniqueID isEqual:selected.uniqueID] ? NSControlStateValueOn : NSControlStateValueOff;
     }
-    if (!found) [menu insertItemWithTitle:(isPhone ? @"iPhone（未検出）" : @"内蔵カメラ（未検出）") action:NULL keyEquivalent:@"" atIndex:index];
+    if (!found) [menu insertItemWithTitle:(isPhone ? @"iPhone (not detected)" : @"Built-in Camera (not detected)") action:NULL keyEquivalent:@"" atIndex:index];
 }
 - (void)setPreviewVisible:(BOOL)visible {
     previewVisible = visible;
@@ -96,7 +96,7 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     selected = nil;
     stopItem.hidden = YES;
     if (_changed) _changed();
-    message.title = @"カメラはオフです";
+    message.title = @"Camera is off";
 }
 - (void)fail:(NSString *)reason {
     [self stop];
@@ -105,30 +105,30 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
 }
 - (void)interrupted:(NSNotification *)notice {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (notice.object == self->session) [self fail:@"カメラが中断されました。再選択してください"];
+        if (notice.object == self->session) [self fail:@"Camera was interrupted. Please select it again."];
     });
 }
 - (void)disconnected:(NSNotification *)notice {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (self->selected && notice.object == self->selected)
-            [self fail:@"カメラの接続が切れました。再選択してください"];
+            [self fail:@"Camera disconnected. Please select it again."];
     });
 }
 - (void)connect {
     AVCaptureDevice *device = selected;
-    if (!device.connected) { [self fail:@"選択したカメラが見つかりません"]; return; }
+    if (!device.connected) { [self fail:@"Selected camera not found"]; return; }
     NSError *error = nil;
     AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
     session = [AVCaptureSession new];
     if (!input || ![session canAddInput:input]) {
-        [self fail:error.localizedDescription ?: @"カメラを開けません"]; return;
+        [self fail:error.localizedDescription ?: @"Cannot open the camera"]; return;
     }
     [session addInput:input];
     if ([session canSetSessionPreset:AVCaptureSessionPreset1280x720])
         session.sessionPreset = AVCaptureSessionPreset1280x720;
     output = [AVCaptureVideoDataOutput new];
     output.alwaysDiscardsLateVideoFrames = YES;
-    if (![session canAddOutput:output]) { [self fail:@"映像出力を追加できません"]; return; }
+    if (![session canAddOutput:output]) { [self fail:@"Cannot add video output"]; return; }
     [session addOutput:output];
     [output setSampleBufferDelegate:self queue:dispatch_get_main_queue()];
     for (NSString *name in @[AVCaptureSessionRuntimeErrorNotification, AVCaptureSessionWasInterruptedNotification])
@@ -138,7 +138,7 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     AVCaptureSession *current = session;
     dispatch_async(queue, ^{ [current startRunning]; });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,15*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (self->session == current && self->pending) [self fail:@"映像を取得できませんでした"];
+        if (self->session == current && self->pending) [self fail:@"No video received"];
     });
 }
 - (AVCaptureDevice *)deviceForItem:(NSMenuItem *)item {
@@ -152,28 +152,28 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
     NSMenuItem *candidate = nil;
     for (NSMenuItem *entry in sourceMenu.itemArray) {
         if (entry.action != @selector(start:)) continue;
-        if (candidate) { message.title = @"使用するカメラを選んでください"; return; }
+        if (candidate) { message.title = @"Choose a camera to use"; return; }
         candidate = entry;
     }
     if (candidate) [self start:candidate];
-    else message.title = @"カメラが見つかりません";
+    else message.title = @"No camera found";
 }
 - (void)start:(NSMenuItem *)sender {
     AVCaptureDevice *device = [self deviceForItem:sender];
-    if (!device) { [self fail:@"選択したカメラが見つかりません"]; return; }
+    if (!device) { [self fail:@"Selected camera not found"]; return; }
     if ([selected.uniqueID isEqual:device.uniqueID]) return;
     [self stop];
     selected = device;
     pending = YES;
     stopItem.hidden = NO;
     if (_changed) _changed();
-    message.title = [cameraName(device) stringByAppendingString:@" を準備中…"];
+    message.title = [cameraName(device) stringByAppendingString:@" — starting…"];
     NSUInteger token = ++generation;
     [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL allowed) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (token != self->generation) return;
             if (allowed) [self connect];
-            else [self fail:@"システム設定の「カメラ」でアクセスを許可してください"];
+            else [self fail:@"Allow camera access in System Settings > Privacy & Security > Camera"];
         });
     }];
 }
@@ -185,7 +185,7 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
         if (layer == pip && !previewVisible) continue;
         AVSampleBufferVideoRenderer *renderer = layer.sampleBufferRenderer;
         if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed) {
-            [self fail:@"映像の表示に失敗しました"]; return;
+            [self fail:@"Failed to display video"]; return;
         }
         if (!renderer.readyForMoreMediaData) continue;
         [renderer enqueueSampleBuffer:sample];
@@ -200,9 +200,9 @@ static AVSampleBufferDisplayLayer *videoLayer(NSView *host) {
         pending = NO;
         watchdog = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *) {
             if (CACurrentMediaTime() - self->lastFrame > 5)
-                [self fail:@"映像が途切れました。再選択してください"];
+                [self fail:@"Video stopped. Please select the camera again."];
         }];
-        message.title = [cameraName(selected) stringByAppendingString:@" を表示中"];
+        message.title = [cameraName(selected) stringByAppendingString:@" — live"];
         if (_changed) _changed();
     }
     [self render:sample];

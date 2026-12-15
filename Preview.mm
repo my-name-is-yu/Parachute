@@ -6,7 +6,7 @@
 - (void)drawRect:(NSRect)rect {
     [[NSColor colorWithWhite:0.09 alpha:1] setFill];
     NSRectFill(rect);
-    NSString *label = [self.sourceName stringByAppendingString:@"  ·  カメラオフ"];
+    NSString *label = [self.sourceName stringByAppendingString:@"  ·  Camera Off"];
     NSDictionary *style = @{NSFontAttributeName:[NSFont systemFontOfSize:self.bounds.size.width / 20 weight:NSFontWeightMedium],
                             NSForegroundColorAttributeName:NSColor.whiteColor};
     NSSize size = [label sizeWithAttributes:style];
@@ -131,13 +131,13 @@ enum Mode { Hidden, Card, Icon };
     _card.autoresizingMask = NSViewWidthSizable|NSViewHeightSizable;
     _card.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
     [surface addSubview:_card];
-    _fold = [self control:@"minus.circle.fill" title:@"アイコンに畳む" x:74 action:@selector(foldCard:)];
-    _hide = [self control:@"xmark.circle.fill" title:@"非表示" x:44 action:@selector(hideCard:)];
+    _fold = [self control:@"minus.circle.fill" title:@"Collapse to Icon" x:74 action:@selector(foldCard:)];
+    _hide = [self control:@"xmark.circle.fill" title:@"Hide" x:44 action:@selector(hideCard:)];
     _menu = menu;
     _camera = [[Camera alloc] initWithDisplay:display preview:_card menu:menu phone:phone];
     [_menu addItem:NSMenuItem.separatorItem];
     NSInteger modeTag = 1;
-    for (NSString *title in @[@"小窓を隠す", @"小窓を表示", @"アイコンに畳む"]) {
+    for (NSString *title in @[@"Hide Preview", @"Show Preview", @"Collapse to Icon"]) {
         NSMenuItem *entry = [_menu addItemWithTitle:title action:@selector(selectMode:) keyEquivalent:@""];
         entry.target = self;
         entry.tag = modeTag++;
@@ -234,12 +234,12 @@ enum Mode { Hidden, Card, Icon };
 }
 - (void)addPairControls:(NSMenu *)menu other:(Preview *)other {
     _peer = other;
-    [menu insertItemWithTitle:@"両方のカメラを開始" action:@selector(startBoth:) keyEquivalent:@"" atIndex:0].target = self;
-    [menu insertItemWithTitle:@"両方のカメラを停止" action:@selector(stopBoth:) keyEquivalent:@"" atIndex:1].target = self;
+    [menu insertItemWithTitle:@"Start Both Cameras" action:@selector(startBoth:) keyEquivalent:@"" atIndex:0].target = self;
+    [menu insertItemWithTitle:@"Stop Both Cameras" action:@selector(stopBoth:) keyEquivalent:@"" atIndex:1].target = self;
     [menu insertItem:NSMenuItem.separatorItem atIndex:2];
     [menu addItem:NSMenuItem.separatorItem];
-    [menu addItemWithTitle:@"両方の小窓を表示" action:@selector(showBoth:) keyEquivalent:@""].target = self;
-    [menu addItemWithTitle:@"両方の小窓を隠す" action:@selector(hideBoth:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Show Both Previews" action:@selector(showBoth:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Hide Both Previews" action:@selector(hideBoth:) keyEquivalent:@""].target = self;
 }
 - (void)showBoth:(id)sender {
     [self show:Card];

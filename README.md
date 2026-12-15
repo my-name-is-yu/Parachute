@@ -1,42 +1,42 @@
 # Parachute
 
-Mac の内蔵カメラと iPhone の連係カメラの映像を、別々の仮想ディスプレイに表示する macOS メニューバーアプリです。手元の画面には必要なときだけ小窓を表示できます。
+A macOS menu bar app that shows the built-in Mac camera and an iPhone Continuity Camera on separate virtual displays. A small floating preview can be shown on your main screen when you need it.
 
-## 起動
+## Launch
 
-Xcode Command Line Tools のある Mac で実行します。
+Run on a Mac with the Xcode Command Line Tools installed.
 
 ```sh
 make && open Parachute.app
 ```
 
-起動時に 1280×720 の拡張画面「Parachute Mac」と「Parachute iPhone」を作成します。カメラはオフ、小窓は非表示です。カメラを使うときに macOS の許可が必要です。
+On launch, the app creates two 1280×720 extended displays, "Parachute Mac" and "Parachute iPhone". Cameras start off and previews start hidden. macOS asks for permission the first time a camera is used.
 
-## 接続と停止
+## Connecting and stopping
 
-- 🪂 → **Mac** または **iPhone** でカメラを選びます。iPhone が未検出の場合は、連係カメラが使える状態にしてからメニューを開き直してください。
-- **両方のカメラを開始** で2台を同時に接続します。小窓の表示状態は変わりません。候補が複数ある場合は個別に選択してください。
-- 映像を受信するとメニューバーに🟢と台数が表示されます。カメラが切断されたときは、その映像だけを消します。
-- 各メニューの **カメラを停止** または **両方のカメラを停止** で映像を消します。**Parachute を終了** でカメラを停止し、仮想画面も削除します。
+- Choose a camera from 🪂 → **Mac** or **iPhone**. If the iPhone is not detected, make Continuity Camera available and then reopen the menu.
+- **Start Both Cameras** connects both cameras at once without changing preview visibility. If there are several candidates, choose each camera individually.
+- When video is received, the menu bar shows 🟢 and the number of active cameras. If a camera disconnects, only its video is cleared.
+- **Stop Camera** in each submenu, or **Stop Both Cameras**, clears the video. **Quit Parachute** stops the cameras and removes the virtual displays.
 
-## 小窓
+## Previews
 
-**両方の小窓を表示** と **両方の小窓を隠す** でまとめて切り替えられます。Mac と iPhone のメニューから個別にも変更できます。
+**Show Both Previews** and **Hide Both Previews** toggle both previews at once. Each preview can also be changed from the Mac and iPhone submenus.
 
-小窓は中央をドラッグして移動し、四隅をドラッグしてサイズを変えます。「−」でアイコンに畳み、クリックで元のサイズに戻します。「×」で小窓を隠します。小窓の位置とサイズは起動中のみ保持します。
+Drag the center of a preview to move it, and drag its corners to resize it. "−" collapses it to an icon; click the icon to restore its size. "×" hides the preview. Preview positions and sizes are kept only while the app is running.
 
-**小窓を隠しても、仮想画面には映像が流れ続けます。** 画面共有中は相手に見える場合があります。映像を止めたいときはカメラを停止してください。
+**Hiding a preview does not stop video on the virtual display.** During screen sharing, others may still see it. Stop the camera if you want the video to stop.
 
-## 画面の配置とカーソル
+## Display layout and cursor
 
-起動時に仮想画面が他の画面と辺を共有しないように配置します。macOS のディスプレイ設定には表示されます。
-カーソルがカメラ用画面に入ると直前の作業位置に戻します。位置を取得できない場合は内蔵画面の中央に戻します。緊急時は **Control + Option + Command + R** でも中央に戻せます。
+On launch, the virtual displays are placed so they do not share an edge with any other display. They still appear in macOS Displays settings.
+When the cursor enters a camera display, it is moved back to its last working position. If that position is unavailable, it is moved to the center of the built-in display. In an emergency, **Control + Option + Command + R** also moves it back to the center.
 
-## 開発
+## Development
 
-C++17 と Objective-C++、macOS 標準のフレームワークを使います。仮想画面の生成は CoreGraphics の非公開 API に依存するため、OS の更新で動作しなくなる可能性があります。
+Built with C++17, Objective-C++, and standard macOS frameworks. Virtual display creation depends on a private CoreGraphics API, so it may stop working after an OS update.
 
-アプリを終了してから次を実行すると、仮想画面の生成、カメラ候補の列挙、合成フレームの描画、小窓の移動・リサイズ・折りたたみ・一括表示を検査します。実カメラは起動しません。
+Quit the app, then run the following to check virtual display creation, camera candidate enumeration, composite frame rendering, and preview move, resize, collapse, and show/hide-all behavior. No real camera is started.
 
 ```sh
 make && ./Parachute.app/Contents/MacOS/Parachute --self-test

@@ -8,5 +8,5 @@
 <key>CFBundleVersion</key><string>1</string>
 <key>LSUIElement</key><true/>
 <key>NSCameraUseContinuityCameraDeviceType</key><true/>
-<key>NSCameraUsageDescription</key><string>選択したMacの内蔵カメラまたはiPhoneのカメラの映像を仮想ディスプレイと任意の小窓に表示します。</string>
+<key>NSCameraUsageDescription</key><string>Shows video from the selected built-in Mac camera or iPhone camera on a virtual display and in an optional floating preview.</string>
 </dict></plist>
