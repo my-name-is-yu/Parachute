@@ -98,7 +98,7 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--isolated-synthetic-vm", action="store_true", required=True)
     parser.add_argument("--reps", type=int, choices=range(1, 4), default=3)
-    parser.add_argument("--mode", type=int, choices=range(5), action="append")
+    parser.add_argument("--mode", type=int, choices=range(7), action="append")
     args = parser.parse_args()
     args.out.mkdir()
     with child(args.out / "display.jsonl", "display", 180) as display:

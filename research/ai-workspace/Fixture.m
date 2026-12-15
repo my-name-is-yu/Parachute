@@ -68,8 +68,30 @@ static void Row(NSString *kind, NSDictionary *fields) {
 @property(nonatomic) BOOL human;
 @property(nonatomic) BOOL foreground;
 @property(nonatomic) NSInteger display;
+@property(nonatomic) BOOL imeClient;
 @end
 @implementation Fixture
+- (void)probeIME:(NSTimer *)timer {
+    (void)timer;
+    NSTextInputContext *context = self.text.inputContext;
+    NSString *old = context.selectedKeyboardInputSource ?: @"";
+    NSString *alternate = [old isEqual:@"com.apple.keylayout.ABC"]
+        ? @"com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese" : @"com.apple.keylayout.ABC";
+    BOOL available = [context.keyboardInputSources containsObject:alternate];
+    if (available) context.selectedKeyboardInputSource = alternate;
+    NSString *selected = context.selectedKeyboardInputSource ?: @"";
+    TISInputSourceRef current = TISCopyCurrentKeyboardInputSource();
+    NSString *global = [(__bridge NSString *)TISGetInputSourceProperty(current,kTISPropertyInputSourceID) copy] ?: @"";
+    CFRelease(current);
+    if (available && old.length && ![old isEqual:selected]) context.selectedKeyboardInputSource = old;
+    id<NSTextInputClient> client = self.text;
+    [client setMarkedText:@"か" selectedRange:NSMakeRange(1,0) replacementRange:NSMakeRange(NSNotFound,0)];
+    Row(@"client-marked", @{@"marked": @(client.hasMarkedText), @"length": @(client.markedRange.length),
+        @"appActive": @(NSApp.isActive), @"sourceAvailable": @(available), @"before": old,
+        @"requested": alternate, @"selected": selected, @"global": global});
+    [client insertText:@"か" replacementRange:NSMakeRange(NSNotFound,0)];
+    Row(@"client-confirmed", @{@"marked": @(client.hasMarkedText), @"exact": @([self.text.string isEqual:@"か"])});
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     NSScreen *screen = NSScreen.mainScreen;
     for (NSScreen *item in NSScreen.screens)
@@ -116,6 +138,7 @@ static void Row(NSString *kind, NSDictionary *fields) {
     }
     Row(@"ready", @{@"pid": @(getpid()), @"wid": @(self.window.windowNumber),
         @"display": self.window.screen.deviceDescription[@"NSScreenNumber"] ?: @0});
+    if (self.imeClient) [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(probeIME:) userInfo:nil repeats:NO];
 }
 - (void)textDidChange:(NSNotification *)notification {
     NSString *s = self.text.string;
@@ -145,12 +168,13 @@ static void Row(NSString *kind, NSDictionary *fields) {
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc != 3 || (strcmp(argv[1], "human") && strcmp(argv[1], "agent") &&
-                          strcmp(argv[1], "agent-front"))) return 2;
+                          strcmp(argv[1], "agent-front") && strcmp(argv[1], "ime-client"))) return 2;
         [TestApp sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         Fixture *fixture = [Fixture new];
         fixture.human = !strcmp(argv[1], "human");
-        fixture.foreground = strcmp(argv[1], "agent") != 0;
+        fixture.imeClient = !strcmp(argv[1], "ime-client");
+        fixture.foreground = strcmp(argv[1], "agent") != 0 && !fixture.imeClient;
         fixture.display = atoi(argv[2]);
         NSApp.delegate = fixture;
         [NSApp run];

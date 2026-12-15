@@ -6,7 +6,7 @@
 static CGRect Target(pid_t pid, CGWindowID wid, NSString *title) {
     NSArray *rows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, wid));
     NSDictionary *row = rows.firstObject;
-    if (![row[(id)kCGWindowOwnerPID] isEqual:@(pid)] || ![row[(id)kCGWindowName] isEqual:title])
+    if (![row[(id)kCGWindowOwnerPID] isEqual:@(pid)] || ![(row[(id)kCGWindowName] ?: @"") isEqual:title])
         return CGRectNull;
     CGRect bounds;
     return CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)row[(id)kCGWindowBounds], &bounds)
@@ -68,15 +68,15 @@ static void Event(void *sky, CGEventRef e, pid_t pid, CGWindowID wid, int mode, 
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
-        if (argc != 6 || !CGPreflightPostEventAccess()) return 2;
+        if ((argc != 6 && argc != 9) || !CGPreflightPostEventAccess()) return 2;
         NSInteger mode = atoi(argv[1]);
         NSString *op = @(argv[2]);
         pid_t pid = atoi(argv[3]), front = atoi(argv[5]);
         CGWindowID wid = atoi(argv[4]);
         BOOL human = [op isEqual:@"human"];
-        if (mode < 0 || mode > 4 || pid < 2 || front < 2 || (mode == 0 ? pid != front : pid == front) ||
-            (human && mode != 0)) return 2;
-        NSString *title = human ? @"Parachute Workspace Human Fixture" : @"Parachute Workspace Agent Fixture";
+        if (mode < 0 || mode > 6 || pid < 2 || front < 2 || (mode == 0 ? pid != front : pid == front) ||
+            (human && mode != 0 && argc != 9)) return 2;
+        NSString *title = argc == 9 ? @(argv[6]) : human ? @"Parachute Workspace Human Fixture" : @"Parachute Workspace Agent Fixture";
         CGRect box = Target(pid, wid, title);
         if (CGRectIsNull(box) || front != Front()) {
             printf("{\"targetMatched\":%s,\"front\":%d,\"expectedFront\":%d}\n",
@@ -87,6 +87,7 @@ int main(int argc, const char **argv) {
         void *sky = mode >= 2 ? Sky() : NULL;
         if (mode >= 2 && !sky) return 5;
         CGPoint local = CGPointMake(90, [op isEqual:@"field"] ? 300 : 120);
+        if (argc == 9) local = CGPointMake(atof(argv[7]), atof(argv[8]));
         CGEventType mouse[] = {kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseUp,
             kCGEventLeftMouseDown, kCGEventLeftMouseUp};
         NSUInteger count = 0;
@@ -100,18 +101,25 @@ int main(int argc, const char **argv) {
             CGKeyCode letters[] = {0, 5, 14, 45, 17};
             memcpy(keys, letters, sizeof(letters));
             count = 5;
-        } else if ([op isEqual:@"undo"] || [op isEqual:@"save"] || [op isEqual:@"new"] || [op isEqual:@"escape"]) {
+        } else if ([op isEqual:@"compose"]) {
+            keys[0] = kVK_ANSI_K;
+            keys[1] = kVK_ANSI_A;
+            count = 2;
+        } else if ([op isEqual:@"undo"] || [op isEqual:@"save"] || [op isEqual:@"new"] || [op isEqual:@"escape"] ||
+                   [op isEqual:@"select"] || [op isEqual:@"return"]) {
             keys[0] = [op isEqual:@"undo"] ? kVK_ANSI_Z : [op isEqual:@"save"] ? kVK_ANSI_S :
-                      [op isEqual:@"new"] ? kVK_ANSI_N : kVK_Escape;
-            flags = [op isEqual:@"escape"] ? 0 : kCGEventFlagMaskCommand;
+                      [op isEqual:@"new"] ? kVK_ANSI_N : [op isEqual:@"select"] ? kVK_ANSI_A :
+                      [op isEqual:@"return"] ? kVK_Return : kVK_Escape;
+            flags = [op isEqual:@"escape"] || [op isEqual:@"return"] ? 0 : kCGEventFlagMaskCommand;
             count = 1;
         }
         if (!count && ![@[@"click", @"field", @"double", @"right", @"drag", @"scroll"] containsObject:op]) return 2;
         CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
         if (!source) return 4;
         int focusStatus = -999;
-        BOOL prime = mode == 4 && ([op isEqual:@"click"] || [op isEqual:@"drag"]);
-        if (prime) {
+        BOOL left = [op isEqual:@"click"] || [op isEqual:@"drag"] || (argc == 9 && [op isEqual:@"field"]);
+        BOOL prime = (mode == 4 || mode == 6) && left;
+        if ((mode == 4 || mode == 5) && (left || (argc == 9 && count && !human))) {
             focusStatus = Focus(sky, wid);
             usleep(50000);
         }
@@ -124,6 +132,7 @@ int main(int argc, const char **argv) {
             CGEventRef e;
             CGPoint p = local;
             if ([op isEqual:@"drag"] && i > 1) p.x += (i - 1) * 45;
+            if (!count && !CGRectContainsPoint((CGRect){CGPointZero, box.size}, p)) { status = 3; break; }
             CGPoint global = CGPointMake(box.origin.x + p.x, box.origin.y + p.y);
             if (count) {
                 e = CGEventCreateKeyboardEvent(source, keys[i / 2], !(i % 2));
