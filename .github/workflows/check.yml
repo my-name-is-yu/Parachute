@@ -5,5 +5,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - run: make 2>&1
+      - run: |
+          sed -i '' 's/return NO;/{ NSLog(@"fail line %d", __LINE__); return NO; }/' Preview.mm
+          sed -i '' 's/ok = ok \&\& /ok = ok \&\& (NSLog(@"pair line %d", __LINE__),1) \&\& /' Preview.mm
+          make 2>&1
       - run: perl -e 'alarm 180; exec @ARGV' ./Parachute.app/Contents/MacOS/Parachute --self-test
