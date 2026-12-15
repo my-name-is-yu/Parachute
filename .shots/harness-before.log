@@ -1,8 +1,0 @@
-2026-12-15 07:06:18.614 before[1780:7925] screen {{0, 0}, {1024, 768}} visible {{0, 62}, {1024, 681}} scale 1.000000
-2026-12-15 07:06:19.729 before[1780:7925] captured before-card-live 184,218,376,236
-2026-12-15 07:06:20.712 before[1780:7925] captured before-icon-live 184,218,104,104
-2026-12-15 07:06:21.628 before[1780:7925] captured before-close-before 172,206,740,310
-2026-12-15 07:06:22.310 before[1780:7925] captured before-close-after 172,206,740,310
-2026-12-15 07:06:25.612 before[1780:7925] captured before-close-after-3s 172,206,740,310
-2026-12-15 07:06:26.485 before[1780:7925] captured before-card-starting 184,218,376,236
-2026-12-15 07:06:27.405 before[1780:7925] captured before-card-disconnected 184,218,376,236
