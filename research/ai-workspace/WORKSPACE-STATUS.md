@@ -87,9 +87,29 @@ SwiftUI の `AXSelectedTextRange` は取得可能、`AXMarkedRange` は取れな
 
 純正 Skydive/Codex は今回も VM で試さない。実機では同一 Chrome PID の A で「か」を未確定にし、B の同一タブリンク操作中の A の変換と B の遷移を別々に確認すると、今回の分岐を直接比較できる。
 
+## Chrome / Electron の同一条件での追試
+
+Chrome 159.0.8154.59（旧試験の 154 とは異なる）と Electron 45.7.0 / Chromium 156.0.8078.129。両者で同じ合成ページと AXPress を使い、主画面上の窓の矩形と順序を確認した。
+
+| 条件 | Chrome | Electron |
+|---|---|---|
+| A が B を覆った状態で同一タブのリンクを AXPress | 3/3 遷移し、A が自身への Return まで「か」を未確定のまま維持。 | 3/3、同左。 |
+| 隣接配置で `target="_blank"` を AXPress | B のタブとして遷移、A は blur・変換終了。1 回で打ち切り。 | B を opener とする別窓に遷移、A は blur・変換終了。1 回で打ち切り。 |
+| `--process-per-site`、同一タブ | 3/3 で遷移・変換維持。A/B の renderer PID は未確認。 | 3/3 で遷移・変換維持。各試行で A/B が同じ renderer PID であることを確認。既定条件では別 PID。 |
+
+したがって、Chrome でも同一タブ遷移で変換を維持できる。旧試験の失敗は有効な観測だが、バージョンのみを変えた比較はしておらず、失敗原因は未特定。Electron でも新規窓が開く経路では失敗したため、Chrome のアドレス欄やタブバーはその失敗に必須ではない。同じ Chromium バージョンではなく、`NSTextInputContext`・TSM の内部動作は計測していない。遮蔽条件では DOM の composition イベントに加え、AX 窓・フォーカス要素、CG 窓順、入力ソースと候補窓の外部指標をサンプルした（試行ごとの最大間隔 14.97–23.47 ms）。AX 選択範囲は取得できたが marked range と候補窓は観測されなかった。別の Electron 隣接試行では DOM で変換を維持したが、AX フォーカス要素の変更通知を 1 件観測。直接の AppKit キー窓・first responder やサンプル間の変化は未検証。
+
+### アプリ横断・表示の追試
+
+- **異種アプリ**：Chrome A → SwiftUI B、Electron A → SwiftUI B、SwiftUI A → Electron B は各 1 回、B のボタンが動作し A の変換が維持された。各系列の次の試行は IME 準備で失敗し、3 回の再現条件は未達。Safari は新規窓設定または Web AX ノード取得で止まり、Finder / TextEdit は合成窓・エディタの AX 解決で止まった。これらは入力配送や IME への影響を判定できる試行ではない。
+- **3 つの B を共有仮想画面に 1 px ずつ重ね、A で覆う**：3/3 試行、すべての窓で 10.83–11.22 秒、各 18–19 枚の時計がすべて異なり、各窓の AX クリック後のマーカーも持続。Space は全窓で不変、主画面側の交差矩形は A の背面に収まった。測定は IME なしで、キャプチャは窓ごとのラウンドロビン。
+- **主画面に 40 px を残して浮動パネルで覆う**：矩形・窓順上の遮蔽は成立したが、AX 移動で B の Space が `[1]` → `[163]` に変わり、A のフォーカスも失われたため打ち切り。ライブ取得は未判定。目視なし。
+
+[追試のログ](evidence/controlled-ime-and-display.tar.gz)
+
 ## 再現
 
-隔離 VM で、`run.sh` と PoC のネイティブヘルパーを用意してから実行する。各系列は 3 試行で、エラーも `result.json` に記録する。アーカイブにブラウザのプロファイルは含めない。
+隔離 VM で、`run.sh` と PoC のネイティブヘルパーを用意してから実行する。追試は成功条件を最大 3 回測定し、明確な失敗で打ち切る。アーカイブにブラウザのプロファイルは含めない。
 
 ```sh
 python3 profile_probe.py .work/profile-repro --isolated-synthetic-vm
@@ -97,6 +117,8 @@ python3 workspace_probe.py .work/workspace-repro route stale shared-file ax ime-
 python3 same_probe.py .work/wheel-repro wheel-sweep --isolated-synthetic-vm
 (cd ../concurrent-window-control && bash takeover.sh .work/straddle-repro --runtime-ax --background-ax straddle --allow-synthetic-hid --reps 3)
 (cd ../concurrent-window-control && python3 overlap_lab.py .work/overlap-repro --isolated-synthetic-vm)
+(cd ../concurrent-window-control && python3 overlap_lab.py .work/three-repro --multiple --isolated-synthetic-vm)
+(cd ../concurrent-window-control && python3 ime_matrix.py .work/chrome-link-repro --browser chrome --covered --isolated-synthetic-vm)
 ```
 
 [試行ログ](evidence/workspace-status.tar.gz)
