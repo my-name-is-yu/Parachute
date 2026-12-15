@@ -84,6 +84,7 @@ static void fillOverlay(NSRect rect) {
 @property CameraView *card;
 @property NSButton *fold, *hide, *stop;
 @property LiveBadge *badge;
+@property(weak) Toast *toast;
 - (void)show:(Mode)mode;
 - (void)showControls:(BOOL)visible;
 @end
@@ -233,8 +234,8 @@ static void fillOverlay(NSRect rect) {
     [self show:Hidden];
     if (_camera.state != CameraState::Live) return;
     __weak Camera *camera = _camera;
-    [Toast showText:@"Preview hidden. Video is still live." button:@"Stop Camera"
-             action:^{ [camera stop]; } near:NSEvent.mouseLocation duration:3];
+    _toast = [Toast showText:@"Preview hidden. Video is still live." button:@"Stop Camera"
+                      action:^{ [camera stop]; } near:NSEvent.mouseLocation duration:3];
 }
 - (void)stopCamera:(id)sender { [_camera stop]; }
 // Stop Camera joins the other controls only while video is live. The badge steps
@@ -351,7 +352,8 @@ static void fillOverlay(NSRect rect) {
 - (CameraState)state { return _camera.state; }
 // Updates that belong to the preview itself, run before the app-wide handler.
 - (void)cameraChanged {
-    if (_camera.state != CameraState::Live) [Toast.current close];
+    // Close only this preview's toast: the other camera's warning still applies.
+    if (_camera.state != CameraState::Live && _toast == Toast.current) [_toast close];
     [self showControls:!_hide.hidden];
 }
 - (void)onChange:(void (^)(void))handler {
