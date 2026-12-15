@@ -92,7 +92,7 @@ struct Track {
     NSPoint start;
     NSRect initial;
     Grip grip;
-    BOOL left, bottom, moved, scrolling, interrupted;
+    BOOL left, bottom, moved, pressed, scrolling, interrupted;
     NSPoint offset;
     Track track;
 }
@@ -140,6 +140,7 @@ struct Track {
     if (grip == Side) bottom = NSMidY(initial) > NSMidY(area);
     if (grip == Edge) left = NSMidX(initial) > NSMidX(area);
     moved = NO;
+    pressed = YES;
     track.clear();
     track.add(start, event.timestamp);
 }
@@ -178,7 +179,7 @@ struct Track {
 // events are ignored; the release velocity decides where it goes instead.
 - (void)scrollWheel:(NSEvent *)event {
     if (!event.hasPreciseScrollingDeltas || event.momentumPhase != NSEventPhaseNone ||
-        self.owner.mode == Hidden || moved) return;
+        self.owner.mode == Hidden || pressed) return;
     if (event.phase & NSEventPhaseBegan) {
         [self.owner finishTransition];
         // Touching stops a settling preview where it is, under the fingers.
@@ -208,10 +209,11 @@ struct Track {
     }
 }
 - (void)magnifyWithEvent:(NSEvent *)event {
-    if (self.owner.mode != Card || moved || scrolling) return;
+    if (self.owner.mode != Card || pressed || scrolling) return;
     [self.owner pinch:event.magnification phase:event.phase];
 }
 - (void)mouseUp:(NSEvent *)event {
+    pressed = NO;
     if (moved) {
         NSPoint v = grip == Move ? track.velocity(event.timestamp) : NSZeroPoint;
         [self.owner droppedWithVelocity:v free:(event.modifierFlags & NSEventModifierFlagCommand) != 0];
@@ -817,7 +819,10 @@ static NSImage *controlGlyph(BOOL close) {
     // With Command held, it stays exactly where it is let go.
     [self throwFrom:middle() by:NSMakePoint(-120,-80) over:1 flags:NSEventModifierFlagCommand];
     NSRect placed = self.shown;
-    if (!NSEqualRects(placed,NSOffsetRect(r,-120,-80))) return NO;
+    if (!NSEqualRects(placed,NSOffsetRect(r,-120,-80))) {
+        NSLog(@"Free drop failed: %@ from %@", NSStringFromRect(placed), NSStringFromRect(r));
+        return NO;
+    }
     // Pushed past the left edge, it tucks away as an icon in a corner on that side.
     w = NSWidth(placed);
     [self dragFrom:middle() by:NSMakePoint(NSMinX(_area)-NSMinX(placed)-.8*w,0)];
