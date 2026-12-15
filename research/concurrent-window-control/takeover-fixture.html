@@ -11,12 +11,13 @@
 </style>
 <main></main>
 <script>
-const role = new URLSearchParams(location.search).get("role") === "A" ? "A" : "B";
+const requestedRole = new URLSearchParams(location.search).get("role");
+const role = ["A", "C"].includes(requestedRole) ? requestedRole : "B";
 document.title = "Parachute Takeover " + role;
 const main = document.querySelector("main");
 if (role === "A") {
   main.innerHTML = '<h1>Human A</h1><label>Human draft <input id="human" autofocus autocomplete="off"></label>';
-} else {
+} else if (role === "B") {
   main.innerHTML = `<h1>Agent B</h1>
     <button id="click">Fixture increment</button> <output id="count">0</output>
     <form id="form">
@@ -24,6 +25,7 @@ if (role === "A") {
       <label>Fixture controlled <input id="controlled" value="start" autocomplete="off"></label>
       <button id="submit" type="submit">Fixture submit</button>
     </form>
+    <a id="link" href="?role=C" target="_blank" rel="opener">Fixture new tab</a>
     <label>Fixture caret <textarea id="caret">head|tail</textarea></label>
     <div id="editable" role="textbox" aria-label="Fixture editable" contenteditable="true">head|tail</div>
     <div id="gap" aria-hidden="true"></div><button id="bottom">Fixture scroll destination</button><span id="clock" aria-hidden="true"></span>`;
@@ -43,6 +45,7 @@ const values = () => ({
   editable: valid(element("editable")?.textContent), model, editableModel, clicks, submissions, shortcuts, scroll: window.scrollY,
   maxScroll: document.documentElement.scrollHeight - window.innerHeight,
   focused: document.hasFocus(), active: document.activeElement?.id || null,
+  openerIsB: role === "C" && window.opener?.location.search === "?role=B",
   bounds: [window.screenX, window.screenY, window.outerWidth, window.outerHeight],
 });
 function push(kind, event) {

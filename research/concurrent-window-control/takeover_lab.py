@@ -21,7 +21,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path not in ("/trial?role=A", "/trial?role=B"):
+        if self.path not in ("/trial?role=A", "/trial?role=B", "/trial?role=C"):
             self.send_error(404)
             return
         self.send_response(200)
@@ -296,6 +296,80 @@ def ime_trial(out, pid, mode):
     (out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     print(out.name, json.dumps(result, ensure_ascii=False), flush=True)
     if not restored:
+        raise RuntimeError("input source restoration failed; aborting suite")
+
+
+def background_ax(out, pid, link):
+    def call(name, *args, timeout=4):
+        return invoke(out / f"{name}.jsonl", BIN, *args, timeout=timeout)
+
+    identity = rows(out / "identify.jsonl")[-1]
+    b = str(identity["b"])
+    placement = call("placement", "place-behind", pid, "occluded")
+    placed = rows(out / "placement.jsonl")[-1]
+    if placement or not placed.get("occluded") or not placed.get("aFocused") or not placed.get("visibleArea"):
+        raise RuntimeError(f"B not covered on the main display: {placed}")
+    if call("source-before", "ime-state"):
+        raise RuntimeError("could not read input source")
+    previous = rows(out / "source-before.jsonl")[-1]
+    result = {}
+    marked = None
+    operations = ["ax-parameters", "ax-replace", "press", "ax-japanese", "submit", "scroll"]
+    if link:
+        operations.append("ax-link")
+    try:
+        with child(out / "watch.jsonl", BIN, "watch", pid):
+            wait_for(out / "watch.jsonl", lambda r: r["aFocused"])
+            if call("source-select", "ime-select", pid) or call("compose", "ime-key", pid, "compose"):
+                raise RuntimeError("IME setup refused")
+            marked = wait_for(out / "page.jsonl", lambda r: r["role"] == "A" and r["kind"] == "input"
+                              and r["inputType"] == "insertCompositionText" and r["human"] == "か")
+            with child(out / "capture.jsonl", BIN, "behind-capture", pid, b) as capture:
+                for op in operations[:-1]:
+                    result[op] = call(op, "inputs", pid, op)
+                    time.sleep(.17)
+                result["capture"] = capture.wait(timeout=5)
+            result[operations[-1]] = call(operations[-1], "inputs", pid, operations[-1])
+            time.sleep(.3)
+            result["confirmStatus"] = call("confirm", "ime-key", pid, "confirm")
+            if not result["confirmStatus"]:
+                wait_for(out / "page.jsonl", lambda r: r["role"] == "A" and r["kind"] == "compositionend")
+    except (RuntimeError, subprocess.SubprocessError) as error:
+        result["error"] = str(error)
+    finally:
+        result["restored"] = call("source-after", "ime-restore", previous["current"],
+                                  *("enabled" if previous[key] else "disabled"
+                                    for key in ("parentEnabled", "paletteEnabled"))) == 0
+    page = rows(out / "page.jsonl")
+    steps = {op: [r for r in rows(out / f"{op}.jsonl") if r["kind"] == "input-step"] for op in operations}
+    if marked:
+        confirm = next((r["t"] for r in rows(out / "confirm.jsonl") if r["kind"] == "ime-key"), None)
+        ending = [r for r in page if r["role"] == "A" and r["kind"] == "compositionend"]
+        stop = confirm or time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
+        a = [r for r in page if r["role"] == "A" and marked["received"] <= r["received"] < stop]
+        watch = [r for r in rows(out / "watch.jsonl") if marked["received"] <= r["t"] < stop]
+        result.update(
+            aConfirmed=bool(confirm and len(ending) == 1 and ending[0]["received"] >= confirm
+                            and ending[0]["compositionData"] == "か"),
+            aDOMIntact=all(r["focused"] and r["active"] == "human" and r["human"] == "か"
+                           and r["bounds"] == marked["bounds"] and r["kind"] not in ("blur", "compositionend")
+                           for r in a),
+            aNativeIntact=bool(watch) and all(r["aFocused"] and all(r[k] == watch[0][k]
+                                             for k in ("x", "y", "z", "front")) for r in watch),
+            samples=len(watch))
+    last_b = max((r for r in page if r["role"] == "B"), key=lambda r: r["seq"])
+    captures = [r for r in rows(out / "capture.jsonl") if r["kind"] == "behind-capture" and r["hash"] != "missing"]
+    result.update(
+        axStatuses={op: [r["status"] for r in entries] for op, entries in steps.items()},
+        clicked=last_b["clicks"], text=last_b["value"],
+        inputEvents=[{"value": r["value"], "type": r["inputType"], "trusted": r["trusted"]}
+                     for r in page if r["role"] == "B" and r["kind"] == "input" and r["eventTarget"] == "value"],
+        submitted=last_b["submissions"], scrolled=last_b["scroll"], maxScroll=last_b["maxScroll"],
+        linkOpenedFromB=any(r["role"] == "C" and r["openerIsB"] for r in page),
+        freshHashes=len({r["hash"] for r in captures}), occluded=placed["occluded"])
+    (out / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    print(out.name, json.dumps(result, ensure_ascii=False), flush=True)
+    if not result["restored"]:
         raise RuntimeError("input source restoration failed; aborting suite")
 
 
@@ -659,6 +733,7 @@ def main():
     parser.add_argument("--space-moves", nargs="+", choices=["jump", "step", "preassign"])
     parser.add_argument("--shared-space", action="store_true")
     parser.add_argument("--ime", nargs="+", choices=["control", "relay"])
+    parser.add_argument("--background-ax", choices=("editable", "link"))
     parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--virtual", action="store_true")
     parser.add_argument("--experiment-active-move", action="store_true")
@@ -668,7 +743,7 @@ def main():
     parser.add_argument("--allow-synthetic-hid", action="store_true")
     args = parser.parse_args()
     modes = (args.inputs, args.takeover, args.move_probe, args.key_control, args.buffer_keys, args.behind, args.mirror,
-             args.space_moves, args.ime)
+             args.space_moves, args.ime, args.background_ax)
     if sum(mode is not None for mode in (*modes, args.enable)) != 1:
         parser.error("choose exactly one experiment")
     if any(mode is not None for mode in modes) and not args.allow_synthetic_hid:
@@ -681,9 +756,15 @@ def main():
         parser.error("--experiment-active-move requires --virtual without --expect-handoff")
     if args.runtime_ax and (args.force_ax or args.enable):
         parser.error("--runtime-ax is a separate normal-launch condition")
+    if args.background_ax and not args.runtime_ax:
+        parser.error("--background-ax requires --runtime-ax")
     if args.shared_space and (not args.space_moves or "preassign" in args.space_moves):
         parser.error("--shared-space requires --space-moves without preassign")
     args.out.mkdir(parents=True, exist_ok=False)
+    if args.background_ax:
+        for i in range(args.reps):
+            trial(args.out / f"background-ax-{i + 1}", lambda out, pid: background_ax(out, pid, args.background_ax == "link"),
+                  args.force_ax, args.runtime_ax, cover=True)
     if args.space_moves:
         space_moves(args.out, args.space_moves, args.reps, args.runtime_ax, args.force_ax, args.shared_space)
     for method in args.ime or []:

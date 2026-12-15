@@ -65,6 +65,9 @@ static void RouteWindowEvent(NSWindow *window, NSEvent *event) {
     if (event.type == NSEventTypeKeyDown)
         Row(@"route-window", @{@"wid":@(window.windowNumber), @"eventWindow":@(event.windowNumber),
             @"key":@(window.isKeyWindow), @"code":@(event.keyCode)});
+    if (event.type == NSEventTypeApplicationDefined || event.type == NSEventTypeSystemDefined)
+        Row(@"route-other", @{@"wid":@(window.windowNumber), @"eventWindow":@(event.windowNumber),
+            @"type":@(event.type), @"key":@(window.isKeyWindow)});
 }
 
 @interface RouteWindow : NSWindow
@@ -199,6 +202,15 @@ static void RouteWindowEvent(NSWindow *window, NSEvent *event) {
         [self.child orderFrontRegardless];
         Row(@"route-ready",@{@"wid":@(self.child.windowNumber),@"key":@(NSApp.keyWindow.windowNumber)});
         [NSTimer scheduledTimerWithTimeInterval:.3 repeats:NO block:^(NSTimer *timer) {
+            if ([self.probe isEqual:@"key-routing-other"]) {
+                for (NSNumber *type in @[@(NSEventTypeApplicationDefined), @(NSEventTypeSystemDefined)]) {
+                    NSEvent *event=[NSEvent otherEventWithType:type.unsignedIntegerValue location:NSZeroPoint
+                        modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.child.windowNumber
+                        context:nil subtype:0 data1:0 data2:0];
+                    [NSApp postEvent:event atStart:NO];
+                }
+                return;
+            }
             NSEvent *event=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
                 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.child.windowNumber
                 context:nil characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:kVK_ANSI_X];

@@ -1245,6 +1245,25 @@ struct Takeover {
         case "ax-japanese":
             guard let field = element(web, ["AXTextField"], label: "Fixture text"), settable("AXValue", field) else { exit(4) }
             emit("input-step", ["op": op, "status": set("AXValue", "にほんご比較" as CFString, on: field).rawValue])
+        case "ax-parameters":
+            guard let field = element(web, ["AXTextField"], label: "Fixture text") else { exit(4) }
+            for (name, node) in [("web", web), ("field", field)] {
+                var attributes: CFArray?
+                let status = AXUIElementCopyParameterizedAttributeNames(node, &attributes)
+                emit("input-step", ["node": name, "status": status.rawValue, "attributes": attributes as? [String] ?? []])
+            }
+        case "ax-replace":
+            guard let field = element(web, ["AXTextField"], label: "Fixture text") else { exit(4) }
+            var range = CFRange(location: 0, length: 0)
+            guard let value = AXValueCreate(.cfRange, &range) else { exit(4) }
+            let parameter = ["AXReplacementRange": value, "AXReplacementText": "sample1"] as CFDictionary
+            var result: CFTypeRef?
+            let status = AXUIElementCopyParameterizedAttributeValue(field, "AXReplaceRangeWithText" as CFString,
+                                                                    parameter, &result)
+            emit("input-step", ["op": op, "status": status.rawValue, "value": attr("AXValue", of: field) ?? ""])
+        case "ax-link":
+            guard let link = element(web, ["AXLink"], label: "Fixture new tab") else { exit(4) }
+            emit("input-step", ["op": op, "status": perform("AXPress", link).rawValue])
         case "submit", "field-confirm", "tab-focus":
             let label = ["submit": "Fixture submit", "field-confirm": "Fixture text", "tab-focus": "Fixture controlled"][op]!
             guard let target = element(web, op == "submit" ? ["AXButton"] : ["AXTextField"], label: label) else { exit(4) }

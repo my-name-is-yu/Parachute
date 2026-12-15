@@ -33,7 +33,7 @@ static int SameAX(id app, id window, NSString *action) {
     AXError enhanced=AXUIElementSetAttributeValue((__bridge AXUIElementRef)window,CFSTR("AXEnhancedUserInterface"),kCFBooleanTrue);
     AXError appEnhanced=AXUIElementSetAttributeValue((__bridge AXUIElementRef)app,CFSTR("AXEnhancedUserInterface"),kCFBooleanTrue);
     id web=nil;
-    for (int i=0;i<12 && !web;i++) {
+    for (int i=0;i<45 && !web;i++) {
         web=FindAX(window,@"AXWebArea",nil,12);
         if (!web) usleep(90000);
     }
