@@ -8,7 +8,7 @@ import signal
 import subprocess as sp
 import time
 
-from apps import child, chrome, find, focus, now, on_display, page, place, post, retry, rows, state, textedit, wait
+from apps import CHROME, child, chrome, cmd, find, focus, now, on_display, page, place, post, retry, rows, state, textedit, wait
 from trial import drive
 
 
@@ -41,7 +41,8 @@ def trial(out, display, variant):
         timer = variant in ("plain", "order", "activate", "ignore", "cooperate")
         fixture = timer or variant.startswith("fixture")
         if fixture:
-            args = ["activate" if variant=="cooperate" else variant] if timer else []
+            args = (["activate" if variant=="cooperate" else variant] if timer else
+                    ["ignore-routed"] if variant=="fixture-ignore-routed" else [])
             p = stack.enter_context(child(out/"agent.jsonl", "fixture", "agent", display["did"], *args))
             raw = wait(out/"agent.jsonl", "ready", p)
             b = find(raw["pid"], "Parachute Workspace Agent Fixture")
@@ -51,7 +52,8 @@ def trial(out, display, variant):
             b = place(stack.enter_context(textedit(out)), display)
         else:
             url = stack.enter_context(page(out))
-            b, _ = chrome(stack, out, "B", url)
+            quiet = {"chrome-silent":"--silent-launch", "chrome-no-startup":"--no-startup-window"}
+            b, _ = chrome(stack, out, "B", url, quiet.get(variant))
             b = place(b, display)
         p = stack.enter_context(child(out/"human.jsonl", "fixture", "human", 0,
                       *([f"yield:{b['pid']}"] if variant=="cooperate" else [])))
@@ -59,15 +61,25 @@ def trial(out, display, variant):
         pre = state(b["pid"])
         if pre["front"] != a["pid"]:
             raise RuntimeError("B probe must begin with A frontmost")
-        watch = stack.enter_context(child(out/"focus.jsonl", "windows", "watch",
-                    a["pid"], b["pid"], a["wid"], 2 if variant.endswith("-preassert") else 0))
+        policy = 3 if variant=="chrome-notify" else 2 if variant.endswith("-preassert") else 0
+        watch = stack.enter_context(child(out/"focus.jsonl", "windows", "watch", a["pid"], b["pid"], a["wid"], policy))
         wait(out/"focus.jsonl", "ready", watch)
         start = now()
         with (out/"human-post.log").open("w") as f:
             writer = sp.Popen(drive(0, "human", a, a), stdout=f, stderr=f)
             try:
                 time.sleep(.45)
-                posted = None if timer else post(4, "new", b, a)
+                probe = None
+                if variant in ("chrome-agent","chrome-background","chrome-make"):
+                    r = cmd("windows", variant, b["pid"], b["wid"])
+                    probe = {"status":r.returncode, "observation":r.stdout.strip()}
+                if variant=="chrome-ipc":
+                    t = now()
+                    r = sp.run([CHROME, f"--user-data-dir={(out/'profile-B').resolve()}",
+                                "--new-window",url+"/B"], capture_output=True, timeout=5)
+                    posted = {"op":"ipc", "status":r.returncode, "t":t}
+                else:
+                    posted = None if timer or variant=="chrome-make" else post(4, "new", b, a)
                 ordered=None
                 if variant.endswith(("-key-order","-move-order")):
                     old={w["wid"] for w in pre["windows"]}
@@ -86,7 +98,7 @@ def trial(out, display, variant):
         old = {w["wid"] for w in pre["windows"]}
         events = rows(out/"human.jsonl")
         typing = [e for e in events if e["kind"] == "text"]
-        return {"pidA":a["pid"], "pidB":b["pid"], "start":start, "posted":posted,"ordered":ordered,
+        return {"pidA":a["pid"], "pidB":b["pid"], "start":start, "posted":posted,"ordered":ordered,"probe":probe,
                 "endFront":state_b["front"],
                 "windows":[w | {"onDisplay":on_display(w,display)} for w in state_b["windows"] if w["wid"] not in old],
                 "agent":[e for e in rows(out/"agent.jsonl") if e["kind"] in ("new-start","new")],
@@ -100,7 +112,9 @@ def main():
     p.add_argument("out", type=Path)
     p.add_argument("variants", nargs="+", choices=("plain","order","activate","ignore","cooperate","fixture","textedit",
                    "preview","script-editor","chrome","chrome-preassert","textedit-preassert",
-                   "fixture-key-order","textedit-key-order","textedit-move-order"))
+                   "fixture-key-order","textedit-key-order","textedit-move-order","fixture-ignore-routed",
+                   "chrome-ipc","chrome-make","chrome-silent","chrome-no-startup",
+                   "chrome-agent","chrome-background","chrome-notify"))
     p.add_argument("--isolated-synthetic-vm", required=True, action="store_true")
     args = p.parse_args()
     args.out.mkdir()

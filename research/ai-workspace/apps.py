@@ -106,7 +106,7 @@ def retry(fn):
     raise RuntimeError("expected state not reached")
 
 
-def chrome(stack, out, role, url):
+def chrome(stack, out, role, url, quiet_flag=None):
     profile = (out / f"profile-{role}").resolve()
     (profile / "Default").mkdir(parents=True)
     (profile / "Default" / "Preferences").write_text(json.dumps(
@@ -114,7 +114,11 @@ def chrome(stack, out, role, url):
          "savefile": {"default_directory": str((out / "saved").resolve())}}))
     proc = stack.enter_context(child(out / f"chrome-{role}.log", CHROME, f"--user-data-dir={profile}",
         "--no-first-run", "--no-default-browser-check", "--disable-background-networking",
-        "--window-size=740,570", url + "/" + role))
+        "--window-size=740,570", *([quiet_flag] if quiet_flag else [url + "/" + role])))
+    if quiet_flag:
+        retry(lambda: proc.poll() is None and (profile / "SingletonSocket").is_symlink())
+        sp.run([CHROME, f"--user-data-dir={profile}", "--new-window", url + "/" + role],
+               capture_output=True, check=True, timeout=8)
     ready = wait(out / f"{role}.jsonl", "ready", proc)
     return find(proc.pid, f"Parachute Lab {role}"), ready
 

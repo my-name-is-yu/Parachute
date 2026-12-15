@@ -2,6 +2,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
 #import <dlfcn.h>
+#import <objc/runtime.h>
 
 static id Read(id node, CFStringRef key) {
     CFTypeRef result = NULL;
@@ -14,6 +15,75 @@ static void Print(id value) {
     fwrite(data.bytes, 1, data.length, stdout);
     puts("");
     fflush(stdout);
+}
+
+static pid_t SLPSFront(int (*get)(ProcessSerialNumber *)) {
+    ProcessSerialNumber front={0};
+    pid_t pid=-1;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if (!get(&front)) GetProcessPID(&front,&pid);
+#pragma clang diagnostic pop
+    return pid;
+}
+
+static void ConnectionNotice(uint32_t type, void *data, size_t size, void *context, int cid) {
+    uint64_t time=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    int (*get)(ProcessSerialNumber *)=dlsym(context,"_SLPSGetFrontProcess");
+    uint32_t wid=0;
+    if (type==808 && size>=sizeof(wid)) memcpy(&wid,data,sizeof(wid));
+    Print(@{@"kind":@"connection", @"event":@(type), @"wid":@(wid), @"cid":@(cid),
+            @"front":@(SLPSFront(get)), @"t":@(time)});
+}
+
+static int ChromeProbe(NSString *op, pid_t pid, uint32_t wid) {
+    NSRunningApplication *app=[NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    NSDictionary *window=[(NSArray *)CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow,wid)) firstObject];
+    if (![app.bundleIdentifier isEqual:@"com.google.Chrome"] || app.active ||
+        ![window[(id)kCGWindowOwnerPID] isEqual:@(pid)] ||
+        ![window[(id)kCGWindowName] hasPrefix:@"Parachute Lab B"]) return 3;
+    if ([op isEqual:@"chrome-make"]) {
+        NSAppleEventDescriptor *target=[NSAppleEventDescriptor descriptorWithProcessIdentifier:pid];
+        OSStatus permission=AEDeterminePermissionToAutomateTarget(target.aeDesc,'core','crel',false);
+        if (permission) {
+            Print(@{@"permission":@(permission)});
+            return 5;
+        }
+        NSAppleEventDescriptor *event=[NSAppleEventDescriptor appleEventWithEventClass:'core' eventID:'crel'
+            targetDescriptor:target returnID:kAutoGenerateReturnID transactionID:kAnyTransactionID];
+        [event setParamDescriptor:[NSAppleEventDescriptor descriptorWithTypeCode:'cwin'] forKeyword:'kocl'];
+        NSError *error=nil;
+        NSAppleEventDescriptor *reply=[event sendEventWithOptions:NSAppleEventSendWaitForReply | NSAppleEventSendNeverInteract
+            timeout:2 error:&error];
+        int status=reply ? [reply paramDescriptorForKeyword:keyErrorNumber].int32Value : (int)error.code;
+        Print(@{@"permission":@0, @"status":@(status), @"reply":@(reply!=nil)});
+        return status || !reply;
+    }
+    CFStringRef *key=dlsym(RTLD_DEFAULT,"_kLSApplicationTypeKey");
+    CFStringRef *value=dlsym(RTLD_DEFAULT,[op isEqual:@"chrome-agent"] ?
+        "_kLSApplicationUIElementTypeKey" : "_kLSApplicationBackgroundOnlyTypeKey");
+    OSStatus (*set)(int,CFTypeRef,CFStringRef,CFStringRef,CFDictionaryRef *)=
+        dlsym(RTLD_DEFAULT,"_LSSetApplicationInformationItem");
+    CFDictionaryRef (*copy)(int,CFTypeRef,CFArrayRef)=dlsym(RTLD_DEFAULT,"_LSCopyApplicationInformation");
+    SEL sel=NSSelectorFromString(@"applicationSerialNumber");
+    NSMethodSignature *sig=[app methodSignatureForSelector:sel];
+    if (!key || !value || !set || !copy || !sig || strcmp(sig.methodReturnType,"^{__LSASN=}")) {
+        Print(@{@"setAvailable":@(set!=NULL), @"copyAvailable":@(copy!=NULL),
+                @"keyAvailable":@(key!=NULL), @"valueAvailable":@(value!=NULL),
+                @"asnType":sig ? @(sig.methodReturnType) : NSNull.null});
+        return 5;
+    }
+    CFTypeRef (*asnFor)(id,SEL)=(void *)[app methodForSelector:sel];
+    CFTypeRef asn=asnFor(app,sel);
+    if (!asn) return 5;
+    NSArray *keys=@[(__bridge NSString *)*key];
+    NSDictionary *before=CFBridgingRelease(copy(-2,asn,(__bridge CFArrayRef)keys));
+    OSStatus status=set(-2,asn,*key,*value,NULL);
+    NSDictionary *after=CFBridgingRelease(copy(-2,asn,(__bridge CFArrayRef)keys));
+    NSString *name=(__bridge NSString *)*key;
+    Print(@{@"status":@(status), @"requested":(__bridge NSString *)*value,
+            @"before":before[name] ?: NSNull.null, @"after":after[name] ?: NSNull.null});
+    return status!=0;
 }
 
 static int Watch(pid_t a, pid_t b, uint32_t wid, int policy) {
@@ -38,6 +108,14 @@ static int Watch(pid_t a, pid_t b, uint32_t wid, int policy) {
         }];
     if (policy==2) Print(@{@"kind":@"preassert",@"status":@(set(&human,wid,0x200)),
         @"t":@(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))});
+    if (policy==3) {
+        int (*notify)(uint32_t,typeof(ConnectionNotice) *,uint32_t,void *)=
+            dlsym(sky,"SLSRegisterConnectionNotifyProc");
+        if (!notify) return 5;
+        for (NSNumber *event in @[@729,@730,@808,@1202])
+            Print(@{@"kind":@"register",@"event":event,
+                    @"status":@(notify(connection(),ConnectionNotice,event.unsignedIntValue,sky))});
+    }
     Print(@{@"kind":@"ready"});
     pid_t prev=-2;
     for (int i=0;i<3300;i++) {
@@ -76,6 +154,8 @@ int main(int argc, const char **argv) {
         if (pid < 2) return 2;
         NSString *op = @(argv[1]);
         if ([op isEqual:@"watch"] && argc==6) return Watch(pid,atoi(argv[3]),atoi(argv[4]),atoi(argv[5]));
+        if (argc==4 && [@[@"chrome-make",@"chrome-agent",@"chrome-background"] containsObject:op])
+            return ChromeProbe(op,pid,atoi(argv[3]));
         id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
         AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)app, .25);
         if ([op isEqual:@"menu-new"]) {

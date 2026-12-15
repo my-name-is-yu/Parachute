@@ -4,6 +4,8 @@
 
 [CLI PoC と実機 Skydive の試験手順](README.md) · [AppKit/標準アプリの新規窓、SLPS、保存名の追試](FRONTING.md)
 
+[Chrome の新規窓と前面化の最終追試](CHROME-ACTIVATION.md)：別経路・起動フラグ・外部のアプリ種別指定でも前面化は残り、無干渉な新規窓作成は未実証。
+
 ## 仮説と反証
 
 仮説：別 PID の B を仮想画面に新規作成すれば、WindowServer のカーソルを動かさず、生イベントを B の AppKit に配送できる。macOS 26.6.2 (25G83) VM の同じ GUI セッションで、通常の AppKit ウィンドウを別プロセス A/B から生成。B は自身で仮想画面に最初のウィンドウを配置する。ドラッグ・クリックは Accessibility を持たない独自 Canvas で検証、テキストは標準 NSTextView、保存は NSSavePanel。ドライバは別プロセスで、座標イベント・実キーコードだけを送り、A/B に AX 操作やエンジン用 IPC を送らない。

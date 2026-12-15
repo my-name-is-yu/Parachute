@@ -149,7 +149,7 @@ static void Row(NSString *kind, NSDictionary *fields) {
                 [NSApp yieldActivationToApplication:target];
                 Row(@"yield",@{@"pid":@(pid)});
             }
-        } else [self newWindow:nil];
+        } else if (![self.probe isEqual:@"ignore-routed"]) [self newWindow:nil];
     }];
 }
 - (void)textDidChange:(NSNotification *)notification {
@@ -166,7 +166,7 @@ static void Row(NSString *kind, NSDictionary *fields) {
     [self.child setFrameOrigin:NSMakePoint(NSMinX(f)+80, NSMinY(f)+80)];
     self.child.title = @"Parachute Workspace Child Fixture";
     if ([self.probe isEqual:@"activate"]) [NSApp activate];
-    if ([self.probe isEqual:@"ignore"]) {
+    if ([@[@"ignore", @"ignore-routed"] containsObject:self.probe ?: @""]) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         [NSApp activateIgnoringOtherApps:YES];
