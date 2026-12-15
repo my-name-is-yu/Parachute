@@ -4,6 +4,8 @@
 
 対象を別プロセスの非キーパネルに映す研究用プロトタイプ。ライブ映像の測定は [チェックポイント 3](CHECKPOINT-3.md)、実機で試す手順と限界は [チェックポイント 4](CHECKPOINT-4.md)。純正 Skydive/Codex は未検証。
 
+[研究報告・最終ホールドアウト評価](REPORT.md)
+
 ```sh
 # 隔離 GUI のみ。アクセシビリティ権限を通常の方法で許可する。
 cd research/proxy-window
