@@ -169,6 +169,41 @@ static bool ready(Displays ids) {
     return isolated(target(ids.mac)) && isolated(target(ids.phone));
 }
 
+// Shows the warning mark next to the menu bar title for a few seconds whenever a
+// camera newly fails. The tooltip keeps the reason for as long as it lasts.
+@interface FailureAlert : NSObject
+@property(weak) NSStatusBarButton *button;
+- (void)showMac:(NSString *)mac phone:(NSString *)phone;
+@end
+
+@implementation FailureAlert {
+    NSString *mac, *phone;
+    NSTimer *timer;
+}
+- (void)showMac:(NSString *)macFailure phone:(NSString *)phoneFailure {
+    // Compare per camera so a second failure still raises its own alert.
+    BOOL fresh = (macFailure && ![macFailure isEqual:mac]) || (phoneFailure && ![phoneFailure isEqual:phone]);
+    mac = macFailure;
+    phone = phoneFailure;
+    NSString *reason = mac && phone ? [NSString stringWithFormat:@"Mac: %@\niPhone: %@", mac, phone] : mac ?: phone;
+    _button.toolTip = reason ?: @"Parachute";
+    if (fresh) {
+        [timer invalidate];
+        _button.imagePosition = NSImageLeft;
+        _button.image = glyph::templateImage(glyph::Warning, 18, @"Camera stopped");
+        __weak FailureAlert *weakSelf = self;
+        timer = [NSTimer scheduledTimerWithTimeInterval:4 repeats:NO block:^(NSTimer *) { [weakSelf clear]; }];
+    } else if (!reason) {
+        [self clear];
+    }
+}
+- (void)clear {
+    [timer invalidate];
+    timer = nil;
+    _button.image = nil;
+}
+@end
+
 int main(int argc, char **argv) {
     const bool test = argc == 2 && std::strcmp(argv[1], "--self-test") == 0;
     if (argc > 1 && !test) {
@@ -211,6 +246,8 @@ int main(int argc, char **argv) {
         Intro *intro __attribute__((objc_precise_lifetime)) = [Intro new];
         [item.menu addItemWithTitle:@"Show Intro Again" action:@selector(show:) keyEquivalent:@""].target = intro;
         [item.menu addItemWithTitle:@"Quit Parachute" action:@selector(stop:) keyEquivalent:@""].target = app;
+        FailureAlert *alert = [FailureAlert new];
+        alert.button = item.button;
         void (^update)(void) = ^{
             macItem.state = macPreview.streaming ? NSControlStateValueOn : NSControlStateValueOff;
             phoneItem.state = phonePreview.streaming ? NSControlStateValueOn : NSControlStateValueOff;
@@ -219,6 +256,7 @@ int main(int argc, char **argv) {
             item.button.toolTip = [NSString stringWithFormat:@"Mac — %@\niPhone — %@", mac, phone];
             item.button.image = glyph::templateImage(macPreview.streaming || phonePreview.streaming ? glyph::ParachuteLive : glyph::Parachute,
                 18, [NSString stringWithFormat:@"Parachute, Mac %@, iPhone %@", mac, phone]);
+            [alert showMac:macPreview.failureReason phone:phonePreview.failureReason];
         };
         [macPreview onChange:update];
         [phonePreview onChange:update];

@@ -13,8 +13,32 @@
     NSDictionary *style = @{NSFontAttributeName:[NSFont systemFontOfSize:self.bounds.size.width / 20 weight:NSFontWeightMedium],
                             NSForegroundColorAttributeName:NSColor.whiteColor};
     NSSize size = [label sizeWithAttributes:style];
-    [label drawAtPoint:NSMakePoint(NSMidX(self.bounds)-size.width/2, NSMidY(self.bounds)-size.height/2)
-            withAttributes:style];
+    double y = NSMidY(self.bounds)-size.height/2;
+    if (self.detail.length) {
+        NSMutableParagraphStyle *centered = [NSMutableParagraphStyle new];
+        centered.alignment = NSTextAlignmentCenter;
+        // The card is always dark, so resolve the secondary label color for dark appearance.
+        __block NSColor *secondary = nil;
+        [[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua] performAsCurrentDrawingAppearance:^{
+            secondary = [NSColor colorWithCGColor:NSColor.secondaryLabelColor.CGColor];
+        }];
+        NSDictionary *small = @{NSFontAttributeName:[NSFont systemFontOfSize:MAX(11., self.bounds.size.width / 40)],
+                                NSForegroundColorAttributeName:secondary,
+                                NSParagraphStyleAttributeName:centered};
+        NSRect box = NSInsetRect(self.bounds, self.bounds.size.width / 10, 0);
+        box.size.height = ceil([self.detail boundingRectWithSize:box.size options:NSStringDrawingUsesLineFragmentOrigin
+            attributes:small].size.height);
+        double gap = size.height * .3;
+        box.origin.y = NSMidY(self.bounds) - (size.height + gap + box.size.height)/2;
+        y = NSMaxY(box) + gap;
+        [self.detail drawWithRect:box options:NSStringDrawingUsesLineFragmentOrigin attributes:small];
+    }
+    [label drawAtPoint:NSMakePoint(NSMidX(self.bounds)-size.width/2, y) withAttributes:style];
+}
+- (void)setDetail:(NSString *)detail {
+    if (detail == _detail || [detail isEqual:_detail]) return;
+    _detail = [detail copy];
+    self.needsDisplay = YES;
 }
 @end
 
@@ -84,7 +108,7 @@ static void fillOverlay(NSRect rect) {
 @property Mode mode;
 @property NSRect area, cardFrame, iconFrame;
 @property CameraView *card;
-@property NSButton *fold, *hide, *stop;
+@property NSButton *fold, *hide, *stop, *settings;
 @property LiveBadge *badge;
 @property(weak) Toast *toast;
 @property NSMenuItem *stopBothItem;
@@ -173,6 +197,7 @@ static void fillOverlay(NSRect rect) {
     _sourceName = display.sourceName;
     _menu = menu;
     _camera = [[Camera alloc] initWithDisplay:display menu:menu phone:phone];
+    [self onChange:nil];
     [_menu addItem:NSMenuItem.separatorItem];
     NSInteger modeTag = 1;
     for (NSString *title in @[@"Hide Preview", @"Show Preview", @"Collapse to Icon"]) {
@@ -220,6 +245,21 @@ static void fillOverlay(NSRect rect) {
     _stop.autoresizingMask = NSViewMinXMargin|NSViewMinYMargin;
     [_panel.contentView addSubview:_stop];
     [self showControls:NO];
+    _settings = [NSButton buttonWithTitle:@"Open System Settings" target:_camera action:@selector(openSettings:)];
+    _settings.controlSize = NSControlSizeSmall;
+    _settings.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+    [_settings sizeToFit];
+    NSRect b = surface.bounds;
+    [_settings setFrameOrigin:NSMakePoint(round(NSMidX(b)-NSWidth(_settings.frame)/2), 14)];
+    _settings.autoresizingMask = NSViewMinXMargin|NSViewMaxXMargin|NSViewMaxYMargin;
+    [surface addSubview:_settings];
+    [self refreshFailure];
+}
+- (void)refreshFailure {
+    // Only the local preview explains the failure. The virtual display is what a
+    // meeting sees, so it keeps showing the plain off state.
+    _card.detail = _camera.failureReason;
+    _settings.hidden = !_camera.needsPermission || _mode != Card;
 }
 - (NSButton *)control:(glyph::Kind)kind title:(NSString *)title x:(double)x action:(SEL)action {
     NSButton *button = [NSButton buttonWithImage:glyph::controlImage(kind,title) target:self action:action];
@@ -373,11 +413,13 @@ static void fillOverlay(NSRect rect) {
 }
 - (BOOL)streaming { return _camera.streaming; }
 - (CameraState)state { return _camera.state; }
+- (NSString *)failureReason { return _camera.failureReason; }
 // Updates that belong to the preview itself, run before the app-wide handler.
 - (void)cameraChanged {
     // Close only this preview's toast: the other camera's warning still applies.
     if (_camera.state != CameraState::Live && _toast == Toast.current) [_toast close];
     [self showControls:!_hide.hidden];
+    [self refreshFailure];
 }
 - (void)onChange:(void (^)(void))handler {
     __weak Preview *weak = self;

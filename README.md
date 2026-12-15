@@ -24,6 +24,8 @@ On launch, Parachute adds two 1280 × 720 displays named "Parachute Mac" and "Pa
 
 Open the menu bar item and choose **Mac** or **iPhone** to pick a camera. **Start Both Cameras** starts each camera when there is exactly one candidate for it. **Stop Camera** in a submenu, or **Stop Both Cameras**, clears the video on that display. **Control-Option-Command-P** stops both cameras from any app; it never starts one. If the iPhone is not listed, make sure Continuity Camera is available and open the menu again.
 
+If a camera stops on its own, a warning mark appears in the menu bar for a few seconds, and the preview and the submenu say why. The virtual display only shows that the camera is off, because people in your meeting see it. A disconnected camera restarts when it comes back; **Stop Camera** cancels the wait. If camera access is denied, use **Open System Settings** in the submenu or the preview.
+
 ### Previews
 
 **Show Both Previews** and **Hide Both Previews** change both previews at once; each submenu also has its own controls. Drag a preview to move it and drag a corner to resize it. Hover over a preview to show its controls: collapse it to a small icon, or hide it. Click the icon to restore the preview. Positions are kept until the app quits.
