@@ -1,6 +1,7 @@
 #import <Carbon/Carbon.h>
 #include "Cursor.hpp"
 #import "Preview.h"
+#import "Toast.h"
 #import <AppKit/AppKit.h>
 #include <cstring>
 
@@ -57,7 +58,7 @@ static NSScreen *target(CGDirectDisplayID ident) {
 }
 
 // A timer or signal can fire while AppKit is waiting for its next event.
-static void stopDisplay() {
+static void stopRunLoop() {
     [NSApp stop:nil];
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
         location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0
@@ -131,13 +132,25 @@ static NSWindow *makeWindow(NSScreen *screen, NSString *name) {
     return window;
 }
 
+static bool testToast() {
+    __block bool pressed = false;
+    Toast *toast = [Toast showText:@"Self-test" button:@"Stop Camera" action:^{ pressed = true; }
+                              near:NSEvent.mouseLocation duration:5];
+    if (!toast.panel.visible || toast.panel.keyWindow || Toast.current != toast) return false;
+    [toast.button performClick:nil];
+    return pressed && !toast.panel.visible && !Toast.current;
+}
+
 static bool ready(Displays ids) {
     return isolated(target(ids.mac)) && isolated(target(ids.phone));
 }
 
 int main(int argc, char **argv) {
     const bool test = argc == 2 && std::strcmp(argv[1], "--self-test") == 0;
-    if (argc > 1 && !test) return 2;
+    if (argc > 1 && !test) {
+        fprintf(stderr,"usage: %s [--self-test]\n",argv[0]);
+        return 2;
+    }
     @autoreleasepool {
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
@@ -146,7 +159,7 @@ int main(int argc, char **argv) {
         NSObject *mac __attribute__((objc_precise_lifetime)) = createDisplay(@"Parachute Mac",1,&ids.mac);
         NSObject *phone __attribute__((objc_precise_lifetime)) = createDisplay(@"Parachute iPhone",2,&ids.phone);
         if (!mac || !phone || ids.mac == ids.phone) {
-            fprintf(stderr,"Cannot create two independent displays\n");
+            fprintf(stderr,"Couldn't create the two virtual displays\n");
             return 1;
         }
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
@@ -154,11 +167,11 @@ int main(int argc, char **argv) {
         if (!target(ids.mac) || !target(ids.phone) || !park(ids)) return 1;
         deadline = [NSDate dateWithTimeIntervalSinceNow:3];
         do { pump(); } while (!ready(ids) && deadline.timeIntervalSinceNow>0);
-        if (!ready(ids)) { fprintf(stderr,"Could not isolate both displays\n"); return 1; }
-        NSWindow *a = makeWindow(target(ids.mac),@"Mac");
-        NSWindow *b = makeWindow(target(ids.phone),@"iPhone");
-        if (!a || !b) return 1;
-        NSLog(@"Mac %u: %@, iPhone %u: %@",ids.mac,NSStringFromRect(a.frame),ids.phone,NSStringFromRect(b.frame));
+        if (!ready(ids)) { fprintf(stderr,"Couldn't place the virtual displays apart from other displays\n"); return 1; }
+        NSWindow *macWindow = makeWindow(target(ids.mac),@"Mac");
+        NSWindow *phoneWindow = makeWindow(target(ids.phone),@"iPhone");
+        if (!macWindow || !phoneWindow) return 1;
+        NSLog(@"Mac %u: %@, iPhone %u: %@",ids.mac,NSStringFromRect(macWindow.frame),ids.phone,NSStringFromRect(phoneWindow.frame));
         NSStatusItem *item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
         item.menu = [NSMenu new];
         item.button.toolTip = @"Parachute";
@@ -167,21 +180,21 @@ int main(int argc, char **argv) {
         macItem.submenu = [NSMenu new];
         phoneItem.submenu = [NSMenu new];
         NSScreen *main = NSScreen.screens.firstObject;
-        Preview *left = [[Preview alloc] initWithDisplay:(CameraView *)a.contentView screen:main menu:macItem.submenu phone:NO];
-        Preview *right = [[Preview alloc] initWithDisplay:(CameraView *)b.contentView screen:main menu:phoneItem.submenu phone:YES];
-        [left addPairControls:item.menu other:right];
+        Preview *macPreview = [[Preview alloc] initWithDisplay:(CameraView *)macWindow.contentView screen:main menu:macItem.submenu phone:NO];
+        Preview *phonePreview = [[Preview alloc] initWithDisplay:(CameraView *)phoneWindow.contentView screen:main menu:phoneItem.submenu phone:YES];
+        [macPreview addPairControls:item.menu other:phonePreview];
         [item.menu addItem:NSMenuItem.separatorItem];
         [item.menu addItemWithTitle:@"Quit Parachute" action:@selector(stop:) keyEquivalent:@""].target = app;
         void (^update)(void) = ^{
-            macItem.state = left.streaming ? NSControlStateValueOn : NSControlStateValueOff;
-            phoneItem.state = right.streaming ? NSControlStateValueOn : NSControlStateValueOff;
-            int count = left.streaming + right.streaming;
+            macItem.state = macPreview.streaming ? NSControlStateValueOn : NSControlStateValueOff;
+            phoneItem.state = phonePreview.streaming ? NSControlStateValueOn : NSControlStateValueOff;
+            int count = macPreview.streaming + phonePreview.streaming;
             item.button.title = count ? [NSString stringWithFormat:@"🪂 🟢%d", count] : @"🪂";
         };
-        [left onChange:update];
-        [right onChange:update];
+        [macPreview onChange:update];
+        [phonePreview onChange:update];
         update();
-        printf("Both displays ready. Stop via menu.\n");
+        printf("Virtual displays ready\n");
         fflush(stdout);
         BOOL ok = YES;
         if (test) {
@@ -192,10 +205,12 @@ int main(int argc, char **argv) {
             bool backedOff = check.idle();
             check.remember(CGMainDisplayID(),CGPointMake(1,0));
             ok = backedOff && !check.idle() && check.excluded(ids.mac) && check.excluded(ids.phone) && !check.excluded(CGMainDisplayID())
-                && [left testPair:right] && [left testModes] && [right testModes]
+                && [macPreview testPair:phonePreview] && [macPreview testModes] && [phonePreview testModes]
+                && macPreview.state == CameraState::Off && phonePreview.state == CameraState::Off
+                && testToast()
                 && [front isEqual:NSWorkspace.sharedWorkspace.frontmostApplication]
-                && a.visible && b.visible && a.screen == target(ids.mac) && b.screen == target(ids.phone);
-            printf("Dual display test: %s\n",ok ? "PASS" : "FAIL");
+                && macWindow.visible && phoneWindow.visible && macWindow.screen == target(ids.mac) && phoneWindow.screen == target(ids.phone);
+            printf("Self-test: %s\n",ok ? "PASS" : "FAIL");
         } else {
             __block CameraCursor cursor{ids.mac,ids.phone};
             dispatch_queue_t queue = dispatch_queue_create("Parachute.cursor",DISPATCH_QUEUE_SERIAL);
@@ -220,20 +235,20 @@ int main(int argc, char **argv) {
                 RegisterEventHotKey(kVK_ANSI_R,controlKey|optionKey|cmdKey,key,GetApplicationEventTarget(),0,&hotKey);
             id observer = [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification
                 object:nil queue:nil usingBlock:^(NSNotification *) {
-                    if (!target(ids.mac) || !target(ids.phone) || a.screen != target(ids.mac) || b.screen != target(ids.phone)) {
-                        [a orderOut:nil];
-                        [b orderOut:nil];
-                        stopDisplay();
+                    if (!target(ids.mac) || !target(ids.phone) || macWindow.screen != target(ids.mac) || phoneWindow.screen != target(ids.phone)) {
+                        [macWindow orderOut:nil];
+                        [phoneWindow orderOut:nil];
+                        stopRunLoop();
                         return;
                     }
-                    [a setFrame:a.screen.frame display:YES];
-                    [b setFrame:b.screen.frame display:YES];
-                    [left updateScreen:NSScreen.screens.firstObject];
-                    [right updateScreen:NSScreen.screens.firstObject];
+                    [macWindow setFrame:macWindow.screen.frame display:YES];
+                    [phoneWindow setFrame:phoneWindow.screen.frame display:YES];
+                    [macPreview updateScreen:NSScreen.screens.firstObject];
+                    [phonePreview updateScreen:NSScreen.screens.firstObject];
                 }];
             signal(SIGINT, SIG_IGN);
             dispatch_source_t interrupt = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0, dispatch_get_main_queue());
-            dispatch_source_set_event_handler(interrupt, ^{ stopDisplay(); });
+            dispatch_source_set_event_handler(interrupt, ^{ stopRunLoop(); });
             dispatch_resume(interrupt);
             [app run];
             dispatch_source_cancel(timer);
@@ -243,10 +258,10 @@ int main(int argc, char **argv) {
             dispatch_source_cancel(interrupt);
             [NSNotificationCenter.defaultCenter removeObserver:observer];
         }
-        [a orderOut:nil];
-        [b orderOut:nil];
-        [left close];
-        [right close];
+        [macWindow orderOut:nil];
+        [phoneWindow orderOut:nil];
+        [macPreview close];
+        [phonePreview close];
         [NSStatusBar.systemStatusBar removeStatusItem:item];
         return ok ? 0 : 1;
     }
