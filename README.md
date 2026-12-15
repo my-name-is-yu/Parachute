@@ -41,3 +41,19 @@ Quit the app, then run the following to check virtual display creation, camera c
 ```sh
 make && ./Parachute.app/Contents/MacOS/Parachute --self-test
 ```
+
+### Keep permissions across local rebuilds
+
+In Keychain Access, choose **Certificate Assistant → Create a Certificate**, name it
+**Parachute Local Development**, and choose **Self Signed Root** and **Code Signing**.
+Keep the identity in your login keychain and trust it for Code Signing on this Mac.
+Quit Parachute, then install and launch the local build:
+
+```sh
+make install-local
+open "$HOME/Applications/Parachute.app"
+```
+
+Grant Accessibility and Screen Recording to that copy in System Settings. Reuse the
+same certificate and path on every rebuild; do not grant permissions to the ad hoc
+build in the repository instead. This identity is for local builds only.
