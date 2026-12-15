@@ -49,9 +49,15 @@ inline CGRect snap(CGRect rect, CGRect area) {
 // Stack next to another preview that already holds the same corner.
 inline CGRect avoid(CGRect rect, CGRect other, CGRect area) {
     if (CGRectIsEmpty(other) || !CGRectIntersectsRect(rect, other)) return rect;
+    // Prefer the side toward the screen middle; take the other side if that one does not fit.
     const bool top = CGRectGetMidY(rect) > CGRectGetMidY(area);
-    rect.origin.y = top ? CGRectGetMinY(other) - margin - rect.size.height : CGRectGetMaxY(other) + margin;
-    return fit(rect, area);
+    CGRect below = rect, above = rect;
+    below.origin.y = CGRectGetMinY(other) - margin - rect.size.height;
+    above.origin.y = CGRectGetMaxY(other) + margin;
+    below = fit(below, area);
+    above = fit(above, area);
+    const CGRect first = top ? below : above, second = top ? above : below;
+    return CGRectIntersectsRect(first, other) && !CGRectIntersectsRect(second, other) ? second : first;
 }
 // Damped spring step response (SwiftUI-style response and damping fraction), 0 to 1 with overshoot.
 inline double spring(double t, double response = .2, double damping = .6) {

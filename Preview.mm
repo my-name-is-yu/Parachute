@@ -457,6 +457,7 @@ static NSImage *controlGlyph(BOOL close) {
     _cardFrame.size = NSMakeSize(w,w*9/16);
     _cardFrame = layout::fit(_cardFrame,_area);
     _iconFrame = NSZeroRect;
+    [self finishTransition];
     if (_mode == Hidden) return;
     [self stopMotion];
     _iconFrame = layout::swapSize(_cardFrame,NSMakeSize(layout::iconSize,layout::iconSize),_area);
@@ -572,6 +573,9 @@ static NSImage *controlGlyph(BOOL close) {
     ok = ok && NSEqualRects(original,other.shown) && !NSIntersectsRect(original,self.shown);
     [self show:Icon];
     ok = ok && other.mode == Card && NSEqualRects(original,other.shown);
+    // Stacking flips direction when the preferred side would be clamped into an overlap.
+    CGRect area = CGRectMake(0,0,1024,576), big = CGRectMake(692,12,320,315), upper = CGRectMake(692,204,320,180);
+    ok = ok && !CGRectIntersectsRect(layout::avoid(upper,big,area),big);
     // Restoring an icon that the other preview is stacked on pushes the other one aside.
     NSRect icon = self.shown, card = other.shown;
     [other dragFrom:NSMakePoint(NSWidth(card)/2+pad,NSHeight(card)/2+pad)
