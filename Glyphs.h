@@ -34,18 +34,20 @@ inline void draw(Kind kind, NSRect rect) {
     switch (kind) {
     case Parachute:
     case ParachuteLive: {
-        // Canopy with a scalloped hem, four lines and a small payload.
-        [outline moveToPoint:pt(2, 10)];
-        [outline curveToPoint:pt(16, 10) controlPoint1:pt(2, 17) controlPoint2:pt(16, 17)];
-        for (int i = 0; i < 3; ++i) {
-            const double x = 16 - 14.0/3*(i+1);
-            [outline curveToPoint:pt(x, 10) controlPoint1:pt(x + 14.0/3*.75, 11.4) controlPoint2:pt(x + 14.0/3*.25, 11.4)];
+        // Half-round canopy over a hem of four shallow scallops, three lines and a small payload.
+        [outline moveToPoint:pt(1.5, 9)];
+        [outline curveToPoint:pt(9, 16.5) controlPoint1:pt(1.5, 13.14) controlPoint2:pt(4.86, 16.5)];
+        [outline curveToPoint:pt(16.5, 9) controlPoint1:pt(13.14, 16.5) controlPoint2:pt(16.5, 13.14)];
+        for (int i = 1; i <= 4; ++i) {
+            const double x = 16.5 - 3.75*i;
+            [outline curveToPoint:pt(x, 9) controlPoint1:pt(x + 2.5, 9.8) controlPoint2:pt(x + 1.25, 9.8)];
         }
         [outline closePath];
         if (kind == ParachuteLive) [outline fill];
-        const double tops[] = {2.4, 6.67, 11.33, 15.6}, ends[] = {7.6, 8.5, 9.5, 10.4};
-        for (int i = 0; i < 4; ++i) line(detail, tops[i], 10, ends[i], 5);
-        [solid appendBezierPathWithRoundedRect:box(7.25, 1.5, 3.5, 3.5) xRadius:.9*s yRadius:.9*s];
+        line(detail, 1.9, 8.6, 7.4, 4.4);
+        line(detail, 16.1, 8.6, 10.6, 4.4);
+        line(detail, 9, 8.6, 9, 4.6);
+        [solid appendBezierPathWithRoundedRect:box(7.25, 1.75, 3.5, 3) xRadius:.9*s yRadius:.9*s];
         break;
     }
     case Laptop:
