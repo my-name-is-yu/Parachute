@@ -8,6 +8,7 @@ struct CameraCursor {
     CGPoint lastPoint = {};
     bool retry = false;
     unsigned still = 0;
+    CGPoint landed = {}; // Where the cursor was last moved back to.
 
     // Back off only after half a second at the same safe location.
     bool idle() const { return still >= 20; }
@@ -27,7 +28,7 @@ struct CameraCursor {
         return !CGGetDisplaysWithPoint(point,1,&id,&count) && count ? id : 0;
     }
 
-    static void center() {
+    static CGPoint center() {
         CGDirectDisplayID ids[32], dest = CGMainDisplayID();
         uint32_t count = 0;
         if (!CGGetActiveDisplayList(32,ids,&count)) {
@@ -35,23 +36,28 @@ struct CameraCursor {
                 if (CGDisplayIsBuiltin(ids[i])) { dest = ids[i]; break; }
         }
         CGRect bounds = CGDisplayBounds(dest);
-        CGWarpMouseCursorPosition(CGPointMake(CGRectGetMidX(bounds),CGRectGetMidY(bounds)));
+        CGPoint point = CGPointMake(CGRectGetMidX(bounds),CGRectGetMidY(bounds));
+        CGWarpMouseCursorPosition(point);
+        return point;
     }
 
-    void sample() {
+    // Returns true when the cursor was moved back out of a camera display.
+    bool sample() {
         CGEventRef event = CGEventCreate(nullptr);
-        if (!event) return;
+        if (!event) return false;
         CGPoint point = CGEventGetLocation(event);
         CFRelease(event);
         auto id = displayAt(point);
-        if (!id) return;
+        if (!id) return false;
         if (!excluded(id)) {
             remember(id,point);
-            return;
+            return false;
         }
         still = 0;
         if (retry || !lastDisplay || displayAt(lastPoint) != lastDisplay ||
-            CGWarpMouseCursorPosition(lastPoint) != kCGErrorSuccess) center();
+            CGWarpMouseCursorPosition(lastPoint) != kCGErrorSuccess) landed = center();
+        else landed = lastPoint;
         retry = true;
+        return true;
     }
 };
