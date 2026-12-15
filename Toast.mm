@@ -1,3 +1,4 @@
+#import "Sharing.h"
 #import "Toast.h"
 #include "Layout.hpp"
 
@@ -51,6 +52,7 @@ static Toast *shown;
     _panel.hasShadow = YES;
     _panel.hidesOnDeactivate = NO;
     _panel.releasedWhenClosed = NO;
+    _panel.sharingType = localSharingType();
     _panel.level = NSPopUpMenuWindowLevel;
     _panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     _panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
