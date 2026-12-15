@@ -69,6 +69,27 @@ The public `NSWorkspace.OpenConfiguration` and `open` options on this SDK have n
 
 No path both created a virtual-display window without moving it and preserved A's composition in at least two of three trials. There was no change to the product menu or ZIP. Raw synthetic fixture logs, launch samples, and the one-Desktop cleanup screenshot are in `~/.devin-files/parachute-virtual-windows/direct-control-ys3aby44/`.
 
+### Cross-app parking, AX creation, and Chrome activation controls
+
+On macOS 26.6.2, the installed, locally signed Parachute parked Safari **1/1**, Finder **1/1**, and TextEdit **2/2** usable times while the separate SwiftUI fixture A was composing. The target window reached the virtual display, and A still reported the same key-window number, first responder, frontmost PID, and marked text before its own Return. In the logged second TextEdit run, all 361 samples in the interval retained this state. Extra attempts hit menu targeting, Safari resetting to an oversized startup rectangle, or A not entering marked composition; they do not count as passes. This establishes that the previously observed same-PID Chrome break is not inevitable when parking across apps. It does not establish that sharing a PID is the only trigger: A and the target apps also differed across experiments.
+
+A disposable external probe registered `kAXWindowCreatedNotification` per target PID and attempted an AX move to an existing virtual display from the callback. A ScreenCaptureKit stream requested a 60 Hz minimum frame interval on the main display. The counts below are complete delivered frames OCR-scanned for the synthetic marker, not complete presentation coverage or a guarantee against unlabeled window chrome. The VM printed `IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver` during capture; the stream delivered samples, but effective cadence was below the request.
+
+| New window via `open -g` | Callback and placement | Main-display marker frames |
+|---|---|---|
+| Finder folder | Named at notification; AX move succeeded, virtual final frame | 0/55 |
+| TextEdit document | Named at notification; AX move succeeded, virtual final frame | 0/43 |
+| Safari local HTML, title-matched probe | Notified as `Untitled`; marker guard skipped move; physical final frame | 12/22 |
+| Safari local HTML, synthetic-only `Untitled` retry | `SLSSetWindowAlpha(0)`, AX resize and move, then alpha restore all returned 0; virtual final frame | 0/20 |
+
+Chrome A's frontmost PID did not change in the sampled final states. A confirmed the Finder/TextEdit pair's one tracked composition after both opens, but the per-operation AX check failed and there was no separate TextEdit composition; neither Safari stream run had a verified IME precondition. A production watcher would need to distinguish newly created documents from save panels, sheets, and unrelated windows even when reported as `Untitled`. Save panels were not tested. The Safari retry changed both startup eligibility and alpha/resize from the baseline, so the observed zero cannot be attributed to alpha. No capture route reached the integration gate.
+
+With a disposable, loopback-debugged Chrome profile, `Target.createTarget(newWindow: true, background: true)` followed by `Browser.setWindowBounds` created a same-PID browser window on physical bounds (430, 320, 630, 535), then moved it to the virtual display. In **2/2 usable repetitions**, A stayed AX focused with no DOM blur or composition end before its own Return. One extra invocation lacked a valid composition precondition. This distinguishes the combined background creation/move path from foreground creation: Chrome can create another window in the same PID without necessarily committing A. It is neither born on the virtual display nor an app-independent path.
+
+A Meta-modified CDP mouse click delivered to the synthetic link in the already parked B produced a C tab in **1/1** trial, but also focused B in AX and committed A. The PID did not change. This did not deliver a non-activating click, so it cannot answer whether a truly non-activating tab would preserve composition. Chrome AX snapshots and DOM events do not directly report its AppKit key-window state.
+
+No product code changed or ZIP was rebuilt. Evidence: `~/.devin-files/parachute-virtual-windows/cross-park-laqd26lb/`.
+
 ## Real-Mac reproduction (synthetic windows only)
 
 1. On macOS 14 or later, build and run using `make && open Parachute.app`. Open two windows of the same Chrome instance with disposable test pages: a text input for A and a changing clock plus a clickable marker for B. Keep B smaller than 1256 × 664 points.
