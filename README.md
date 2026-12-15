@@ -34,6 +34,10 @@ Hiding a preview does not stop the camera. The virtual display keeps showing vid
 
 The virtual displays are placed so that they do not touch any real display. If the cursor still ends up on one, Parachute moves it back to where it was. Press **Control-Option-Command-R** at any time to move the cursor to the center of the built-in display.
 
+### Launch at Login
+
+**Launch at Login** opens Parachute when you log in. It registers the app at its current location, so turn it on after placing Parachute.app where it will stay, such as Applications. If macOS needs your approval, Login Items settings opens. You can also turn it off there.
+
 ### Quit
 
 **Quit Parachute** stops both cameras and removes the virtual displays.

@@ -4,6 +4,7 @@
 #import "Preview.h"
 #import "Toast.h"
 #import <AppKit/AppKit.h>
+#import <ServiceManagement/ServiceManagement.h>
 #include <cstring>
 
 // Private CoreGraphics interfaces. Resolve classes at runtime.
@@ -24,6 +25,34 @@
 - (instancetype)initWithDescriptor:(CGVirtualDisplayDescriptor *)desc;
 - (BOOL)applySettings:(CGVirtualDisplaySettings *)settings;
 @property(readonly) CGDirectDisplayID displayID;
+@end
+
+// Registers the app bundle itself as a login item. The menu row reads the
+// status each time the menu opens, so changes made in System Settings show up.
+@interface LoginItem : NSObject <NSMenuItemValidation>
+@end
+@implementation LoginItem
+- (void)toggleLogin:(NSMenuItem *)sender {
+    SMAppService *service = SMAppService.mainAppService;
+    BOOL turnOn = service.status != SMAppServiceStatusEnabled;
+    NSError *error = nil;
+    BOOL ok = turnOn ? [service registerAndReturnError:&error] : [service unregisterAndReturnError:&error];
+    if (turnOn && service.status == SMAppServiceStatusRequiresApproval) {
+        [SMAppService openSystemSettingsLoginItems];
+        return;
+    }
+    if (ok) return;
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = turnOn ? @"Couldn't turn on Launch at Login." : @"Couldn't turn off Launch at Login.";
+    alert.informativeText = error.localizedDescription ?: @"";
+    [NSApp activateIgnoringOtherApps:YES];
+    [alert runModal];
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    item.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled
+        ? NSControlStateValueOn : NSControlStateValueOff;
+    return YES;
+}
 @end
 
 static NSObject *createDisplay(NSString *name, unsigned serial, CGDirectDisplayID *outID) {
@@ -151,6 +180,14 @@ static bool ready(Displays ids) {
     return isolated(target(ids.mac)) && isolated(target(ids.phone));
 }
 
+// True when row sits in the same group as quit, above it.
+static bool inLastGroup(NSMenu *menu, NSMenuItem *row, NSMenuItem *quit) {
+    NSInteger i = [menu indexOfItem:row], end = [menu indexOfItem:quit];
+    if (i < 0 || i >= end) return false;
+    for (; i < end; ++i) if ([menu itemAtIndex:i].separatorItem) return false;
+    return true;
+}
+
 int main(int argc, char **argv) {
     const bool test = argc == 2 && std::strcmp(argv[1], "--self-test") == 0;
     if (argc > 1 && !test) {
@@ -186,7 +223,11 @@ int main(int argc, char **argv) {
         Preview *phonePreview = [[Preview alloc] initWithDisplay:(CameraView *)phoneWindow.contentView screen:main menu:item.menu phone:YES];
         [macPreview addPairControls:item.menu other:phonePreview];
         [item.menu addItem:NSMenuItem.separatorItem];
-        [item.menu addItemWithTitle:@"Quit Parachute" action:@selector(stop:) keyEquivalent:@"q"].target = app;
+        LoginItem *login __attribute__((objc_precise_lifetime)) = [LoginItem new];
+        NSMenuItem *loginRow = [item.menu addItemWithTitle:@"Launch at Login" action:@selector(toggleLogin:) keyEquivalent:@""];
+        loginRow.target = login;
+        NSMenuItem *quitRow = [item.menu addItemWithTitle:@"Quit Parachute" action:@selector(stop:) keyEquivalent:@"q"];
+        quitRow.target = app;
         void (^update)(void) = ^{
             int count = macPreview.streaming + phonePreview.streaming;
             item.button.image = glyph::templateImage(count ? glyph::ParachuteLive : glyph::Parachute, 18,
@@ -206,6 +247,7 @@ int main(int argc, char **argv) {
             bool backedOff = check.idle();
             check.remember(CGMainDisplayID(),CGPointMake(1,0));
             ok = backedOff && !check.idle() && check.excluded(ids.mac) && check.excluded(ids.phone) && !check.excluded(CGMainDisplayID())
+                && [login validateMenuItem:loginRow] && inLastGroup(item.menu,loginRow,quitRow)
                 && [macPreview testPair:phonePreview] && [macPreview testModes] && [phonePreview testModes]
                 && stopped(macPreview.state) && stopped(phonePreview.state)
                 && testToast()
