@@ -1,0 +1,88 @@
+# macOS 上で、既存のウィンドウだけに作業を引き渡せるか
+
+## 結論
+
+**表示を移さずに同時操作できる経路がある。ただし、今回最も確実なのは「キーボード・マウスをもう一組作る」経路ではなく、既存ウィンドウのアクセシビリティ要素に意味のある操作を送る経路。** AppKit の B に対するボタン、スクロール位置、140 字の AX 操作は、A がキーのまま、同じ PID でも別 PID でも連続で実測合格した。入力は「文字列を設定」であって「キーや IME を送った」ことではない。PID 宛て実キーイベントは別 PID では B に届く条件があるが、同じ PID ではキーウィンドウ A に混入した。ポインタが動かなかったことは、誤配送のなかったことを意味しない。
+
+1. **OS 上の自作プログラム:** AX が十分な対象なら、画面や Space を変えずに始められる。全画面・仮想画面は視界からの退避・撮影・プレビューの選択肢であって、入力分離そのものではない。
+2. **純正 Skydive:** 今回の VM では未ログインのため実行せず。純正が直接送る入力で同時合格するとは言えない。補助パネルの AX 操作が元ウィンドウに届くことは別のクライアントで実測できたが、Skydive が AX を選ぶか、別手段に委譲できるかは未確認。
+3. **事前判定:** 既知のアプリ・役割・操作の組み合わせに限定し、対象ウィンドウと AX 要素が厳密に照合でき、アクションが有効な場合だけ実行できる。AX 権限・要素・書き込み可否だけでは一般的な「干渉しない」の保証にならない。未校正の Chrome/Electron、IME、ショートカット、Canvas 等は最初の入力を送らず引き取りを求める。
+
+## 環境と計測
+
+| 項目 | 実測 |
+|---|---|
+| OS/CPU | macOS 26.6.2、25G83、arm64 Apple M4 Pro (Virtual)、機種 VirtualMac2,1。実機ではない |
+| GUI | /dev/console は devin、UID 501 の launchctl ドメインは Aqua、NSWindow と対象アプリの可視表示あり |
+| 画面 | NSScreen 1 枚、原点 (0,0)・1600×1200pt。system_profiler SPDisplaysDataType は表示詳細を返さず |
+| 権限 | 実行した probe から AX 信頼、CG イベント投稿、リスン（Input Monitoring）、スクリーン収録のプリフライトが全て true。[記録](evidence/sequence/permissions.json)。設定変更なし。別のバイナリ・実行元の Skydive や Codex に権限があるという意味ではない |
+| アプリ | Chrome 154.0.8037.93、Safari 26.6.2。ChatGPT と Codex のアプリは VM の /Applications と /System/Applications に設置されていなかった。ChatGPT 公開 DMG の取得・読み取り専用マウント・署名検証・取り外しは成功（1.2026.183、arm64、最小 OS 14.0）。インストールや対象プランのログインは行っていない |
+| 人間役 | 物理入力ではなくタグ付きの合成 HID。A に `a` 28 回、次に 20 回のマウス移動、最後に約 0.6 秒静止。入力役なしのアプリ内直接書き込みとは異なる。日本語 IME は未計測 |
+
+AI 役なしの対照、操作単独、連続実行で毎回 B のウィンドウ・A の入力を作り直した。A/B と送信役、外部観測の生データは同じ `CLOCK_UPTIME_RAW` のナノ秒値で結合できる。アプリ内部: ウィンドウの実受信（タグ、イベント種別）、UI の値・増分・位置、キー/first responder。外部: NSWorkspace 前面 PID、CGEvent のシステムポインタ座標、可視 CGWindowList の A/B の相対位置。A のキーウィンドウと NSWorkspace 前面 PID は別指標。生データにはテスト文字以外、キー文字や他ウィンドウ名を記録しない。
+
+外部ポーリングの要求間隔は 5ms、実間隔は各試行の `max_poll_gap_ms` に記録した。アプリ側状態も 5ms タイマーと UI 変更通知で測定。サンプル間の一瞬の前面化・離脱や、他のウィンドウ同士の順序変更は見逃し得る。最大時間は異常サンプル開始から回復まで（回復がなければ最後のサンプルまで）の長さで、OS の真の継続時間ではない。0ms は連続の無干渉保証ではなく観測下限。「静止後」は結果を別記し、同時合格に含めない。
+
+Devin 自身の画面操作も経路で区別した。マウス移動アクションを 1024×768 座標系の (144,320) に送ると、外部 CG ポインタは 1600×1200 座標の (225,500) に変化（開始時 (217,501)）。操作後 6 秒でも同じ位置。したがって VM の Devin デスクトップのマウス経路は純粋な裏側の入力ではない。これを Skydive 自身、AX ツール、CDP の実装の証拠にはしない。全自動の採点中はその画面操作を使っていない。
+
+内容の完全一致、増分 1、AX スクロールの期待差 212.5pt（AppKit の 1pt 量子化を考慮し ±0.5pt）、イベント方式の期待差 120pt（±0.5pt）、A の文字欠落/混入・誤操作なし、A のフォーカス・前面・順序・ポインタ異常なし、B の UI 変化と人間役の活動区間が重なる場合だけ合格。scroll は AXScrollBar の正規化値設定であり、マウスホイールや OS のスクロールジェスチャとは区別した。AX と PID の scroll の入力要求はそれぞれ相対位置とピクセル量であるため、各期待結果で評価した。
+
+## 操作別の結果と証拠
+
+すべて [結果一覧](RESULTS.md) に記載。同じラベルの試行数・途中で停止した試行は区別した。JSONL の採点原本と生トレースの取り出し方は [evidence/README.md](evidence/README.md)。アプリと OS は特記がなければ上記の AppKit / 25G83。
+
+- **直接 AX:** A のキー状態は保ったまま B の AXButton の `AXPress`、AXScrollBar の `AXValue`、AXTextField の `AXValue` が成功。B の値設定に物理キー/クリックの受信は必要なかった。
+- **再現性:** 最終ガード付きの連続試行は直接 AX、リレー→AX ともに同一 PID 3/3、別 PID 3/3。計 12/12。前面・順序、ポインタ、A のフォーカスの観測された最大異常時間は 0ms。12 試行で最大のサンプル間隔は 33.437ms。
+- **公開 PID・同一 PID:** 直接 B へ送るつもりの Unicode キーイベント 140 件が A のキー入力に混入し、A の合成入力 28 文字が失われない場合にも A が 168 文字になる。同じ PID に届けることと、特定ウィンドウに届けることは別。位置・クリック状態に加えて公開の window-under-pointer フィールドを 2 個足しても、今回のクリック/ホイールは改善しなかった。テキストにはそのマウス用フィールドを付けていない。
+- **反証の狙い:** 同じ送信コードを別 PID の B に向けると値は 140 字になっているので、「Unicode イベントが VM で無効」や「検証の B フィールドが非前面では文字を書けない」という説明とは合わない。同じ PID では送信タグを実際に A が受けた。ウィンドウ内のより詳しい OS の配信ルールは未検証。
+- **人間役の段階:** 直接 AX は A の HID マウス移動中も同一・別 PID それぞれ 2/2 同時合格。A 停止後も各 1/1 で B の 3 操作は成功したが、合格表では同時とは数えない。奪って戻す経路は成功扱いにしていない。
+- **ウィンドウ特定と AX 判定:** 再現コードは自分でビルドした fixture を実行ファイルのパス・PID・CGWindowID で限定し、そのプロセスの B の AX ロールとラベル、アクションまたは書き込み可否を確認する。`.work/probe agent classify B_PID B_WID text 0 0` は送信せず能力だけを判定し、未知の操作は拒否する。AX 不可時に通常の HID に落とさない。プロダクションなら AXWindow と CGWindowID の一意な照合、見つかった対象の発行時再検証・同一世代の観測・破壊的操作の確認を増やす。
+
+## 非公開経路と、既存 OSS からの切り分け
+
+**公開仕様:** [AppKit keyWindow](https://developer.apple.com/documentation/appkit/nsapplication/keywindow)、[AXUIElementPerformAction](https://developer.apple.com/documentation/applicationservices/axuielementperformaction(_:_:))、[CGEvent.postToPid](https://developer.apple.com/documentation/coregraphics/cgevent/posttopid(_:))、[SCWindow.isActive](https://developer.apple.com/documentation/screencapturekit/scwindow/isactive)。SDK の CGEvent.h は CGEventPostToPid をプロセスのイベントストリームへ投稿する API とする。ウィンドウ指定や、アプリ内での受理を保証していない。SCWindow.isActive と isOnScreen は別で、撮影の鮮度はプロパティでなく時計画素から評価した。
+
+**OSS 作者の報告とコード（今回の AppKit 実測とは別）:**
+
+- [cua-driver の記事](https://github.com/trycua/cua/blob/c41cbc0c629bcf7eafea959a6ed4919b9717eecf/blog/inside-macos-window-internals.md) は AppKit 状態と WindowServer の前面化を分け、Chromium の初回クリックと認証・ウィンドウ位置の違い、リモート AX observer を挙げる。[同コミットの mouse.rs / keyboard.rs / skylight.rs](https://github.com/trycua/cua/tree/c41cbc0c629bcf7eafea959a6ed4919b9717eecf/libs/cua-driver/rust/crates/platform-macos/src/input) では、window-local 座標と複数フィールド、限定した前面化なしのフォーカス記録、マウスとキーボードで異なるルートがある。SkyLight がない場合に PID 宛て公開 API に落ちる分岐は、グローバル HID ではない。一方、別の明示的な foreground/HID 経路が実装されているので、cua-driver 全体を常に非干渉とは言えない。記事中の Chromium ゲート仮説やプライマークリックの効果は未再現。
+- [yabai の window_manager.c](https://github.com/koekeishiya/yabai/blob/b96339d1f8c2bbb45387154da830e96c987a116c/src/window_manager.c#L1298) の `window_manager_focus_window_without_raise` は同一 PSN の切替に defocus/focus レコードと待ち時間を使うが、現行コードはその後 `_SLPSSetFrontProcessWithOptions` と make-key を呼ぶ。したがって名前だけから「前面プロセスも変えない」とは言えない。
+- [Agent Screen](https://github.com/Fanzzzd/agent-screen/tree/9d5c78ae8f7386f6ba389ad78f81d2f59505edf8/apps/macos/src/mac/real_input) のネイティブ入力には HIDEventTap へ送る物理系経路がある。[SpaceO](https://github.com/ParthJadhav/SpaceO/tree/163798f3d4e2daa42b6f8769f7a4ae79dd2af706/Sources) の CGVirtualDisplay の寿命管理、WindowMovement の AXPosition、Capture の desktopIndependentWindow は入力分離と独立した構成要素。[Yomado の InputLease](https://github.com/chekusu/yomado/blob/c999c76d6ef3c1fb27e70c7cc44601aeea47d611/app/InputLease.m) は同意、期限、正常終了後の前面/ポインタ復帰を分ける。復帰可能と同時操作可能は違う。リポジトリのコードを確認したもので、個々の OSS の実行は未検証。
+
+**実験した追加の組み合わせ:** `SkyLight.swift` は別バイナリで、このビルドでのシンボルを確認する。素の SLEventPostToPid、マウスのウィンドウ番号＋ウィンドウ内座標、B だけに送る focus/make-key を別行にして、A に defocus を送らず `SLPSSetFrontProcessWithOptions` も呼ばない。3 個のレコードの戻り値は 0 でも、A のフォーカスは保たれ、同一 PID の B では全操作が失敗した。別 PID の B では focus なしでも非キー・非前面の NSTextView が 140 件を受信したので、別 PID でのキー成功はこの SPI に依存しなかった。クリック・ホイールは今回の組み合わせで成功しなかった。Chromium 用の認証エンベロープ、プライマーや OSS 全体は未再現。受信先のログと実 UI 変化で判定する。PSN の取得やシンボル解決に失敗した場合はそこで止める。SIP/TCC の無効化、他アプリの書換え、権限の回避はしていない。
+
+**Chrome 154 の対照:** A を別 PID の AppKit で前面に置くと、使い捨て Chrome の B では AXToolbar は見えたが WebArea / Web Button は見えなかった。`AXManualAccessibility` の設定は `-25205`（attribute unsupported）。[既定起動の記録](evidence/browser/chrome-ax.jsonl)。起動時に `--force-renderer-accessibility` だけを加えると WebArea が初めから見え、Web 本文の試験ボタンで AXPress の初回・2 回目とも増分が反映され、AXValue で 140 字完全一致。前面 PID は操作前後とも A。[フラグありの記録](evidence/browser-forced/chrome-ax.jsonl)。これは起動時の AX 環境が結果を変え得る実例で、標準起動の既存 Chrome を途中から有効化する方法、純正 AI が AX を使う証明、同一 Chrome PID の分離、操作中のポインタ無干渉の証明ではない。ブラウザの試行は各 1、通常プロファイルは不使用、ツールバーは存在確認だけ。
+
+## 撮影と移動
+
+ScreenCaptureKit の `desktopIndependentWindow` で 260ms 以上離した短い連続スナップショットを比較した。時計ラベルだけを固定サイズに描き直して SHA256 を計算。ハッシュの異なりは短時間の鮮度の証拠で、長時間の連続ストリームや遅延保証ではない。
+
+| 状態 | 鮮度（異なる時計画素 / 試行枚数） | 証拠 |
+|---|---:|---|
+| B 前面 | 3/3 | [前面](evidence/capture-final/front.jsonl) |
+| A 前面、B は可視 | 3/3 | [背景](evidence/capture-final/behind-visible.jsonl) |
+| 別ウィンドウが B の全枠を覆う | 3/3 | [撮影](evidence/capture-final/fully-occluded.jsonl)・[覆いの枠](evidence/capture-final/cover.jsonl) |
+| 最小化（isOnScreen=false、isActive=false） | 3/3 | [AX 問い合わせから独立させた再試行](evidence/capture-retry/minimized.jsonl) |
+| 仮想ディスプレイの B | 3/3 | [仮想画面](evidence/capture-final/virtual-window.jsonl) |
+| 元の位置に戻した B | 3/3 | [復元後](evidence/capture-final/after-restore.jsonl) |
+| 別 Space | 未計測 | [手動再実行](README.md) |
+
+Parachute と同じ CGVirtualDisplay 系で 1280×720 の拡張画面を作成した。AXPosition で同一 B（wid 1687）を (422,410)→(-1180,100)→(422,410) と移動し、撮影座標と [B の試験下書き](evidence/capture-final/B.jsonl) を照合。移動中の [外部サンプル](evidence/capture-final/observer.jsonl) 332 点で A が前面、A/B の順序とポインタ (217,501) が不変。移動後に位置を復元し、[仮想画面を解放](evidence/capture-final/environment-after-teardown.jsonl)（初期の 1 枚へ）。これは AppKit の試験下書きの保存結果であって、通常 Chrome のタブやログイン状態、Space の移動、仮想画面上での並行入力の実証ではない。
+
+初回は CLI の AppKit/CGS 初期化不足で撮影できなかった。最小化の [先行試行](evidence/capture-final/minimized.jsonl) では収録前の AX ウィンドウ探索が拒否され、撮影可否は判定不能だった。再試行は試験プロセスのパス、SCWindow のオーナー PID、wid で照合し、AX 探索を経ずに撮影。再試行途中に 4 秒の期限に達した回も残した。待ち時間上限を 8 秒にした最終回ではすべての撮影条件が完走した。
+
+## 純正 AI をブラックボックスとしてどう扱うか
+
+[公式ヘルプ](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac) は対応アカウント・macOS 側の権限・Take over / Stop を案内するが、内部のクリック API やウィンドウへの入力委譲を証明しない。過去の別 Mac の試行は仮想画面上での作業自体が可能だった報告と、システムカーソル・前面化が残った報告。即時復帰が妨げた要因はポインタとフォーカスを同時変更したため未確定。この VM での Devin マウス操作の結果はその独立な再現ではない。
+
+**環境側の工夫:** まず別画面へ移さない。A を触らないよう明確に命名した B、AX 要素で意図を露出した B、別画面、非アクティブな操作パネルの順に一条件ずつ比較する。 `Relay.swift` の試作は非アクティブ NSPanel に意味のある三つのボタンを出し、AX クライアントからパネルへ操作を送り、パネルが既存 B へ AX を中継する。パネルはウィンドウのコピーではない。Skydive が名前で操作してくれれば A を奪わない候補になる一方、外側で純正が座標をクリックすれば、内側が独立していても外側のポインタ干渉は残る。描画だけのプレビューを別にし、操作パネルは操作能力に合わせる。実データを AI 側へ渡さずに区別できる [実機手順](README.md#実機で純正-skydive-を比較する) を用意した。
+
+**まだ試していないもの:** Space や仮想画面を Skydive が追跡し続けるか、ポインタの見た目だけ非表示にしても入力が奪われないか、カーソルのアソシエーションだけを解除してクリック対象・人間の移動を保てるか、別 Space を cursor-less にできるか、CGS の接続プロパティの影響、Safari・Electron 固有の AX、Chrome の同一 PID ブラウザウィンドウの誤送信、Chromium の SkyLight 初回/2回目と認証・Canvas、ショートカット、日本語 IME の未確定文字、純正 Codex Computer Use。カーソルの非表示/関連付けは表示・ハードウェア入力・ヒットテストの別の変数で、成功は仮定しない。
+
+| 範囲 | 判断 |
+|---|---|
+| 純正 Skydive のみ | この VM で未検証。別 VM/実機の「作業できる」報告から「人間と共存するときに安全」とは言えない |
+| 純正 + 補助 | 見る経路と操作を分け、非アクティブな意味操作パネルを出せる。純正がその AX 経路を選ぶか、利用可能な委譲経路を提示できるかは未検証 |
+| 自作エンジン | AppKit の AX で、同一ログイン・同一 PID の既存 B を A の操作と分離。対象は限定的。まず AX。表示移動は必要条件にしない |
+| 引き取り | AX で承認された操作でなければ前面化の前に止め、ユーザーに引き取りを求める。明示同意付きの時間貸与・復帰と完全同時動作は別モード |
+
+**最有力案と反証実験:** 実機のいつもの Chrome で、同じ PID の A に継続して文章を打ちながら、B の既存ログイン済みタブで安全な試験フォームを用意する。B を動かさず、純正 Skydive に同じ指示を 3 回ずつ「直接 B」対「名前付き AX 操作を持つ補助パネル」に振り、UI 変化・A の既知入力・前面/キー/ポインタ・同時刻性を比較する。補助パネル自体が操作されない、または一度でも外側のフォーカス/ポインタを奪うなら、その条件では「補助アプリだけで純正を並行化できる」は反証される。内側の AX でも B の Web フォームに届かない場合は、純正に先立ち Chrome の AX 能力で候補が落ちる。

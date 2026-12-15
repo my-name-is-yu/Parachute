@@ -1,0 +1,19 @@
+# 実測の読み方
+
+テスト文字と自作ウィンドウの観測のみ。含まれる PID / wid はそのランの一時 ID。外部観測とアプリ内のログは共に `CLOCK_UPTIME_RAW` ナノ秒。画像、他アプリのタイトル、アカウント情報は収録していない。
+
+| 証拠 | 内容 |
+|---|---|
+| [matrix](matrix/summary.jsonl) | AI 役なし対照と同一 PID での操作単独・連続の初期測定。最終保護ガード追加前。後半は選別して variants に移した |
+| [sequence](sequence/summary.jsonl) | 最終ガード付き直接 AX と補助パネル→AX とを比較、同一・別 PID 各 3 回 |
+| [variants](variants/summary.jsonl) | 別 PID の公開 PID と SkyLight 経路。各操作単独/連続の探索 |
+| [same-variants](same-variants/summary.jsonl) | 同一 PID のプライベート窓指定・フォーカスレコードの比較 |
+| [motion](motion/summary.jsonl) / [idle](idle/summary.jsonl) | A の合成マウス移動中 / 停止後に開始 |
+| [Chrome](browser/chrome-ax.jsonl) | 使い捨てプロファイル上の Chrome AX ツリーと AXManualAccessibility のテスト |
+| [最初の撮影失敗](capture/front.jsonl) | ScreenCaptureKit を初期化せず起動した時の CGS アサーション |
+| [撮影・仮想ディスプレイ](capture-final/virtual-window.jsonl) | 時計画素の鮮度、同一 B の移動・復元・表示廃棄 |
+| [AX への依存を外した撮影](capture-retry/minimized.jsonl) | 最小化中を含む再試行。先行の [4 秒制限での中断](capture-confirmed/front.jsonl) は 1 枚だけ取得 |
+| [最終ガード確認](final/summary.jsonl) | AI 役なし対照と直接 AX シーケンスを各 PID で再現 |
+| [環境・Devin のポインタ経路](environment.txt) | コンソールの情報、ChatGPT DMG、画面操作前後の観測 |
+
+生トレース（成功・不成功・中断を含む）: [timeline.tar.gz](timeline.tar.gz)。展開は任意の作業ディレクトリで `tar -xzf /path/to/timeline.tar.gz`。A/B.jsonl はアプリ内部、human.jsonl は HID 送信役、agent-*.jsonl は入力方式、observer.jsonl は外部観測。補助パネルは relay.jsonl。matrix の中断試行は生トレースに含まれるがスコア表の分母には入れない。

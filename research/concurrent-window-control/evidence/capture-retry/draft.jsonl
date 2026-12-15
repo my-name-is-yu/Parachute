@@ -1,0 +1,2 @@
+{"actions":["AXShowMenu","AXConfirm"],"kind":"agent-send","method":"ax","op":"text","pid":5234,"t":874555349791}
+{"kind":"agent-result","op":"text","pid":5234,"status":0,"t":874564823041}

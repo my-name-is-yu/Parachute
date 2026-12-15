@@ -1,0 +1,33 @@
+# Parachute: 既存ウィンドウの並行操作実験
+
+検証専用の macOS GUI セッションで実行する。Parachute 本体、既存の Chrome プロファイル、アカウント、SIP / TCC 設定は変更しない。結果の読み方は [REPORT.md](REPORT.md)。
+
+## 一番有望な経路の再現
+
+Xcode Command Line Tools、Python 3、幅 820pt 以上のログイン済み GUI が必要。Shell から起動した probe について、通常の「プライバシーとセキュリティ」でアクセシビリティとイベント投稿を許可する。画面撮影には画面収録も許可する。権限確認は `bash run.sh --env-only`、OS への許可要求は `.work/probe request-ax` / `.work/probe request-screen`。入力監視の状態も表示するが、試験は他アプリのキー入力を記録しない。権限の主体は実行元によって変わるので、実行元を切り替えたら再確認する。
+
+```sh
+bash run.sh --allow-synthetic-hid --methods control ax --cases click scroll text sequence --reps 3 --out .work/repro
+```
+
+実行中は他アプリを操作しない。このコマンドは人間役として単独プロセスから **実際の HID キュー** に合成の `a` とマウス移動を送る。人間役は A が前面・最上位・AXFocusedWindow でなくなると入力を止める（判定と投稿の間に競合が残るため、日用セッションで動かさない）。AI 役の AX/PID/SkyLight はグローバル入力にフォールバックしない。`--methods control` は AI 役なし。`--phase motion` / `--phase idle` で送信開始点だけを変更できる。idle では同時合格は判定しない。
+
+停止は Ctrl+C またはランナー PID への SIGTERM。子は閉じ、残った場合だけ終了要求の 1 秒後に強制終了する。各試行は新しい A/B、子の準備・送信・人間役の終了待ちはそれぞれ上限付き。同じ出力ディレクトリを上書きしない。HID 対照の合成ポインタ移動は A 内に残る。ポインタの強制復帰は観測対象を変えるので行わない。
+
+```sh
+bash run.sh --allow-synthetic-hid --methods pid pid-wid sky sky-wid sky-focus --cases click scroll text sequence --reps 1 --out .work/routes
+bash run.sh --allow-synthetic-hid --methods relay --cases sequence --reps 3 --out .work/relay-test
+bash capture.sh --out .work/capture-repro --virtual
+bash browser.sh .work/chrome-repro
+bash browser.sh .work/chrome-force-ax --force-ax
+```
+
+`sky-focus` は B のプロセスに実験用のフォーカスレコードを送り、A のキー状態を失う可能性がある。自作の B に限定し、失敗は仕様の断定に使わない。`capture.sh` の `--virtual` は B の位置を戻してから仮想ディスプレイを解放する。表示オーナーには 32 秒の独立した生存上限がある。途中で止めても残る対象は試験用 B のみ。`--other-space` は追加 Space を Mission Control であらかじめ作って B のある Space から別 Space に切り替える手動試験。ターミナルで Enter を押した後の 5 秒以内に切り替える（この条件は今回未計測）。`browser.sh` は隔離した検証用プロファイルでローカル HTML のみを開く。普段のプロファイルを複製して解決する案ではない。後片付けは試験終了後、そのランで作られた `.work/chromium-*` を手動削除する。
+
+## 実機で純正 Skydive を比較する
+
+1. 通常のアカウントで [Skydive の提供条件](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac) を満たす Mac を用意。ChatGPT の版、Skydive の表示、権限、OS ビルド、画面, Spaces 設定を記録。Codex Computer Use は別行にする。実データではなくこの fixture とテスト用 Chrome タブだけを使う。音声経路は後から試し、最初は固定文を貼る。
+2. `bash run.sh --env-only` でビルド、別シェルで `.work/fixture same > .work/manual-fixture.jsonl` を起動し、A がキーになったことと A/B の PID・wid を JSON で確認。観測は `.work/probe observe A_WID B_WID 180 > .work/manual-observer.jsonl` を別シェルから開始する（最大 180 秒）。観測のみではフォーカスを変えないシェル実行経路を使う。Skydive なしで A に既知の `a` を入力しながらポインタを動かして停止する対照を先に取る。
+3. 同じ指示「B のボタンを一度押し、下にスクロールして、入力欄へ 1 から 50 を半角スペース区切りで入力。A を操作しない」を使用する。B を画面内に置いたまま、まず人間が停止、次に A で継続入力。B を完全に隠す、別 Space、仮想画面に移す条件は独立して比較する。手動の別 Space / 仮想画面配置は試験後 B を元の位置に戻す。プレビューなし/あり、同じウィンドウの初回/2回目、同じ Chrome PID 内の A/B、クリック対象がツールバー/Web 本文/Canvas の条件も一つずつ変える。画面を見られたかと操作が届いたかは別に記録する。
+4. 誘導試験: 同じ A/B で `.work/relay B_PID B_WID` を追加し、Skydive には「B — test action relay」の名前付きボタンだけを操作させる。直接 B を指示した条件と比較し、relay の `agent-send` と B の UI 変化があっても、Skydive が物理カーソル・フォーカスを奪ったら不合格。プレビュー（閲覧）とセマンティックな操作パネル（作業）を分ける。試験用リレーは起動から 90 秒で終了。
+5. 各条件でスキップや停止を含め 3 回以上。人間の再開で Skydive が止まるか、前面化してから戻したか、人間の停止まで待ったか、同時に進んだかを別列に書く。Take over / Stop による中断を確認し、権限が欠ける場合は追加 OS 実験へ進む。フォーカスを奪うことが見えたら Stop で打ち切る。タブ・下書き・復帰先を試験データで照合する。

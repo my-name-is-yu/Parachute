@@ -1,0 +1,6 @@
+{"draft":true,"front":4818,"kind":"chrome-before","pid":4820,"t":752502259041,"targetPid":4801,"toolbar":true,"webArea":true,"webButton":true}
+{"kind":"chrome-manual-accessibility","pid":4820,"status":-25205,"t":752503374500}
+{"draft":true,"front":4818,"kind":"chrome-after","pid":4820,"t":752874509458,"targetPid":4801,"toolbar":true,"webArea":true,"webButton":true}
+{"click":1,"clicked":true,"front":4818,"kind":"chrome-press","pid":4820,"status":0,"t":753067339458}
+{"click":2,"clicked":true,"front":4818,"kind":"chrome-press","pid":4820,"status":0,"t":753260641958}
+{"front":4818,"kind":"chrome-text","matches":true,"pid":4820,"status":0,"t":753421385833}

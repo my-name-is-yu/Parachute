@@ -1,0 +1,40 @@
+sw_vers:
+ProductName:            macOS
+ProductVersion:         26.6.2
+BuildVersion:           25G83
+
+uname -m:
+arm64
+
+sysctl -n machdep.cpu.brand_string hw.model:
+Apple M4 Pro (Virtual)
+VirtualMac2,1
+
+stat -f '%Su' /dev/console:
+devin
+
+launchctl print gui/501:
+type = login
+session = Aqua
+
+system_profiler SPDisplaysDataType:
+(no output)
+
+probe:
+{"ax":true,"displays":["(0.0, 0.0, 1600.0, 1200.0)"],"front":687,"kind":"env","listen":true,"pid":2439,"post":true,"screen":true,"t":226136598875}
+
+App CFBundleShortVersionString:
+Google Chrome 154.0.8037.93
+Safari 26.6.2
+
+ChatGPT signed official DMG (read-only mount):
+CFBundleShortVersionString 1.2026.183
+LSMinimumSystemVersion 14.0
+Mach-O 64-bit executable arm64
+codesign -v exited without output; disk detached.
+
+Devin no-AI pointer comparison (before trial matrix):
+{"kind":"pointer","pid":2800,"t":324884033916,"x":217,"y":501}
+computer mouse_move tool coordinate [144,320] (scale 1024x768 to 1600x1200).
+{"kind":"pointer","pid":2874,"t":328900888791,"x":225,"y":500}
+{"kind":"pointer","pid":2797,"t":334935307916,"x":225,"y":500}

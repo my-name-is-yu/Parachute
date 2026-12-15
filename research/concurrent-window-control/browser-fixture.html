@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Parachute Browser Fixture B</title>
+<h1>Parachute browser fixture</h1>
+<button id="target">Fixture Web Button</button>
+<p id="count" aria-live="polite">Fixture clicks: 0</p>
+<label>Fixture Draft <textarea></textarea></label>
+<div style="height:140vh"></div>
+<script>
+let clicks = 0;
+document.querySelector("#target").onclick = () => {
+  document.querySelector("#count").textContent = "Fixture clicks: " + ++clicks;
+};
+</script>

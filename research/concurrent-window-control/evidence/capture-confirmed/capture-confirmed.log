@@ -1,0 +1,16 @@
+Traceback (most recent call last):
+  File "/Users/devin/repos/Parachute/research/concurrent-window-control/capture.py", line 90, in <module>
+    main()
+  File "/Users/devin/repos/Parachute/research/concurrent-window-control/capture.py", line 42, in main
+    initial = capture("front", b["clock"])
+  File "/Users/devin/repos/Parachute/research/concurrent-window-control/capture.py", line 37, in capture
+    log = call(label, "capture", *clock)
+  File "/Users/devin/repos/Parachute/research/concurrent-window-control/capture.py", line 34, in call
+    invoke(out / f"{log}.jsonl", DISPLAY, command, *target, *map(str, coords))
+  File "/Users/devin/repos/Parachute/research/concurrent-window-control/run.py", line 57, in invoke
+    return process.wait(timeout=4)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/subprocess.py", line 1189, in wait
+    return self._wait(timeout=timeout)
+  File "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9/subprocess.py", line 1909, in _wait
+    raise TimeoutExpired(self.args, timeout)
+subprocess.TimeoutExpired: Command '(PosixPath('/Users/devin/repos/Parachute/research/concurrent-window-control/.work/display-probe'), 'capture', '5164', '1757', '683', '503')' timed out after 4 seconds
