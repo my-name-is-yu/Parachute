@@ -84,6 +84,7 @@ static NSColor *stateColor(CameraState state) {
 }
 // Keep the click here so it never starts a drag of the preview.
 - (void)mouseDown:(NSEvent *)event {}
+- (void)mouseDragged:(NSEvent *)event {}
 - (void)mouseUp:(NSEvent *)event {
     if (self.active && NSPointInRect([self convertPoint:event.locationInWindow fromView:nil],self.bounds))
         [self.owner stopCamera];
