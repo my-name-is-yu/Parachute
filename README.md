@@ -22,7 +22,7 @@ On launch, Parachute adds two 1280 × 720 displays named "Parachute Mac" and "Pa
 
 ### Cameras
 
-Open the menu bar item and choose **Mac** or **iPhone** to pick a camera. **Start Both Cameras** starts each camera when there is exactly one candidate for it. **Stop Camera** in a submenu, or **Stop Both Cameras**, clears the video on that display. If the iPhone is not listed, make sure Continuity Camera is available and open the menu again.
+Open the menu bar item and choose **Mac** or **iPhone** to pick a camera. **Start Both Cameras** starts each camera when there is exactly one candidate for it. **Stop Camera** in a submenu, or **Stop Both Cameras**, clears the video on that display. **Control-Option-Command-P** stops both cameras from any app; it never starts one. If the iPhone is not listed, make sure Continuity Camera is available and open the menu again.
 
 ### Previews
 

@@ -108,11 +108,15 @@ static bool isolated(NSScreen *screen) {
     return true;
 }
 
+static void (^stopCameras)(void);
+
 static OSStatus rescueKey(EventHandlerCallRef, EventRef event, void *) {
     EventHotKeyID key = {};
     GetEventParameter(event,kEventParamDirectObject,typeEventHotKeyID,nullptr,sizeof(key),nullptr,&key);
-    if (key.signature != 'Prct' || key.id != 1) return eventNotHandledErr;
-    CameraCursor::center();
+    if (key.signature != 'Prct') return eventNotHandledErr;
+    if (key.id == 1) CameraCursor::center();
+    else if (key.id == 2 && stopCameras) stopCameras();
+    else return eventNotHandledErr;
     return noErr;
 }
 
@@ -227,12 +231,20 @@ int main(int argc, char **argv) {
                                                       interval,3*NSEC_PER_MSEC);
             });
             dispatch_resume(timer);
-            EventHotKeyRef hotKey = nullptr;
+            EventHotKeyRef hotKey = nullptr, stopKey = nullptr;
             EventHandlerRef handler = nullptr;
             EventTypeSpec type = {kEventClassKeyboard,kEventHotKeyPressed};
-            EventHotKeyID key = {'Prct',1};
-            if (!InstallApplicationEventHandler(rescueKey,1,&type,nullptr,&handler))
+            EventHotKeyID key = {'Prct',1}, stop = {'Prct',2};
+            // An open menu would otherwise keep showing the cameras as running.
+            stopCameras = ^{
+                for (NSMenu *menu in @[macItem.submenu, phoneItem.submenu, item.menu])
+                    [menu cancelTrackingWithoutAnimation];
+                [macPreview stopBoth:nil];
+            };
+            if (!InstallApplicationEventHandler(rescueKey,1,&type,nullptr,&handler)) {
                 RegisterEventHotKey(kVK_ANSI_R,controlKey|optionKey|cmdKey,key,GetApplicationEventTarget(),0,&hotKey);
+                RegisterEventHotKey(kVK_ANSI_P,controlKey|optionKey|cmdKey,stop,GetApplicationEventTarget(),0,&stopKey);
+            }
             id observer = [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification
                 object:nil queue:nil usingBlock:^(NSNotification *) {
                     if (!target(ids.mac) || !target(ids.phone) || macWindow.screen != target(ids.mac) || phoneWindow.screen != target(ids.phone)) {
@@ -254,6 +266,8 @@ int main(int argc, char **argv) {
             dispatch_source_cancel(timer);
             dispatch_sync(queue, ^{});
             if (hotKey) UnregisterEventHotKey(hotKey);
+            if (stopKey) UnregisterEventHotKey(stopKey);
+            stopCameras = nil;
             if (handler) RemoveEventHandler(handler);
             dispatch_source_cancel(interrupt);
             [NSNotificationCenter.defaultCenter removeObserver:observer];
