@@ -20,13 +20,13 @@ const canvas=document.querySelector('canvas'), input=document.querySelector('inp
 const ctx=canvas.getContext('2d'); let down=false, segments=0, model='';
 const log=(kind,extra={})=>fetch('/event/ROLE',{method:'POST',body:JSON.stringify(
   {kind,length:input.value.length,prefix:'123456'.repeat(8).startsWith(input.value),
-   modelAgent:model==='agent',modelLiteral:model==='ka',...extra})});
+   modelAgent:model==='agent',modelLiteral:model==='ka',modelJapanese:model==='日本語',...extra})});
 const xy=e=>[e.offsetX,e.offsetY];
 canvas.onpointerdown=e=>{down=true;segments=0;ctx.beginPath();ctx.moveTo(...xy(e));log('down')};
 canvas.onpointermove=e=>{if(down){ctx.lineTo(...xy(e));ctx.stroke();segments++}};
 canvas.onpointerup=()=>{down=false;const pixels=ctx.getImageData(0,0,450,150).data;
   log('stroke',{segments,ink:pixels.filter((v,i)=>i%4===3 && v>0).length})};
-input.oninput=e=>{model=input.value;log('input',{composing:e.isComposing})};
+input.oninput=e=>{model=input.value;log('input',{composing:e.isComposing,undo:e.inputType==='historyUndo'})};
 for(const type of ['compositionstart','compositionupdate','compositionend'])
   input.addEventListener(type,e=>log(type,{japanese:e.data==='か'}));
 window.onblur=()=>log('blur');
@@ -129,10 +129,10 @@ def place(target, display):
     prefix = target["title"]
     retry(lambda: not cmd("windows", "place", target["pid"], prefix,
                           display["x"] + 50, display["y"] + 65).returncode)
-    result = find(target["pid"], prefix)
-    if not on_display(result, display):
-        raise RuntimeError(f"window not placed on virtual display: {result['box']}")
-    return result
+    def placed():
+        matches = [w for w in state(target["pid"])["windows"] if w["wid"] == target["wid"]]
+        return matches[0] if len(matches)==1 and on_display(matches[0],display) else None
+    return retry(placed)
 
 
 def move_human(a):

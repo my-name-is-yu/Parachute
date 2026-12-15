@@ -34,6 +34,8 @@ bash run.sh .work/repro --isolated-synthetic-vm
 
 **次の反証：** [改変していない Chrome / TextEdit での追試](UNMODIFIED.md)。同一 GUI セッションで別 PID と仮想画面を組み合わせても、Chrome の新規窓と保存ダイアログを含む操作列を無干渉では完遂できなかった。
 
+**追加結果：** [保存サービスへの直接配送、新規窓の前面切替と復元、確定日本語](FOLLOWUP.md)。Chrome と TextEdit は背面からパネルを開き、別 PID のパネルに直接入力すると A を維持して各 3/3 保存できた。ただし新規窓の前面切替は残り、高速復元も無干渉にはならない。
+
 [生ログ](evidence/native-routing.tar.gz) は初期の画面配置失敗と前面照合失敗、前面対照、raw 単独、合成フォーカス＋primer の各系列を含む。
 
 **未検証：** 任意アプリを起動時から仮想画面に所属させる一般的手段、既存の実作業窓の移動、純正 Skydive / Computer Use、画面の目視。今回の PoC は独立環境の一部を実測するもので、任意アプリ対応製品ではない。

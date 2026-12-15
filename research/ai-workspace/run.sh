@@ -11,4 +11,8 @@ if [[ ${1-} == apps ]]; then
     shift
     exec python3 apps.py "$@"
 fi
+if [[ ${1-} == followup ]]; then
+    shift
+    exec python3 followup.py "$@"
+fi
 exec python3 trial.py "$@"

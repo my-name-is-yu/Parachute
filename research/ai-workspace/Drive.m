@@ -5,19 +5,26 @@
 
 static CGRect Target(pid_t pid, CGWindowID wid, NSString *title) {
     NSArray *rows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, wid));
-    NSDictionary *row = rows.firstObject;
-    if (![row[(id)kCGWindowOwnerPID] isEqual:@(pid)] || ![(row[(id)kCGWindowName] ?: @"") isEqual:title])
-        return CGRectNull;
-    CGRect bounds;
-    return CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)row[(id)kCGWindowBounds], &bounds)
-        ? bounds : CGRectNull;
+    for (int pass=0; pass<2; pass++) {
+        for (NSDictionary *row in rows) {
+            if (![row[(id)kCGWindowNumber] isEqual:@(wid)] || ![row[(id)kCGWindowOwnerPID] isEqual:@(pid)] ||
+                ![(row[(id)kCGWindowName] ?: @"") isEqual:title]) continue;
+            CGRect bounds;
+            if (CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)row[(id)kCGWindowBounds], &bounds))
+                return bounds;
+        }
+        if (!pass && ([title isEqual:@"Save"] || [title isEqual:@"Save As"]))
+            rows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll,kCGNullWindowID));
+        else break;
+    }
+    return CGRectNull;
 }
 
 static pid_t Front(void) { return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier; }
 static void *Sky(void) {
     return dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
 }
-static int Focus(void *sky, CGWindowID wid) {
+static int Focus(void *sky, pid_t pid, CGWindowID wid, BOOL windowOnly) {
     uint32_t (*connection)(void) = dlsym(sky, "CGSMainConnectionID");
     int (*owner)(uint32_t, uint32_t, uint32_t *) = dlsym(sky, "SLSGetWindowOwner");
     int (*getPSN)(uint32_t, ProcessSerialNumber *) = dlsym(sky, "SLSGetConnectionPSN");
@@ -26,11 +33,25 @@ static int Focus(void *sky, CGWindowID wid) {
     uint32_t ownerID = 0;
     if (!connection || !owner || !getPSN || !record ||
         owner(connection(), wid, &ownerID) || !ownerID || getPSN(ownerID, &psn)) return -1;
+    pid_t resolved=-1;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if (GetProcessPID(&psn,&resolved) || resolved!=pid) return -2;
+#pragma clang diagnostic pop
     uint8_t bytes[0xf8] = {0};
     bytes[4] = 0xf8;
-    bytes[8] = 0x0d;
-    bytes[0x8a] = 1;
     memcpy(bytes + 0x3c, &wid, sizeof(wid));
+    if (windowOnly) {
+        bytes[0x3a] = 0x10;
+        memset(bytes + 0x20, 0xff, 16);
+        bytes[8] = 1;
+        int status = record(&psn,bytes);
+        if (status) return status;
+        bytes[8] = 2;
+    } else {
+        bytes[8] = 0x0d;
+        bytes[0x8a] = 1;
+    }
     return record(&psn, bytes);
 }
 static CGPoint Pointer(void) {
@@ -68,15 +89,15 @@ static void Event(void *sky, CGEventRef e, pid_t pid, CGWindowID wid, int mode, 
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
-        if ((argc != 6 && argc != 9) || !CGPreflightPostEventAccess()) return 2;
+        if ((argc != 6 && argc != 9 && argc != 10) || !CGPreflightPostEventAccess()) return 2;
         NSInteger mode = atoi(argv[1]);
         NSString *op = @(argv[2]);
         pid_t pid = atoi(argv[3]), front = atoi(argv[5]);
         CGWindowID wid = atoi(argv[4]);
         BOOL human = [op isEqual:@"human"];
-        if (mode < 0 || mode > 6 || pid < 2 || front < 2 || (mode == 0 ? pid != front : pid == front) ||
+        if (mode < 0 || mode > 7 || pid < 2 || front < 2 || (mode == 0 ? pid != front : pid == front) ||
             (human && mode != 0 && argc != 9)) return 2;
-        NSString *title = argc == 9 ? @(argv[6]) : human ? @"Parachute Workspace Human Fixture" : @"Parachute Workspace Agent Fixture";
+        NSString *title = argc >= 9 ? @(argv[6]) : human ? @"Parachute Workspace Human Fixture" : @"Parachute Workspace Agent Fixture";
         CGRect box = Target(pid, wid, title);
         if (CGRectIsNull(box) || front != Front()) {
             printf("{\"targetMatched\":%s,\"front\":%d,\"expectedFront\":%d}\n",
@@ -87,16 +108,32 @@ int main(int argc, const char **argv) {
         void *sky = mode >= 2 ? Sky() : NULL;
         if (mode >= 2 && !sky) return 5;
         CGPoint local = CGPointMake(90, [op isEqual:@"field"] ? 300 : 120);
-        if (argc == 9) local = CGPointMake(atof(argv[7]), atof(argv[8]));
+        if (argc >= 9) local = CGPointMake(atof(argv[7]), atof(argv[8]));
         CGEventType mouse[] = {kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseUp,
             kCGEventLeftMouseDown, kCGEventLeftMouseUp};
         NSUInteger count = 0;
         CGEventFlags flags = 0;
         CGKeyCode keys[48] = {0};
+        NSString *unicode = nil;
         if (human) {
             CGKeyCode alphabet[] = {18, 19, 20, 21, 23, 22};
             count = 48;
             for (NSUInteger i = 0; i < count; i++) keys[i] = alphabet[i % 6];
+        } else if ([op isEqual:@"unicode"]) {
+            unicode = @"日本語";
+            count = 1;
+        } else if ([op isEqual:@"ascii"] && argc == 10) {
+            NSString *name = @(argv[9]);
+            const char alphabet[] = "abcdefghijklmnopqrstuvwxyz0123456789";
+            const CGKeyCode codes[] = {0,11,8,2,14,3,5,4,34,38,40,37,46,45,31,35,12,15,1,17,32,9,13,7,16,6,
+                                       29,18,19,20,21,23,22,26,28,25};
+            if (!name.length || name.length > sizeof(keys)/sizeof(keys[0])) return 2;
+            for (NSUInteger i=0;i<name.length;i++) {
+                unichar c=[name characterAtIndex:i];
+                const char *position = c>0 && c<128 ? strchr(alphabet,(char)c) : NULL;
+                if (!position) return 2;
+                keys[count++]=codes[position-alphabet];
+            }
         } else if ([op isEqual:@"text"]) {
             CGKeyCode letters[] = {0, 5, 14, 45, 17};
             memcpy(keys, letters, sizeof(letters));
@@ -106,10 +143,11 @@ int main(int argc, const char **argv) {
             keys[1] = kVK_ANSI_A;
             count = 2;
         } else if ([op isEqual:@"undo"] || [op isEqual:@"save"] || [op isEqual:@"new"] || [op isEqual:@"escape"] ||
-                   [op isEqual:@"select"] || [op isEqual:@"return"]) {
+                   [op isEqual:@"select"] || [op isEqual:@"return"] || [op isEqual:@"location"]) {
             keys[0] = [op isEqual:@"undo"] ? kVK_ANSI_Z : [op isEqual:@"save"] ? kVK_ANSI_S :
                       [op isEqual:@"new"] ? kVK_ANSI_N : [op isEqual:@"select"] ? kVK_ANSI_A :
-                      [op isEqual:@"return"] ? kVK_Return : kVK_Escape;
+                      [op isEqual:@"return"] ? kVK_Return :
+                      [op isEqual:@"location"] ? kVK_ANSI_L : kVK_Escape;
             flags = [op isEqual:@"escape"] || [op isEqual:@"return"] ? 0 : kCGEventFlagMaskCommand;
             count = 1;
         }
@@ -117,10 +155,10 @@ int main(int argc, const char **argv) {
         CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
         if (!source) return 4;
         int focusStatus = -999;
-        BOOL left = [op isEqual:@"click"] || [op isEqual:@"drag"] || (argc == 9 && [op isEqual:@"field"]);
+        BOOL left = [op isEqual:@"click"] || [op isEqual:@"drag"] || (argc >= 9 && [op isEqual:@"field"]);
         BOOL prime = (mode == 4 || mode == 6) && left;
-        if ((mode == 4 || mode == 5) && (left || (argc == 9 && count && !human))) {
-            focusStatus = Focus(sky, wid);
+        if ((mode == 4 || mode == 5 || mode == 7) && (left || (argc >= 9 && count && !human))) {
+            focusStatus = Focus(sky, pid, wid, mode==7);
             usleep(50000);
         }
         int64_t group = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) % 1000000000;
@@ -137,6 +175,11 @@ int main(int argc, const char **argv) {
             if (count) {
                 e = CGEventCreateKeyboardEvent(source, keys[i / 2], !(i % 2));
                 CGEventSetFlags(e, flags);
+                if (unicode) {
+                    UniChar chars[1024];
+                    [unicode getCharacters:chars range:NSMakeRange(0,unicode.length)];
+                    CGEventKeyboardSetUnicodeString(e,unicode.length,chars);
+                }
             } else if ([op isEqual:@"scroll"] && i == 1) {
                 e = CGEventCreateScrollWheelEvent(source, kCGScrollEventUnitPixel, 1, -80);
                 CGEventSetLocation(e, global);
@@ -150,7 +193,8 @@ int main(int argc, const char **argv) {
             }
             if (!e) { status = 4; break; }
             BOOL pointerEvent = !count;
-            Event(sky, e, pid, wid, (int)(pointerEvent ? mode : MIN(mode, 2)), p,
+            BOOL rawKey = [op isEqual:@"unicode"] || argc == 10;
+            Event(sky, e, pid, wid, (int)(pointerEvent || rawKey ? mode : MIN(mode, 2)), p,
                   i == 0 ? 2 : 3, [op isEqual:@"double"] && i >= 3 ? 2 : 1, group);
             CFRelease(e);
             if (prime && !i) {
