@@ -21,9 +21,11 @@ On launch, the app creates two 1280×720 extended displays, "Parachute Mac" and 
 
 ## Previews
 
-**Show Both Previews** and **Hide Both Previews** toggle both previews at once. Each preview can also be changed from the Mac and iPhone submenus.
+**Show Both Previews**, **Collapse Both Previews**, and **Hide Both Previews** change both previews at once. Each preview can also be changed from the Mac and iPhone submenus.
 
-Drag the center of a preview to move it; when you let go, it settles into the nearest screen corner, stacking above or below the other preview if that corner is taken. Drag its edges or corners to resize it at 16:9, or double-click it to switch between small and large. "−" collapses it to an icon; click the icon to restore its size. "×" hides the preview. Preview positions and sizes are remembered across launches.
+Drag or throw a preview to move it. When you let go, it settles into the corner it was heading for, stacking next to the other preview if that corner is taken. Hold Command while letting go to leave it exactly where it is. On a trackpad, two fingers move a preview without clicking, and pinching resizes it, settling on the small or large size.
+
+Drag its edges or corners to resize it at 16:9, or double-click it to switch between small and large. "−" collapses it to an icon, and so does pushing it past the left or right edge of the screen. Two icons in the same corner sit side by side. An icon has a red ring while its camera is live; hover it to see the camera name and a close mark. Click an icon, or pull it toward the middle of the screen, to open it again. "×" hides the preview. Each preview's position, size, and whether it is shown, collapsed, or hidden are remembered across launches.
 
 **Hiding a preview does not stop video on the virtual display.** During screen sharing, others may still see it. Stop the camera if you want the video to stop.
 
@@ -36,7 +38,7 @@ After the cursor stops moving for half a second, checks slow from every 25 ms to
 
 Built with C++17, Objective-C++, and standard macOS frameworks. Virtual display creation depends on a private CoreGraphics API, so it may stop working after an OS update.
 
-Quit the app, then run the following to check virtual display creation, camera candidate enumeration, composite frame rendering, and preview move, resize, collapse, and show/hide-all behavior. No real camera is started.
+Quit the app, then run the following to check virtual display creation, camera candidate enumeration, composite frame rendering, and preview move, throw, resize, pinch, collapse, and show/collapse/hide-all behavior. No real camera is started.
 
 ```sh
 make && ./Parachute.app/Contents/MacOS/Parachute --self-test
