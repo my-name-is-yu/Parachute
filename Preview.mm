@@ -729,11 +729,21 @@ static NSImage *controlGlyph(BOOL close) {
     double w = MIN(_cardFrame.size.width, MIN(_area.size.width,_area.size.height*16/9));
     _cardFrame.size = NSMakeSize(w,w*9/16);
     _cardFrame = layout::fit(_cardFrame,_area);
-    _iconFrame = NSZeroRect;
     [self finishTransition];
+    NSRect icon = _iconFrame;
+    _iconFrame = NSZeroRect;
     if (_mode == Hidden) return;
     [self stopMotion];
-    _iconFrame = layout::swapSize(_cardFrame,NSMakeSize(layout::iconSize,layout::iconSize),_area);
+    // An icon keeps its spot on the new screen, and a pile stays one pile.
+    if (_mode == Icon && !NSIsEmptyRect(icon)) _iconFrame = layout::fit(icon,_area);
+    else _iconFrame = layout::swapSize(_cardFrame,NSMakeSize(layout::iconSize,layout::iconSize),_area);
+    if (_mode == Icon && _peer.isIcon) {
+        if (_behind) _iconFrame = layout::behind(_peer.iconFrame,_area);
+        else if (_peer.behind) {
+            _peer.iconFrame = layout::behind(_iconFrame,_area);
+            [_peer place:_peer.iconFrame];
+        }
+    }
     [self place:_mode == Card ? _cardFrame : _iconFrame];
 }
 // Local events go directly to this view. No system-wide input is posted.
@@ -1014,6 +1024,15 @@ static NSImage *controlGlyph(BOOL close) {
     [other dragFrom:NSMakePoint(24,24) by:NSMakePoint(-NSWidth(_area),NSHeight(_area))];
     ok = ok && NSMinX(other.shown) == NSMinX(_area)+layout::margin && NSMaxY(other.shown) == NSMaxY(_area)-layout::margin &&
         NSEqualRects(self.shown,NSOffsetRect(other.shown,0,-layout::pileOffset));
+    // A screen change keeps the pile in one place, whichever preview hears of it first.
+    NSRect pile = other.shown;
+    NSScreen *screen = NSScreen.screens.firstObject;
+    [self updateScreen:screen];
+    [other updateScreen:screen];
+    ok = ok && NSEqualRects(other.shown,pile) && NSEqualRects(self.shown,NSOffsetRect(pile,0,-layout::pileOffset));
+    [other updateScreen:screen];
+    [self updateScreen:screen];
+    ok = ok && NSEqualRects(other.shown,pile) && NSEqualRects(self.shown,NSOffsetRect(pile,0,-layout::pileOffset));
     if (!ok) NSLog(@"Pile failed (%d %d %d): %@ %@ -> %@ %@", _behind, other.behind, [other isAbove:self],
                    NSStringFromRect(a), NSStringFromRect(b),
                    NSStringFromRect(self.shown), NSStringFromRect(other.shown));
