@@ -31,3 +31,7 @@ macOS 14 以降をビルド対象とし、仮想画面の非公開 API の互換
 ### VM での確認範囲
 
 バンドル作成、署名検証、管理画面の表示、通常の TCC プロンプト、保存パネルからの空セッション JSON を確認。管理画面の資格が揃わず、**当該バンドルでの仮想画面作成・代理の配置・非空ログの出力・ワンクリック復元は未検証**。CLI による代理だけの仮想画面配置はチェックポイント 3、CLI の完全遮蔽 AX 回帰はチェックポイント 4 で確認。ネイティブ Skydive、キー／スクロール中継による実際のアプリ効果、実機の物理入力は未検証。
+
+後続の GUI 試行では System Settings から Accessibility と画面収録を許可し、Chrome B を選択して **Create workspace** を押せるところまで進んだ。選択後の 6 試行すべてで代理は開かず、うち状態を採取した 3 試行では「Could not open a verified proxy on the extended display」と表示された。B の矩形は接続前と異なり、状態採取時点では仮想画面はすでに見えなかった。作成コードは元の矩形と一致しなければ代理を開かない。独立した画面列挙では各試行の作成失敗後に主画面だけだったが、アプリの自動ロールバックログは全試行で `displayReleased: false`。アプリが復元前に採取した矩形は接続前の矩形ではないため、`originGeometryRestored: true` を元の位置への復元成功には数えない。試験窓は終了した。
+
+[非空エクスポートのスクリーンショット](evidence/checkpoint-4-export.png) は自動ロールバックの 2 件で、操作ログではない。再ビルド後は System Settings の再設定・再起動を試したが、TCC が `Failed to match existing code requirement for subject dev.parachute.proxy-lab and service kTCCServiceScreenCapture` を出し、再び窓選択前で停止した。GUI E2E は **0 件成功**。代理のスクリーンショット、A への入力と並行した AX・HID クリック・スクロール・Return、ユーザー操作による復元はいずれも未検証。代理の改善より独立操作環境の探索を優先するため、この段階で中断した。
