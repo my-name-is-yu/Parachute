@@ -8,6 +8,8 @@
 @interface Preview : NSObject
 - (instancetype)initWithDisplay:(CameraView *)display screen:(NSScreen *)screen menu:(NSMenu *)menu phone:(BOOL)phone;
 - (void)addPairControls:(NSMenu *)menu other:(Preview *)other;
+// Collapses both previews into one pile, for the menu's Collapse Previews item.
+- (void)collapseBoth:(id)sender;
 - (BOOL)testPair:(Preview *)other;
 - (BOOL)streaming;
 - (CameraState)state;
