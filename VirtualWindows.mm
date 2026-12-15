@@ -139,20 +139,20 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
     uint32_t count = 0;
     CGDirectDisplayID displays[32];
     CGError status = CGGetActiveDisplayList(32, displays, &count);
-    CGRect bounds = CGDisplayBounds(_displayID);
+    CGRect bounds = _displayID ? CGDisplayBounds(_displayID) : CGRectNull;
+    BOOL listed = NO;
     CGDirectDisplayID overlap = 0;
-    for (uint32_t i = 0; i < count; ++i)
-        if (displays[i] != _displayID && !CGRectIsEmpty(CGRectIntersection(bounds, CGDisplayBounds(displays[i])))) {
-            overlap = displays[i];
-            break;
-        }
+    for (uint32_t i = 0; !status && i < count; ++i) {
+        if (displays[i] == _displayID) listed = YES;
+        else if (!CGRectIsEmpty(CGRectIntersection(bounds, CGDisplayBounds(displays[i])))) overlap = displays[i];
+    }
     if (log) NSLog(@"Workspace isolation id=%u active=%d main=%d mirror=%d overlap=%u bounds=%@ displayList=%d/%u",
         _displayID, active, main, mirrored, overlap, NSStringFromRect(bounds), status, count);
-    return active && !main && !mirrored && !overlap && !CGRectIsEmpty(bounds) && !status && count < 32;
+    return active && listed && !main && !mirrored && !overlap && !CGRectIsEmpty(bounds) && !status && count < 32;
 }
 
 - (void)displayChanged:(NSNotification *)notification {
-    if (!_pending) return;
+    if (!_pending || [notification.object unsignedIntValue] != _displayID) return;
     NSLog(@"Workspace reconfiguration id=%@ flags=%@", notification.object, notification.userInfo[@"flags"]);
     if (![self isolated:YES]) return;
     ParkedWindow *record = _pending;
@@ -284,6 +284,21 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
         return NO;
     }
     CGPoint destination = CGPointMake(CGRectGetMinX(area) + 12, CGRectGetMinY(area) + 44);
+    CGSize stride = CGSizeMake(32, 24);
+    for (;;) {
+        BOOL occupied = NO;
+        for (ParkedWindow *other in _parked.allValues) {
+            CGRect frame = serverFrame(windowInfo(other.identifier));
+            if (!CGRectIsNull(frame) && CGPointEqualToPoint(destination, frame.origin)) occupied = YES;
+        }
+        if (!occupied) break;
+        destination.x += stride.width;
+        destination.y += stride.height;
+    }
+    if (!CGRectContainsRect(CGRectInset(area, 12, 12), (CGRect){destination, original.size})) {
+        _status = @"No room to keep another window visible on the virtual display";
+        return NO;
+    }
     _parked[@(record.identifier)] = record;
     AXError moved = moveWindow(window, destination);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{

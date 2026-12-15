@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Parachute Test</title>
+<h1 id="heading"></h1>
+<label>Human draft <input id="draft"></label>
+<p>Clock: <output id="clock"></output></p>
+<button id="marker">Marker: 0</button>
+<pre id="events"></pre>
+<script>
+const role = location.hash.slice(1) || 'A';
+document.title = heading.textContent = 'Parachute Test ' + role;
+setInterval(() => clock.textContent = Date.now(), 200);
+let count = 0;
+marker.onclick = () => marker.textContent = 'Marker: ' + ++count;
+for (const type of ['focus', 'blur', 'compositionstart', 'compositionupdate', 'compositionend']) {
+    draft.addEventListener(type, event => {
+        events.textContent += type + ' ' + (event.data || '') + '\n';
+    });
+}
+</script>
