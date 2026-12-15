@@ -2,6 +2,7 @@
 #include "Cursor.hpp"
 #import "Preview.h"
 #import <AppKit/AppKit.h>
+#include <cstring>
 
 // Private CoreGraphics interfaces. Resolve classes at runtime.
 @interface CGVirtualDisplayDescriptor : NSObject
@@ -134,7 +135,9 @@ static bool ready(Displays ids) {
     return isolated(target(ids.mac)) && isolated(target(ids.phone));
 }
 
-int runDisplay(bool test) {
+int main(int argc, char **argv) {
+    const bool test = argc == 2 && std::strcmp(argv[1], "--self-test") == 0;
+    if (argc > 1 && !test) return 2;
     @autoreleasepool {
         NSApplication *app = NSApplication.sharedApplication;
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];

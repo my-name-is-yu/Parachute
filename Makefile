@@ -1,6 +1,7 @@
 APP = Parachute.app
 BIN = $(APP)/Contents/MacOS/Parachute
 FRAMEWORKS = AppKit CoreGraphics QuartzCore AVFoundation CoreMedia CoreVideo Carbon
+OBJECTS = Display.o Preview.o Camera.o
 
 all: $(BIN)
 
@@ -10,5 +11,10 @@ $(BIN): parachute Info.plist
 	cp parachute $@
 	codesign --force --sign - $(APP)
 
-parachute: main.cpp Cursor.hpp Display.mm Preview.mm Preview.h Layout.hpp Camera.mm Camera.h Info.plist
-	clang++ -std=c++17 -O2 -Wall -Wextra -fobjc-arc $(filter %.cpp %.mm,$^) $(addprefix -framework ,$(FRAMEWORKS)) -Wl,-sectcreate,__TEXT,__info_plist,Info.plist -o $@
+parachute: $(OBJECTS) Info.plist
+	clang++ -fobjc-arc $(OBJECTS) $(addprefix -framework ,$(FRAMEWORKS)) -Wl,-sectcreate,__TEXT,__info_plist,Info.plist -o $@
+
+%.o: %.mm Makefile
+	clang++ -std=c++17 -O2 -Wall -Wextra -fobjc-arc -MMD -MP -c $< -o $@
+
+-include $(OBJECTS:.o=.d)
