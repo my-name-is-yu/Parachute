@@ -1,8 +1,11 @@
 #import <Carbon/Carbon.h>
 #include "Cursor.hpp"
 #import "Preview.h"
+#import "VirtualWindows.h"
 #import <AppKit/AppKit.h>
+#include <atomic>
 #include <cstring>
+#include <memory>
 
 // Private CoreGraphics interfaces. Resolve classes at runtime.
 @interface CGVirtualDisplayDescriptor : NSObject
@@ -171,7 +174,11 @@ int main(int argc, char **argv) {
         Preview *right = [[Preview alloc] initWithDisplay:(CameraView *)b.contentView screen:main menu:phoneItem.submenu phone:YES];
         [left addPairControls:item.menu other:right];
         [item.menu addItem:NSMenuItem.separatorItem];
-        [item.menu addItemWithTitle:@"Quit Parachute" action:@selector(stop:) keyEquivalent:@""].target = app;
+        VirtualWindows *workspace = [[VirtualWindows alloc] initWithDisplayFactory:^NSObject *(CGDirectDisplayID *displayID) {
+            return createDisplay(@"Parachute Virtual Windows", 3, displayID);
+        } cameraDisplays:@[@(ids.mac), @(ids.phone)]];
+        [item.menu addItemWithTitle:@"Virtual Windows" action:NULL keyEquivalent:@""].submenu = workspace.menu;
+        [item.menu addItemWithTitle:@"Quit Parachute" action:@selector(quit:) keyEquivalent:@""].target = workspace;
         void (^update)(void) = ^{
             macItem.state = left.streaming ? NSControlStateValueOn : NSControlStateValueOff;
             phoneItem.state = right.streaming ? NSControlStateValueOn : NSControlStateValueOff;
@@ -198,12 +205,14 @@ int main(int argc, char **argv) {
             printf("Dual display test: %s\n",ok ? "PASS" : "FAIL");
         } else {
             __block CameraCursor cursor{ids.mac,ids.phone};
+            auto workspaceID = std::make_shared<std::atomic<CGDirectDisplayID>>(0);
             dispatch_queue_t queue = dispatch_queue_create("Parachute.cursor",DISPATCH_QUEUE_SERIAL);
             dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,queue);
             dispatch_source_set_timer(timer,DISPATCH_TIME_NOW,25*NSEC_PER_MSEC,3*NSEC_PER_MSEC);
             __weak dispatch_source_t weakTimer = timer;
             dispatch_source_set_event_handler(timer, ^{
                 bool wasIdle = cursor.idle();
+                cursor.workspace = workspaceID->load();
                 cursor.sample();
                 if (cursor.idle() == wasIdle) return;
                 dispatch_source_t source = weakTimer;
@@ -212,6 +221,9 @@ int main(int argc, char **argv) {
                                                       interval,3*NSEC_PER_MSEC);
             });
             dispatch_resume(timer);
+            NSTimer *workspaceCursor = [NSTimer scheduledTimerWithTimeInterval:.2 repeats:YES block:^(NSTimer *) {
+                workspaceID->store(workspace.displayID);
+            }];
             EventHotKeyRef hotKey = nullptr;
             EventHandlerRef handler = nullptr;
             EventTypeSpec type = {kEventClassKeyboard,kEventHotKeyPressed};
@@ -236,6 +248,8 @@ int main(int argc, char **argv) {
             dispatch_source_set_event_handler(interrupt, ^{ stopDisplay(); });
             dispatch_resume(interrupt);
             [app run];
+            [workspaceCursor invalidate];
+            [workspace restoreAll];
             dispatch_source_cancel(timer);
             dispatch_sync(queue, ^{});
             if (hotKey) UnregisterEventHotKey(hotKey);

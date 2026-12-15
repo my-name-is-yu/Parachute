@@ -1,7 +1,7 @@
 APP = Parachute.app
 BIN = $(APP)/Contents/MacOS/Parachute
-FRAMEWORKS = AppKit CoreGraphics QuartzCore AVFoundation CoreMedia CoreVideo Carbon
-OBJECTS = Display.o Preview.o Camera.o
+FRAMEWORKS = AppKit CoreGraphics QuartzCore AVFoundation CoreMedia CoreVideo Carbon ApplicationServices ScreenCaptureKit
+OBJECTS = Display.o Preview.o Camera.o VirtualWindows.o
 
 all: $(BIN)
 

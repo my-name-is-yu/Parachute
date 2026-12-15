@@ -1,9 +1,9 @@
 #pragma once
 #include <CoreGraphics/CoreGraphics.h>
 
-// Only the two camera displays are excluded. Never change keyboard focus.
 struct CameraCursor {
     CGDirectDisplayID mac, phone;
+    CGDirectDisplayID workspace = 0;
     CGDirectDisplayID lastDisplay = 0;
     CGPoint lastPoint = {};
     bool retry = false;
@@ -19,7 +19,7 @@ struct CameraCursor {
         retry = false;
     }
 
-    bool excluded(CGDirectDisplayID id) const { return id == mac || id == phone; }
+    bool excluded(CGDirectDisplayID id) const { return id == mac || id == phone || (workspace && id == workspace); }
 
     static CGDirectDisplayID displayAt(CGPoint point) {
         CGDirectDisplayID id = 0;
