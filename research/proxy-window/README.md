@@ -50,4 +50,17 @@ flowchart LR
 - 独自ヒットテストは対象窓ツリーだけを見て、Window/WebArea/ScrollArea でクリップする。親子が重なる場合は子、同階層など複数の枝の候補が残る場合は拒否する。論理ポイントを軸ごとにスケールし、AX の上向き・下向き座標系を変換する。AX にない描画、AX の枝外のポップアップ、実際のペイント順は復元できない。
 - ツリーの深さ・枝数・要素数と、ヒットテストの走査量を制限する。巨大ツリーを最後までページングするものではない。移動・リサイズへの変換は次回読み出し時の矩形を使うが、混在 DPI/別画面や移動中の描画同期は未測定。
 
-[結果](RESULTS.md)
+[チェックポイント 1 の結果](RESULTS.md) · [チェックポイント 2 の結果](CHECKPOINT-2.md)
+
+## チェックポイント 2: 入力の受信と中継を別々に測る
+
+```sh
+bash reproduce-2.sh .work/checkpoint-2 --allow-synthetic-hid
+```
+
+隔離 GUI のみ。合成 HID の対照は意図的にポインタを移動して戻す。Canvas の HID 校正では人間役の入力を行わない。各ケースの破壊的でない試験用データとイベント種別のみを記録する。局所的な試験では `matrix.py OUT first|no-first|bridge|origin ROUTE OP` と `heldout.py OUT safari --text-method METHOD` を使える。AX、AppKit アプリ／ウィンドウ／ビュー、元アプリの DOM、A の受信を異なるログで採点する。
+
+- `--pass-through` と `--native-hit` は独立した対照。後者はパネルの AX ヒットテストを AppKit 既定に戻すが、子のビューには独自の対象窓ヒットテストを残す。
+- `--test-input` は代理と元アプリの動作が別であることを調べるための実験モード。通常の AX 専用起動では座標クリックの中継を起動しない。
+- `--app-click` は合成テストのタグとウィンドウ識別を確認する実験モードで、純正 Skydive の入力を受け付けるという意味ではない。
+- `Events.m` は試験対象の特定 PID／CGWindowID／タイトルと前面 PID を検証して少量の合成イベントを送る。SkyLight 版は `SLEventPostToPid` とローカル座標を使用し、疑似フォーカスや primer は送らない。デフォルトの代理中継には組み込んでいない。

@@ -24,4 +24,11 @@ if (role === "B") {
     record("shipment-registered");
   });
   record("holdout-ready");
+  let previous = weight.value;
+  setInterval(() => {
+    if (previous !== weight.value) {
+      previous = weight.value;
+      record("weight-state");
+    }
+  }, 60);
 }

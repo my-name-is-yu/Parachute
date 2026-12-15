@@ -13,14 +13,14 @@ PROXY = ROOT / ".work" / "proxy"
 CLIENT = ROOT / ".work" / "client"
 
 
-def smoke(out, pid, occluded):
+def smoke(out, pid, occluded, proxy_options=()):
     identity = rows(out / "identify.jsonl")[-1]
     if occluded:
         if invoke(out / "placement.jsonl", BIN, "place-behind", pid, "occluded"):
             raise RuntimeError("occlusion placement failed")
         if not rows(out / "placement.jsonl")[-1]["occluded"]:
             raise RuntimeError("B is not completely occluded")
-    with child(out / "proxy.jsonl", PROXY, str(identity["b"])) as process:
+    with child(out / "proxy.jsonl", PROXY, str(identity["b"]), *proxy_options) as process:
         ready = wait_for(out / "proxy.jsonl", lambda r: r["kind"] == "ready")
         proxy = str(ready["pid"])
         if invoke(out / "find.log", CLIENT, "find", proxy, "AXButton", "Fixture increment"):
@@ -56,6 +56,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
     parser.add_argument("--occluded", action="store_true")
+    parser.add_argument("--pass-through", action="store_true")
+    parser.add_argument("--native-hit", action="store_true")
     args = parser.parse_args()
-    raise SystemExit(not trial(args.out, lambda out, pid: smoke(out, pid, args.occluded),
+    options = [flag for enabled, flag in ((args.pass_through, "--pass-through"), (args.native_hit, "--native-hit")) if enabled]
+    raise SystemExit(not trial(args.out, lambda out, pid: smoke(out, pid, args.occluded, options),
                                force=False, enhanced=True, cover=args.occluded))

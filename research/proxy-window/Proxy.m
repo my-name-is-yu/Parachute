@@ -87,6 +87,10 @@ static NSRect WindowBounds(NSDictionary *row) {
 
 @interface Surface : NSView
 @property(nonatomic, strong) Mirror *mirror;
+@property(nonatomic) BOOL firstMouse;
+@property(nonatomic) BOOL testInput;
+@property(nonatomic) BOOL clickDown;
+@property(nonatomic) NSPoint clickPoint;
 @end
 
 static AXUIElementRef Ref(id object) { return (__bridge AXUIElementRef)object; }
@@ -322,6 +326,35 @@ static NSDictionary<NSString *, NSString *> *Selectors(void) {
 @end
 
 @implementation Surface
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return _firstMouse; }
+- (BOOL)acceptsFirstResponder { return _testInput; }
+- (void)receipt:(NSEvent *)event {
+    if (!_testInput) return;
+    Log(@"surface-input", @{@"type": @(event.type), @"clickCount": @(event.type == NSEventTypeLeftMouseDown ? event.clickCount : 0)});
+}
+- (void)mouseDown:(NSEvent *)event {
+    [self receipt:event];
+    _clickDown = _testInput && event.clickCount == 1;
+    _clickPoint = event.locationInWindow;
+}
+- (void)mouseUp:(NSEvent *)event {
+    [self receipt:event];
+    BOOL click = _clickDown && event.clickCount == 1 &&
+        hypot(_clickPoint.x - event.locationInWindow.x, _clickPoint.y - event.locationInWindow.y) < 2;
+    _clickDown = NO;
+    if (click) {
+        NSPoint screen = [self.window convertPointToScreen:event.locationInWindow];
+        Node *target = [_mirror hit:screen];
+        if (target) [target relay:@"AXPress" value:nil];
+    }
+}
+- (void)rightMouseDown:(NSEvent *)event { [self receipt:event]; }
+- (void)rightMouseUp:(NSEvent *)event { [self receipt:event]; }
+- (void)mouseDragged:(NSEvent *)event { _clickDown = NO; [self receipt:event]; }
+- (void)mouseMoved:(NSEvent *)event { [self receipt:event]; }
+- (void)scrollWheel:(NSEvent *)event { [self receipt:event]; }
+- (void)keyDown:(NSEvent *)event { [self receipt:event]; }
+- (void)keyUp:(NSEvent *)event { [self receipt:event]; }
 - (BOOL)isAccessibilityElement { return YES; }
 - (NSString *)accessibilityRole { return @"AXGroup"; }
 - (NSArray *)accessibilityChildren { return _mirror.stopped ? @[] : @[_mirror.root]; }
@@ -335,23 +368,76 @@ static NSDictionary<NSString *, NSString *> *Selectors(void) {
 @end
 
 @interface PassivePanel : NSPanel
+@property(nonatomic) BOOL nativeHit;
 @end
 @implementation PassivePanel
 - (BOOL)canBecomeKeyWindow { return NO; }
 - (BOOL)canBecomeMainWindow { return NO; }
+- (void)sendEvent:(NSEvent *)event {
+    if ([(Surface *)self.contentView testInput])
+        Log(@"window-input", @{@"type": @(event.type), @"keyWindow": @(self.isKeyWindow), @"active": @(NSApp.isActive)});
+    [super sendEvent:event];
+}
 - (id)accessibilityHitTest:(NSPoint)point {
+    if (_nativeHit) return [super accessibilityHitTest:point];
     Surface *surface = (Surface *)self.contentView;
     NSRect bounds = [self convertRectToScreen:[surface convertRect:surface.bounds toView:nil]];
     return NSPointInRect(point, bounds) ? [surface accessibilityHitTest:point] : [super accessibilityHitTest:point];
 }
 @end
 
+@interface ProxyApplication : NSApplication
+@property(nonatomic) BOOL inputDiagnostics;
+@property(nonatomic, weak) PassivePanel *clickBridge;
+@property(nonatomic) NSTimeInterval downTime;
+@property(nonatomic) CGPoint downPoint;
+@end
+@implementation ProxyApplication
+- (void)sendEvent:(NSEvent *)event {
+    if (_inputDiagnostics)
+        Log(@"app-input", @{@"type": @(event.type), @"active": @(self.isActive)});
+    PassivePanel *panel = _clickBridge;
+    if (panel && !panel.isKeyWindow && !self.isActive &&
+        (event.type == NSEventTypeLeftMouseDown || event.type == NSEventTypeLeftMouseUp)) {
+        CGEventRef raw = event.CGEvent;
+        BOOL tagged = raw && CGEventGetIntegerValueField(raw, kCGEventSourceUserData) == 0x50415242;
+        BOOL target = raw && CGEventGetIntegerValueField(raw, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent) == panel.windowNumber;
+        Log(@"app-click-guard", @{@"tagged": @(tagged), @"target": @(target), @"type": @(event.type)});
+        if (tagged && target) {
+            CGPoint global = CGEventGetLocation(raw);
+            CGFloat top = CGRectGetMaxY(CGDisplayBounds(CGMainDisplayID()));
+            CGPoint screen = CGPointMake(global.x, top - global.y);
+            Surface *surface = (Surface *)panel.contentView;
+            NSRect frame = [panel convertRectToScreen:[surface convertRect:surface.bounds toView:nil]];
+            if (event.type == NSEventTypeLeftMouseDown) {
+                _downTime = NSPointInRect(screen, frame) && event.clickCount == 1 ? event.timestamp : 0;
+                _downPoint = global;
+            } else {
+                BOOL matched = _downTime > 0 && event.timestamp >= _downTime && event.timestamp - _downTime <= 0.5 &&
+                    hypot(global.x - _downPoint.x, global.y - _downPoint.y) < 2 && NSPointInRect(screen, frame);
+                _downTime = 0;
+                Node *node = matched ? [surface.mirror hit:screen] : nil;
+                Log(@"app-click", @{@"matched": @(matched), @"resolved": @(node != nil)});
+                if (node) [node relay:@"AXPress" value:nil];
+            }
+            return;
+        }
+    }
+    [super sendEvent:event];
+}
+@end
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
-        if (argc != 2 || !AXIsProcessTrusted()) {
-            fprintf(stderr, "usage: proxy WINDOW_ID (Accessibility permission required)\n");
+        if (argc < 2 || !AXIsProcessTrusted()) {
+            fprintf(stderr, "usage: proxy WINDOW_ID [--pass-through] [--native-hit] [--test-input] [--first-mouse] [--app-click]\n");
             return 2;
         }
+        NSMutableSet *options = [NSMutableSet set];
+        for (int i = 2; i < argc; i++) [options addObject:@(argv[i])];
+        if (![options isSubsetOfSet:[NSSet setWithArray:@[@"--pass-through", @"--native-hit", @"--test-input", @"--first-mouse", @"--app-click"]]])
+            return 2;
+        if ([options containsObject:@"--app-click"] && ![options containsObject:@"--test-input"]) return 2;
         char *end;
         unsigned long idNumber = strtoul(argv[1], &end, 10);
         if (end == argv[1] || *end || idNumber == 0 || idNumber > UINT32_MAX) return 2;
@@ -369,7 +455,8 @@ int main(int argc, const char **argv) {
             mirror.origin = item;
         }
         if (!mirror.origin) return 3;
-        [NSApplication sharedApplication];
+        ProxyApplication *application = (ProxyApplication *)[ProxyApplication sharedApplication];
+        application.inputDiagnostics = [options containsObject:@"--test-input"];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         NSScreen *screen = NSScreen.screens.firstObject;
         NSRect display = screen.visibleFrame;
@@ -381,7 +468,12 @@ int main(int argc, const char **argv) {
             backing:NSBackingStoreBuffered defer:NO];
         panel.title = @"Parachute AX Proxy";
         panel.hidesOnDeactivate = NO;
+        panel.ignoresMouseEvents = [options containsObject:@"--pass-through"];
+        panel.nativeHit = [options containsObject:@"--native-hit"];
         Surface *surface = [[Surface alloc] initWithFrame:(NSRect){NSZeroPoint, rect.size}];
+        surface.firstMouse = [options containsObject:@"--first-mouse"];
+        surface.testInput = [options containsObject:@"--test-input"];
+        panel.acceptsMouseMovedEvents = surface.testInput;
         surface.mirror = mirror;
         mirror.surface = surface;
         mirror.root = [Node new];
@@ -390,6 +482,8 @@ int main(int argc, const char **argv) {
         mirror.root.mirror = mirror;
         mirror.nodes = 1;
         panel.contentView = surface;
+        if (surface.testInput) [panel makeFirstResponder:surface];
+        if ([options containsObject:@"--app-click"]) application.clickBridge = panel;
         AXObserverRef observer = NULL;
         AXError observation = AXObserverCreate(mirror.pid, Change, &observer);
         if (observer) {

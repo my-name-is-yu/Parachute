@@ -33,13 +33,17 @@ def opened(name, document):
             subprocess.run(["kill", "-TERM", pid], check=False)
 
 
-def wid(pid, title):
+def wid(pid, *titles):
     for _ in range(24):
-        result = subprocess.run([CLIENT, "wid", pid, title], capture_output=True, text=True)
-        if result.returncode == 0:
-            return result.stdout.strip()
+        matches = set()
+        for title in titles:
+            result = subprocess.run([CLIENT, "wid", pid, title], capture_output=True, text=True)
+            if result.returncode == 0:
+                matches.add(result.stdout.strip())
+        if len(matches) == 1:
+            return matches.pop()
         time.sleep(0.12)
-    raise RuntimeError(f"cannot resolve target fixture window: {title}")
+    raise RuntimeError(f"cannot resolve target fixture window: {titles}")
 
 
 def concurrent(out, pid, origin_wid, target_events, operation):
@@ -92,7 +96,7 @@ def text_operation(out, proxy, _):
     return {"client": status}
 
 
-def evaluate(root, app):
+def evaluate(root, app, text_method=None):
     original = lab.HTML
     js = (ROOT / "holdout.js").read_bytes()
     lab.HTML = original + b"\n<script>\n" + js + b"\n</script>\n"
@@ -100,7 +104,7 @@ def evaluate(root, app):
         result = lab.trial(root / "chrome", lambda out, pid: concurrent(
             out, pid, str(lab.rows(out / "identify.jsonl")[-1]["b"]), out / "page.jsonl", web_operation),
             force=False, enhanced=True)
-    elif app == "safari":
+    elif app in ("safari", "safari-baseline"):
         safari = root / "safari-origin"
         safari.mkdir()
         with lab.pages(safari) as url, opened("Safari", f"{url}?role=B") as owner:
@@ -113,18 +117,34 @@ def evaluate(root, app):
                                          "Parachute Takeover B", role, label)
                         for name, role, label in probes}
             baseline = web_tree("baseline")
-            lab.invoke(safari / "enable.log", CLIENT, "enable", owner)
-            time.sleep(2.1)
-            enabled = web_tree("enabled")
+            enabled = None
+            if app == "safari":
+                lab.invoke(safari / "enable.log", CLIENT, "enable", owner)
+                time.sleep(2.1)
+                enabled = web_tree("enabled")
             lab.HTML = original
-            result = lab.trial(root / "safari", lambda out, pid: concurrent(
-                out, pid, safari_window, safari / "page.jsonl", web_operation), force=False)
+            def measure(out, pid):
+                if not text_method:
+                    return concurrent(out, pid, safari_window, safari / "page.jsonl", web_operation)
+                def text(out, proxy, events):
+                    status = lab.invoke(out / "text-probe.log", CLIENT, "safari-text", owner, text_method, pid)
+                    time.sleep(0.22)
+                    state = lab.rows(events)
+                    probe = {"method": text_method, "client": status, "dom": any(r.get("shipment") for r in state),
+                             "formModel": any(r.get("model") == "expected" for r in state)}
+                    # Reading a separate submit event also catches AX edits which never emit input.
+                    probe["submit"] = lab.invoke(out / "submit.log", CLIENT, "press", proxy, "AXButton", "Register shipment")
+                    time.sleep(0.18)
+                    probe["domAtSubmit"] = any(r["kind"] == "shipment-registered" and r["shipment"] for r in lab.rows(events))
+                    return probe
+                return concurrent(out, pid, safari_window, safari / "page.jsonl", text)
+            result = lab.trial(root / "safari", measure, force=False)
             result["originFind"] = {"baseline": baseline, "enabled": enabled, "after": web_tree("after")}
     else:
-        doc = root / "Parachute Proxy Holdout.txt"
+        doc = root / f"Parachute Proxy Holdout {time.monotonic_ns()}.txt"
         doc.write_text("Original fixture\n")
         with opened("TextEdit", doc.resolve()) as owner:
-            text_window = wid(owner, doc.name)
+            text_window = wid(owner, doc.name, doc.stem)
             lab.HTML = original
             result = lab.trial(root / "textedit", lambda out, pid: concurrent(
                 out, pid, text_window, None, text_operation), force=False)
@@ -142,7 +162,10 @@ def evaluate(root, app):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
-    parser.add_argument("app", choices=("chrome", "safari", "textedit"))
+    parser.add_argument("app", choices=("chrome", "safari", "safari-baseline", "textedit"))
+    parser.add_argument("--text-method", choices=("selected", "focus-selected", "focus-value", "insert", "webkit"))
     args = parser.parse_args()
+    if args.text_method and args.app != "safari":
+        parser.error("--text-method requires safari")
     args.out.mkdir()
-    evaluate(args.out, args.app)
+    evaluate(args.out, args.app, args.text_method)

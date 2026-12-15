@@ -23,6 +23,56 @@ static id Find(id element, NSString *role, NSString *name) {
     return nil;
 }
 
+static AXError Write(id node, NSString *name, id value) {
+    AXError status = AXUIElementSetAttributeValue((__bridge AXUIElementRef)node, (__bridge CFStringRef)name, (__bridge CFTypeRef)value);
+    printf("%s status=%d\n", name.UTF8String, status);
+    return status;
+}
+
+static id Parameter(id node, NSString *name, id value) {
+    CFTypeRef output = NULL;
+    AXError status = AXUIElementCopyParameterizedAttributeValue((__bridge AXUIElementRef)node,
+        (__bridge CFStringRef)name, (__bridge CFTypeRef)value, &output);
+    printf("%s status=%d\n", name.UTF8String, status);
+    return CFBridgingRelease(output);
+}
+
+static int TextProbe(id node, NSString *method, pid_t front) {
+    if (!node || front != NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier) return 4;
+    if ([method hasPrefix:@"focus-"]) {
+        if (Write(node, @"AXFocused", @YES) != kAXErrorSuccess ||
+            front != NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier) return 5;
+        method = [method substringFromIndex:6];
+    }
+    if ([method isEqual:@"value"]) return !!Write(node, @"AXValue", @"172");
+    if ([method isEqual:@"selected"]) {
+        CFRange zero = CFRangeMake(0, 0);
+        id range = CFBridgingRelease(AXValueCreate(kAXValueCFRangeType, &zero));
+        return !!(Write(node, @"AXSelectedTextRange", range) || Write(node, @"AXSelectedText", @"172"));
+    }
+    if ([method isEqual:@"insert"]) {
+        CFArrayRef actions = NULL;
+        AXUIElementCopyActionNames((__bridge AXUIElementRef)node, &actions);
+        NSArray *names = CFBridgingRelease(actions);
+        printf("AXInsertText action advertised=%d\n", [names containsObject:@"AXInsertText"]);
+        return !!Write(node, @"AXInsertText", @"172");
+    }
+    if ([method isEqual:@"webkit"]) {
+        NSString *operation = @"AXTextOperation";
+        CFArrayRef parameters = NULL;
+        AXUIElementCopyParameterizedAttributeNames((__bridge AXUIElementRef)node, &parameters);
+        NSArray *names = CFBridgingRelease(parameters);
+        id range = [names containsObject:@"AXTextMarkerRangeForUIElement"] ? Parameter(node, @"AXTextMarkerRangeForUIElement", node) : nil;
+        printf("WebKit operation advertised=%d markerRange=%d\n", [names containsObject:operation], !!range);
+        if (![names containsObject:operation]) return 6;
+        if (!range) return 7;
+        return !Parameter(node, operation, @{@"AXTextOperationMarkerRanges": @[range],
+                                             @"AXTextOperationType": @"TextOperationReplace",
+                                             @"AXTextOperationReplacementString": @"172"});
+    }
+    return 2;
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc < 3 || !AXIsProcessTrusted()) return 2;
@@ -74,18 +124,32 @@ int main(int argc, const char **argv) {
             puts(found ? "found" : "not found");
             return found ? 0 : 4;
         }
-        for (id candidate in windows) if (Named(candidate, @"Parachute AX Proxy")) window = candidate;
+        if ([mode isEqual:@"safari-text"] && argc == 5 && target.intValue != atoi(argv[4]) &&
+            [[NSRunningApplication runningApplicationWithProcessIdentifier:target.intValue].bundleIdentifier isEqual:@"com.apple.Safari"]) {
+            for (id candidate in windows) if (Named(candidate, @"Parachute Takeover B")) window = candidate;
+            return TextProbe(Find(window, @"AXTextField", @"Shipment weight"), @(argv[3]), atoi(argv[4]));
+        }
+        NSString *title = [mode isEqual:@"origin-point"] ? @"Parachute Takeover B" : @"Parachute AX Proxy";
+        for (id candidate in windows) {
+            NSString *actual = Read(candidate, @"AXTitle");
+            if (Named(candidate, title) || ([mode isEqual:@"origin-point"] &&
+                [actual hasPrefix:[title stringByAppendingString:@" - "]])) {
+                if (window) return 3;
+                window = candidate;
+            }
+        }
         if (!window || argc < 5) return 3;
         id node = Find(window, @(argv[3]), @(argv[4]));
         if (!node) { puts("not found"); return 4; }
         if ([mode isEqual:@"find"]) { puts("found"); return 0; }
-        if ([mode isEqual:@"hit"] || [mode isEqual:@"hit-below"]) {
+        if ([mode isEqual:@"hit"] || [mode isEqual:@"hit-below"] || [mode isEqual:@"point"] || [mode isEqual:@"origin-point"]) {
             CGPoint p;
             CGSize size;
             id position = Read(node, @"AXPosition"), dimensions = Read(node, @"AXSize");
             if (!position || !dimensions ||
                 !AXValueGetValue((__bridge AXValueRef)position, kAXValueCGPointType, &p) ||
                 !AXValueGetValue((__bridge AXValueRef)dimensions, kAXValueCGSizeType, &size)) return 5;
+            if ([mode hasSuffix:@"point"]) { printf("%g %g\n", p.x + size.width / 2, p.y + size.height / 2); return 0; }
             AXUIElementRef hit = NULL;
             AXError status = AXUIElementCopyElementAtPosition((__bridge AXUIElementRef)app,
                 p.x + size.width / 2, p.y + ([mode isEqual:@"hit"] ? size.height / 2 : size.height + 4), &hit);
