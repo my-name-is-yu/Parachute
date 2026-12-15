@@ -1,5 +1,6 @@
 #import <Carbon/Carbon.h>
 #include "Cursor.hpp"
+#import "Intro.h"
 #import "Preview.h"
 #import "Toast.h"
 #import "CameraState.h"
@@ -143,6 +144,23 @@ static bool testToast() {
     return pressed && !toast.panel.visible && !Toast.current;
 }
 
+// Shown where the cursor lands after it is pushed out of a camera display. Clicks pass through.
+static Toast *showCursorNote(CGPoint landed) {
+    NSPoint point = NSMakePoint(landed.x, CGRectGetHeight(CGDisplayBounds(CGMainDisplayID())) - landed.y);
+    Toast *toast = [Toast showText:@"Camera display — moved back" button:nil action:nil near:point duration:1.5];
+    toast.panel.ignoresMouseEvents = YES;
+    toast.panel.sharingType = NSWindowSharingNone;
+    return toast;
+}
+
+static bool testCursorNote() {
+    CGRect bounds = CGDisplayBounds(CGMainDisplayID());
+    Toast *toast = showCursorNote(CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds)));
+    bool ok = toast.panel.visible && toast.panel.ignoresMouseEvents && !toast.panel.keyWindow;
+    [toast close];
+    return ok && !toast.panel.visible;
+}
+
 static bool ready(Displays ids) {
     return isolated(target(ids.mac)) && isolated(target(ids.phone));
 }
@@ -186,6 +204,8 @@ int main(int argc, char **argv) {
         Preview *phonePreview = [[Preview alloc] initWithDisplay:(CameraView *)phoneWindow.contentView screen:main menu:phoneItem.submenu phone:YES];
         [macPreview addPairControls:item.menu other:phonePreview];
         [item.menu addItem:NSMenuItem.separatorItem];
+        Intro *intro __attribute__((objc_precise_lifetime)) = [Intro new];
+        [item.menu addItemWithTitle:@"Show Intro Again" action:@selector(show:) keyEquivalent:@""].target = intro;
         [item.menu addItemWithTitle:@"Quit Parachute" action:@selector(stop:) keyEquivalent:@""].target = app;
         void (^update)(void) = ^{
             macItem.state = macPreview.streaming ? NSControlStateValueOn : NSControlStateValueOff;
@@ -212,11 +232,13 @@ int main(int argc, char **argv) {
             ok = backedOff && !check.idle() && check.excluded(ids.mac) && check.excluded(ids.phone) && !check.excluded(CGMainDisplayID())
                 && [macPreview testPair:phonePreview] && [macPreview testModes] && [phonePreview testModes]
                 && macPreview.state == CameraState::Off && phonePreview.state == CameraState::Off
-                && testToast()
+                && testToast() && [intro testLayout] && testCursorNote()
                 && [front isEqual:NSWorkspace.sharedWorkspace.frontmostApplication]
                 && macWindow.visible && phoneWindow.visible && macWindow.screen == target(ids.mac) && phoneWindow.screen == target(ids.phone);
             printf("Self-test: %s\n",ok ? "PASS" : "FAIL");
         } else {
+            if (Intro.firstLaunch) [intro show:nil];
+            [intro showOnReopen];
             __block CameraCursor cursor{ids.mac,ids.phone};
             dispatch_queue_t queue = dispatch_queue_create("Parachute.cursor",DISPATCH_QUEUE_SERIAL);
             dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,queue);
@@ -224,7 +246,10 @@ int main(int argc, char **argv) {
             __weak dispatch_source_t weakTimer = timer;
             dispatch_source_set_event_handler(timer, ^{
                 bool wasIdle = cursor.idle();
-                cursor.sample();
+                if (cursor.sample()) {
+                    CGPoint landed = cursor.landed;
+                    dispatch_async(dispatch_get_main_queue(), ^{ showCursorNote(landed); });
+                }
                 if (cursor.idle() == wasIdle) return;
                 dispatch_source_t source = weakTimer;
                 int64_t interval = (cursor.idle() ? 200 : 25) * NSEC_PER_MSEC;

@@ -1,6 +1,6 @@
 APP := Parachute.app
 BIN := $(APP)/Contents/MacOS/Parachute
-OBJECTS := Display.o Preview.o Camera.o Toast.o
+OBJECTS := Display.o Preview.o Camera.o Toast.o Intro.o
 FRAMEWORKS := AppKit AVFoundation Carbon CoreGraphics CoreMedia CoreVideo QuartzCore
 
 CXX := clang++

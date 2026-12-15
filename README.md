@@ -18,7 +18,7 @@ This builds `Parachute.app` in the repository folder, signs it for local use, an
 
 ## Usage
 
-On launch, Parachute adds two 1280 × 720 displays named "Parachute Mac" and "Parachute iPhone". Both cameras start off and both previews start hidden. macOS asks for camera access the first time a camera starts.
+On launch, Parachute adds two 1280 × 720 displays named "Parachute Mac" and "Parachute iPhone". Both cameras start off and both previews start hidden. On first launch, a short panel explains the cursor guard and asks for camera access. Reopen it with **Show Intro Again**, or by opening Parachute again from Finder.
 
 ### Cameras
 
@@ -32,7 +32,7 @@ Hiding a preview does not stop the camera. The virtual display keeps showing vid
 
 ### Cursor
 
-The virtual displays are placed so that they do not touch any real display. If the cursor still ends up on one, Parachute moves it back to where it was. Press **Control-Option-Command-R** at any time to move the cursor to the center of the built-in display.
+The virtual displays are placed so that they do not touch any real display. If the cursor still ends up on one, Parachute moves it back to where it was and shows "Camera display — moved back" there for a moment. Press **Control-Option-Command-R** at any time to move the cursor to the center of the built-in display.
 
 ### Quit
 
