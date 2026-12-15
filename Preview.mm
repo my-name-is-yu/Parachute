@@ -37,14 +37,20 @@ static BOOL instant = NO;
 @property CameraView *card;
 @property NSView *body;
 @property NSImageView *glyph;
-@property NSButton *fold, *hide;
+@property NSButton *fold, *hide, *dismiss;
+@property NSTextField *name;
+@property(copy) void (^changed)(void);
 @property NSTimer *motion;
 @property(copy) void (^finishMotion)(void);
 @property NSTimeInterval restoredAt;
+@property double pinchWidth;
+// Whether the card was last settled into a corner rather than placed freely.
+@property BOOL cornered;
 - (void)show:(Mode)mode;
 - (NSRect)shown;
 - (void)place:(NSRect)frame;
-- (void)dropped;
+- (void)droppedWithVelocity:(NSPoint)velocity free:(BOOL)free;
+- (void)pinch:(double)scale phase:(NSEventPhase)phase;
 - (void)toggleSize;
 - (void)stopMotion;
 - (void)finishTransition;
@@ -55,11 +61,40 @@ static BOOL instant = NO;
 @property(weak) Preview *owner;
 @end
 
+// Recent pointer positions, for the release velocity.
+struct Track {
+    static constexpr int size = 8;
+    NSPoint points[size];
+    NSTimeInterval times[size];
+    int count = 0;
+    void clear() { count = 0; }
+    void add(NSPoint p, NSTimeInterval t) {
+        if (count == size) {
+            std::copy(points+1, points+size, points);
+            std::copy(times+1, times+size, times);
+            count--;
+        }
+        points[count] = p;
+        times[count++] = t;
+    }
+    // Points per second over the last 80 ms, or zero if the pointer had stopped.
+    NSPoint velocity(NSTimeInterval now) const {
+        if (count < 2 || now - times[count-1] > .05) return NSZeroPoint;
+        int i = count-2;
+        while (i > 0 && times[count-1] - times[i-1] <= .08) i--;
+        double dt = times[count-1] - times[i];
+        if (dt <= 0) return NSZeroPoint;
+        return NSMakePoint((points[count-1].x-points[i].x)/dt, (points[count-1].y-points[i].y)/dt);
+    }
+};
+
 @implementation Surface {
     NSPoint start;
     NSRect initial;
     Grip grip;
-    BOOL left, bottom, moved;
+    BOOL left, bottom, moved, scrolling;
+    NSPoint offset;
+    Track track;
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (NSView *)hitTest:(NSPoint)p {
@@ -105,6 +140,24 @@ static BOOL instant = NO;
     if (grip == Side) bottom = NSMidY(initial) > NSMidY(area);
     if (grip == Edge) left = NSMidX(initial) > NSMidX(area);
     moved = NO;
+    track.clear();
+    track.add(start, event.timestamp);
+}
+- (void)follow:(double)dx :(double)dy {
+    NSRect area = self.owner.area;
+    BOOL card = self.owner.mode == Card;
+    NSRect next = grip == Corner ? layout::resize(initial,area,left,bottom,dx,dy)
+                : grip != Move ? layout::resizeEdge(initial,area,grip == Side,left,bottom,dx,dy)
+                : card ? layout::fitLoose(NSOffsetRect(initial,dx,dy),area)
+                : layout::fit(NSOffsetRect(initial,dx,dy),area);
+    [self.owner place:next];
+    if (card) {
+        self.owner.cardFrame = next;
+        self.owner.iconFrame = NSZeroRect;
+    } else {
+        self.owner.iconFrame = next;
+        self.owner.cardFrame = layout::swapSize(next,self.owner.cardFrame.size,area);
+    }
 }
 - (void)mouseDragged:(NSEvent *)event {
     NSPoint point = [self.window convertPointToScreen:event.locationInWindow];
@@ -118,22 +171,49 @@ static BOOL instant = NO;
         dx = dy = 0;
     }
     moved = YES;
-    NSRect area = self.owner.area;
-    NSRect next = grip == Corner ? layout::resize(initial,area,left,bottom,dx,dy)
-                : grip == Move ? layout::fit(NSOffsetRect(initial,dx,dy),area)
-                : layout::resizeEdge(initial,area,grip == Side,left,bottom,dx,dy);
-    [self.owner place:next];
-    if (self.owner.mode == Card) {
-        self.owner.cardFrame = next;
-        self.owner.iconFrame = NSZeroRect;
-    } else {
-        self.owner.iconFrame = next;
-        self.owner.cardFrame = layout::swapSize(next,self.owner.cardFrame.size,area);
+    track.add(point, event.timestamp);
+    [self follow:dx :dy];
+}
+// Two fingers on the trackpad move the preview without clicking. Momentum
+// events are ignored; the release velocity decides where it goes instead.
+- (void)scrollWheel:(NSEvent *)event {
+    if (!event.hasPreciseScrollingDeltas || event.momentumPhase != NSEventPhaseNone ||
+        self.owner.mode == Hidden || moved) return;
+    if (event.phase & NSEventPhaseBegan) {
+        [self.owner finishTransition];
+        [self.owner stopMotion];
+        grip = Move;
+        initial = self.owner.shown;
+        offset = NSZeroPoint;
+        scrolling = YES;
+        track.clear();
+        track.add(offset, event.timestamp);
+        return;
+    }
+    if (!scrolling) return;
+    if (event.phase & NSEventPhaseChanged) {
+        // Follow the fingers whichever way scrolling is set to go.
+        double sign = event.directionInvertedFromDevice ? 1 : -1;
+        offset.x += sign*event.scrollingDeltaX;
+        offset.y -= sign*event.scrollingDeltaY;
+        track.add(offset, event.timestamp);
+        [self follow:offset.x :offset.y];
+    } else if (event.phase & (NSEventPhaseEnded|NSEventPhaseCancelled)) {
+        scrolling = NO;
+        if (hypot(offset.x,offset.y) < 3) return;
+        [self.owner droppedWithVelocity:track.velocity(event.timestamp)
+            free:(event.modifierFlags & NSEventModifierFlagCommand) != 0];
     }
 }
+- (void)magnifyWithEvent:(NSEvent *)event {
+    if (self.owner.mode != Card || moved || scrolling) return;
+    [self.owner pinch:event.magnification phase:event.phase];
+}
 - (void)mouseUp:(NSEvent *)event {
-    if (moved) [self.owner dropped];
-    else if (self.owner.mode == Icon) {
+    if (moved) {
+        NSPoint v = grip == Move ? track.velocity(event.timestamp) : NSZeroPoint;
+        [self.owner droppedWithVelocity:v free:(event.modifierFlags & NSEventModifierFlagCommand) != 0];
+    } else if (self.owner.mode == Icon) {
         self.owner.restoredAt = event.timestamp;
         [self.owner show:Card];
     } else if (event.clickCount == 2 && event.timestamp-self.owner.restoredAt > NSEvent.doubleClickInterval)
@@ -191,6 +271,7 @@ static NSImage *controlGlyph(BOOL close) {
 
 @implementation Preview
 - (NSString *)savedKey { return _phone ? @"PreviewFrame.iPhone" : @"PreviewFrame.Mac"; }
+- (NSString *)modeKey { return _phone ? @"PreviewMode.iPhone" : @"PreviewMode.Mac"; }
 - (void)resetFrame {
     double w = MIN(layout::smallWidth, MIN(_area.size.width,_area.size.height*16/9)-24);
     _cardFrame = NSMakeRect(NSMaxX(_area)-w-12, NSMinY(_area)+12,w,w*9/16);
@@ -202,6 +283,7 @@ static NSImage *controlGlyph(BOOL close) {
     _area = screen.visibleFrame;
     _phone = phone;
     _restoredAt = -INFINITY;
+    _cornered = YES;
     [self resetFrame];
     NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:self.savedKey];
     NSRect frame = saved ? NSRectFromString(saved) : NSZeroRect;
@@ -262,8 +344,21 @@ static NSImage *controlGlyph(BOOL close) {
     _glyph.autoresizingMask = NSViewMinXMargin|NSViewMaxXMargin|NSViewMinYMargin|NSViewMaxYMargin;
     _glyph.alphaValue = 0;
     [_body addSubview:_glyph];
+    _name = [NSTextField labelWithString:_sourceName];
+    _name.font = [NSFont systemFontOfSize:9 weight:NSFontWeightMedium];
+    _name.textColor = NSColor.whiteColor;
+    _name.alignment = NSTextAlignmentCenter;
+    _name.frame = NSMakeRect(0,6,layout::iconSize,12);
+    _name.alphaValue = 0;
+    _name.hidden = YES;
+    [_body addSubview:_name];
     _fold = [self control:controlGlyph(NO) title:@"Collapse to Icon" x:58 action:@selector(foldCard:)];
     _hide = [self control:controlGlyph(YES) title:@"Hide" x:30 action:@selector(hideCard:)];
+    // A smaller close mark for the icon, on the corner that faces the screen.
+    _dismiss = [self control:controlGlyph(YES) title:@"Hide" x:30 action:@selector(hideCard:)];
+    _dismiss.autoresizingMask = NSViewNotSizable;
+    _dismiss.layer.cornerRadius = 7.5;
+    _dismiss.imageScaling = NSImageScaleProportionallyDown;
 }
 - (NSButton *)control:(NSImage *)image title:(NSString *)title x:(double)x action:(SEL)action {
     image.accessibilityDescription = title;
@@ -315,8 +410,18 @@ static NSImage *controlGlyph(BOOL close) {
 }
 // Springs settle in about a third of a second; other changes ease out over 0.2 seconds.
 - (void)animateTo:(NSRect)frame alpha:(double)alpha icon:(double)icon spring:(BOOL)spring done:(void (^)(void))done {
+    [self animateTo:frame alpha:alpha icon:icon spring:spring velocity:NSZeroPoint done:done];
+}
+- (void)animateTo:(NSRect)frame alpha:(double)alpha icon:(double)icon velocity:(NSPoint)velocity done:(void (^)(void))done {
+    [self animateTo:frame alpha:alpha icon:icon spring:YES velocity:velocity done:done];
+}
+- (void)animateTo:(NSRect)frame alpha:(double)alpha icon:(double)icon spring:(BOOL)spring
+         velocity:(NSPoint)velocity done:(void (^)(void))done {
     [self stopMotion];
     NSRect from = self.shown;
+    // The throw's speed along the path, as a fraction of the distance per second.
+    double px = NSMinX(frame)-NSMinX(from), py = NSMinY(frame)-NSMinY(from), d2 = px*px+py*py;
+    double v0 = d2 > 1 ? MIN(MAX((velocity.x*px+velocity.y*py)/d2,0.),40.) : 0;
     double fromAlpha = _panel.alphaValue, fromIcon = self.iconness;
     void (^apply)(double) = ^(double p) {
         double q = MIN(MAX(p,0.),1.);
@@ -340,7 +445,7 @@ static NSImage *controlGlyph(BOOL close) {
     __weak Preview *weakSelf = self;
     _motion = [NSTimer timerWithTimeInterval:1./120 repeats:YES block:^(NSTimer *timer) {
         double t = CACurrentMediaTime()-began;
-        double p = spring ? layout::spring(t) : layout::easeOut(t/.2);
+        double p = spring ? layout::spring(t,v0) : layout::easeOut(t/.2);
         BOOL settled = spring ? t > .6 || (t > .1 && fabs(1-p)*distance < .25) : t >= .2;
         Preview *strong = weakSelf;
         if (!strong) { [timer invalidate]; return; }
@@ -353,8 +458,24 @@ static NSImage *controlGlyph(BOOL close) {
     [NSRunLoop.currentRunLoop addTimer:_motion forMode:NSRunLoopCommonModes];
 }
 - (void)fadeControls:(BOOL)visible {
-    if (visible && _mode != Card) return;
-    for (NSButton *button in @[_fold,_hide]) {
+    if (!_fold) return;
+    if (visible && _mode == Hidden) return;
+    BOOL icon = _mode == Icon;
+    if (icon) {
+        NSRect b = _body.bounds;
+        BOOL right = NSMidX(self.shown) > NSMidX(_area), top = NSMidY(self.shown) > NSMidY(_area);
+        _dismiss.frame = NSMakeRect(right ? 3 : NSWidth(b)-18, top ? 3 : NSHeight(b)-18, 15, 15);
+    }
+    // On the icon, the mark moves up to make room for the camera name.
+    NSRect mark = NSMakeRect(NSMidX(_body.bounds)-9,NSMidY(_body.bounds)-9+(visible && icon ? 5 : 0),18,18);
+    if (instant) _glyph.frame = mark;
+    else [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+        context.duration = .15;
+        self.glyph.animator.frame = mark;
+    }];
+    NSArray *shown = !visible ? @[] : icon ? @[_dismiss,_name] : @[_fold,_hide];
+    for (NSView *button in @[_fold,_hide,_dismiss,_name]) {
+        if (visible && ![shown containsObject:button]) continue;
         if (visible) button.hidden = NO;
         if (instant) {
             button.alphaValue = visible;
@@ -372,24 +493,58 @@ static NSImage *controlGlyph(BOOL close) {
 - (void)save {
     if (instant) return;
     [NSUserDefaults.standardUserDefaults setObject:NSStringFromRect(_cardFrame) forKey:self.savedKey];
+    [NSUserDefaults.standardUserDefaults setInteger:_mode forKey:self.modeKey];
+}
+- (void)restore {
+    NSInteger mode = [NSUserDefaults.standardUserDefaults integerForKey:self.modeKey];
+    if (mode == Card || mode == Icon) [self show:(Mode)mode];
+}
+// A thin red ring on the icon while this camera is live.
+- (void)updateRing {
+    if (!_body) return;
+    BOOL live = _mode == Icon && _camera.streaming;
+    _body.layer.borderWidth = live ? 2 : 1;
+    _body.layer.borderColor = live ? NSColor.systemRedColor.CGColor : [NSColor colorWithWhite:1 alpha:.24].CGColor;
 }
 // Move out of the way, vertically, when the other preview lands on this one.
 - (void)yieldTo:(NSRect)rect {
     NSRect mine = self.occupied;
     if (NSIsEmptyRect(mine) || !NSIntersectsRect(mine,rect)) return;
-    NSRect to = layout::avoid(mine,rect,_area);
+    NSRect to = layout::avoid(mine,rect,_area,_mode == Icon && NSWidth(rect) == layout::iconSize);
+    // An icon steps aside but its card still opens where it was.
     if (_mode == Card) {
         _cardFrame = to;
         _iconFrame = NSZeroRect;
-    } else {
-        _iconFrame = to;
-        _cardFrame = layout::swapSize(to,_cardFrame.size,_area);
-    }
+    } else _iconFrame = to;
     [self save];
     [self animateTo:to alpha:1 icon:_mode == Icon spring:YES done:nil];
 }
-- (void)dropped {
-    NSRect to = layout::avoid(layout::snap(self.shown,_area),_peer.occupied,_area);
+// Where a released preview goes: the corner it was thrown toward, an icon when
+// pushed off the left or right edge, a card when an icon is pulled toward the
+// middle, or exactly where it is when Command is held.
+- (void)droppedWithVelocity:(NSPoint)velocity free:(BOOL)free {
+    NSRect here = self.shown;
+    if (_mode == Card && !free) {
+        int side = layout::tuck(here,velocity,_area);
+        if (side) {
+            NSRect corner = layout::aim(here,velocity,_area);
+            corner.origin.x = side < 0 ? NSMinX(_area)+layout::margin : NSMaxX(_area)-layout::margin-NSWidth(here);
+            _cardFrame = corner;
+            _iconFrame = NSZeroRect;
+            _cornered = YES;
+            [self show:Icon];
+            return;
+        }
+    }
+    if (_mode == Icon && !free && layout::pulledOut(here,velocity,_area)) {
+        _iconFrame = layout::aim(here,NSZeroPoint,_area);
+        _cardFrame = layout::swapSize(_iconFrame,_cardFrame.size,_area);
+        [self show:Card];
+        return;
+    }
+    NSRect to = free ? layout::fit(here,_area) : layout::aim(here,velocity,_area);
+    _cornered = !free;
+    to = layout::avoid(to,_peer.occupied,_area,_mode == Icon && NSWidth(_peer.occupied) == layout::iconSize);
     if (_mode == Card) {
         _cardFrame = to;
         _iconFrame = NSZeroRect;
@@ -398,7 +553,37 @@ static NSImage *controlGlyph(BOOL close) {
         _cardFrame = layout::swapSize(to,_cardFrame.size,_area);
     }
     [self save];
-    [self animateTo:to alpha:1 icon:_mode == Icon spring:YES done:nil];
+    [self animateTo:to alpha:1 icon:_mode == Icon velocity:velocity done:nil];
+}
+- (void)pinch:(double)magnification phase:(NSEventPhase)phase {
+    double &width = _pinchWidth;
+    if (phase & NSEventPhaseBegan) {
+        [self finishTransition];
+        [self stopMotion];
+        width = NSWidth(self.shown);
+        return;
+    }
+    double limit = MIN(_area.size.width,_area.size.height*16/9)-24;
+    if (phase & NSEventPhaseChanged) {
+        double before = width;
+        width = MIN(MAX(width*(1+magnification),192.),limit);
+        // A light tap on the trackpad as the size passes small or large.
+        for (double mark : {layout::smallWidth, layout::largeWidth})
+            if ((before-mark)*(width-mark) < 0)
+                [NSHapticFeedbackManager.defaultPerformer performFeedbackPattern:NSHapticFeedbackPatternAlignment
+                    performanceTime:NSHapticFeedbackPerformanceTimeNow];
+        _cardFrame = layout::swapSize(self.shown,NSMakeSize(width,width*9/16),_area);
+        _iconFrame = NSZeroRect;
+        [self place:_cardFrame];
+        return;
+    }
+    if (!(phase & (NSEventPhaseEnded|NSEventPhaseCancelled))) return;
+    double w = MIN(layout::detent(NSWidth(self.shown)),limit);
+    _cardFrame = layout::swapSize(self.shown,NSMakeSize(w,w*9/16),_area);
+    _iconFrame = NSZeroRect;
+    [self save];
+    [self animateTo:_cardFrame alpha:1 icon:0 spring:YES done:nil];
+    [_peer yieldTo:_cardFrame];
 }
 - (void)toggleSize {
     double w = _cardFrame.size.width < (layout::smallWidth+layout::largeWidth)/2 ? layout::largeWidth : layout::smallWidth;
@@ -415,10 +600,13 @@ static NSImage *controlGlyph(BOOL close) {
     if (mode != Hidden && !_panel) [self createPanel];
     for (int i=0;i<3;i++) [_menu itemWithTag:i+1].state = mode==i ? NSControlStateValueOn : NSControlStateValueOff;
     [self stopMotion];
-    if (_fold) for (NSButton *button in @[_fold,_hide]) {
-        button.hidden = YES;
-        button.alphaValue = 0;
+    if (_fold) for (NSView *control in @[_fold,_hide,_dismiss,_name]) {
+        control.hidden = YES;
+        control.alphaValue = 0;
     }
+    _glyph.frame = NSMakeRect(NSMidX(_body.bounds)-9,NSMidY(_body.bounds)-9,18,18);
+    [self updateRing];
+    if (_panel) [self save];
     if (mode == Hidden) {
         if (!wasVisible) {
             [_camera showPreviewIn:nil];
@@ -435,7 +623,14 @@ static NSImage *controlGlyph(BOOL close) {
     if (mode == Card) [_camera showPreviewIn:_card];
     _card.hidden = NO;
     NSSize small = NSMakeSize(layout::iconSize,layout::iconSize);
-    if (NSIsEmptyRect(_iconFrame)) _iconFrame = layout::swapSize(_cardFrame,small,_area);
+    if (NSIsEmptyRect(_iconFrame)) {
+        _iconFrame = layout::swapSize(_cardFrame,small,_area);
+        // A card stacked in a corner collapses into the corner itself.
+        if (_cornered) _iconFrame = layout::snap(_iconFrame,_area);
+    }
+    // Two icons in the same corner sit side by side.
+    NSRect other = _peer.occupied;
+    if (mode == Icon) _iconFrame = layout::avoid(_iconFrame,other,_area,NSWidth(other) == layout::iconSize);
     NSRect frame = mode == Card ? _cardFrame : _iconFrame;
     [_panel invalidateCursorRectsForView:_panel.contentView];
     if (mode == Card) [_peer yieldTo:frame];
@@ -478,6 +673,87 @@ static NSImage *controlGlyph(BOOL close) {
     [view mouseUp:event(NSEventTypeLeftMouseUp,end)];
 }
 - (void)dragFrom:(NSPoint)start by:(NSPoint)delta { [self dragFrom:start by:delta clicks:1]; }
+// A drag that takes the given time, in five steps, so it has a release velocity.
+- (void)throwFrom:(NSPoint)start by:(NSPoint)delta over:(double)seconds flags:(NSEventModifierFlags)flags {
+    NSView *view = _panel.contentView;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    auto event = [&](NSEventType type, NSPoint point, double t) {
+        return [NSEvent mouseEventWithType:type location:point modifierFlags:flags timestamp:now+t
+            windowNumber:_panel.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+    };
+    [view mouseDown:event(NSEventTypeLeftMouseDown,start,0)];
+    NSPoint end = start;
+    for (int i=1; i<=5; i++) {
+        end = NSMakePoint(start.x+delta.x*i/5,start.y+delta.y*i/5);
+        [view mouseDragged:event(NSEventTypeLeftMouseDragged,end,seconds*i/5)];
+    }
+    [view mouseUp:event(NSEventTypeLeftMouseUp,end,seconds)];
+}
+// Two-finger scrolling on the trackpad, built from Quartz events with phases.
+- (void)swipe:(NSPoint)delta {
+    NSView *view = _panel.contentView;
+    auto event = [&](int phase, NSPoint d) {
+        CGEventRef ref = CGEventCreateScrollWheelEvent(nullptr,kCGScrollEventUnitPixel,2,0,0);
+        CGEventSetIntegerValueField(ref,kCGScrollWheelEventIsContinuous,1);
+        CGEventSetIntegerValueField(ref,kCGScrollWheelEventScrollPhase,phase);
+        CGEventSetDoubleValueField(ref,kCGScrollWheelEventPointDeltaAxis1,d.y);
+        CGEventSetDoubleValueField(ref,kCGScrollWheelEventPointDeltaAxis2,d.x);
+        CGEventSetDoubleValueField(ref,kCGScrollWheelEventFixedPtDeltaAxis1,d.y);
+        CGEventSetDoubleValueField(ref,kCGScrollWheelEventFixedPtDeltaAxis2,d.x);
+        NSEvent *e = [NSEvent eventWithCGEvent:ref];
+        CFRelease(ref);
+        return e;
+    };
+    [view scrollWheel:event(kCGScrollPhaseBegan,NSZeroPoint)];
+    NSEvent *probe = event(kCGScrollPhaseChanged,delta);
+    // Fingers move the preview the same way whether or not scrolling is natural.
+    double sign = probe.directionInvertedFromDevice ? 1 : -1;
+    [view scrollWheel:event(kCGScrollPhaseChanged,NSMakePoint(sign*delta.x/2,-sign*delta.y/2))];
+    [view scrollWheel:event(kCGScrollPhaseChanged,NSMakePoint(sign*delta.x/2,-sign*delta.y/2))];
+    [view scrollWheel:event(kCGScrollPhaseEnded,NSZeroPoint)];
+}
+- (BOOL)inCorner {
+    NSRect r = self.shown, a = NSInsetRect(_area,layout::margin,layout::margin);
+    return (fabs(NSMinX(r)-NSMinX(a)) < .01 || fabs(NSMaxX(r)-NSMaxX(a)) < .01) &&
+           (fabs(NSMinY(r)-NSMinY(a)) < .01 || fabs(NSMaxY(r)-NSMaxY(a)) < .01);
+}
++ (BOOL)testLayout {
+    CGRect area = CGRectMake(0,0,1000,700), card = CGRectMake(600,100,320,180);
+    // A flick up from the lower right lands in the upper right, ignoring a small sideways drift.
+    CGRect up = layout::aim(card,CGPointMake(-300,1500),area);
+    if (CGRectGetMaxX(up) != 1000-layout::margin || CGRectGetMaxY(up) != 700-layout::margin) return NO;
+    // Without velocity, the nearest corner wins.
+    CGRect still = layout::aim(card,CGPointZero,area);
+    if (CGRectGetMaxX(still) != 1000-layout::margin || CGRectGetMinY(still) != layout::margin) return NO;
+    // A diagonal throw is not axis-locked.
+    CGRect diagonal = layout::aim(card,CGPointMake(-2000,1500),area);
+    if (CGRectGetMinX(diagonal) != layout::margin || CGRectGetMaxY(diagonal) != 700-layout::margin) return NO;
+    // Pushing past an edge resists and stops at half the width.
+    CGRect pushed = layout::fitLoose(CGRectOffset(card,1000,0),area);
+    if (CGRectGetMaxX(pushed) != 1000+160 || CGRectGetMinY(pushed) != 100) return NO;
+    // Tucking needs the card past the edge and a third of it off at rest.
+    if (layout::tuck(card,CGPointMake(3000,0),area) != 0) return NO;
+    if (layout::tuck(CGRectOffset(card,220,0),CGPointZero,area) != 1) return NO;
+    if (layout::tuck(CGRectMake(-20,100,320,180),CGPointZero,area) != 0) return NO;
+    if (layout::tuck(CGRectMake(-20,100,320,180),CGPointMake(-600,0),area) != -1) return NO;
+    // An icon pulled toward the middle opens; one moved along the edge does not.
+    CGRect icon = CGRectMake(940,12,48,48);
+    if (!layout::pulledOut(CGRectOffset(icon,-400,0),CGPointZero,area)) return NO;
+    if (layout::pulledOut(icon,CGPointMake(0,2000),area) || layout::pulledOut(icon,CGPointMake(-4000,0),area)) return NO;
+    // Icons sit side by side; cards stack, or go side by side when there is no room above.
+    CGRect beside = layout::avoid(icon,icon,area,true);
+    if (CGRectGetMaxX(beside) != 940-layout::iconGap || CGRectGetMinY(beside) != 12) return NO;
+    CGRect big = CGRectMake(428,12,560,315);
+    CGRect stacked = layout::avoid(CGRectOffset(big,0,10),big,area);
+    if (CGRectGetMinY(stacked) != 327+layout::margin) return NO;
+    CGRect wide = CGRectMake(0,0,1400,600), right = CGRectMake(828,12,560,315);
+    CGRect side = layout::avoid(right,right,wide);
+    if (CGRectIntersectsRect(side,right) || CGRectGetMinY(side) != 12 || !CGRectContainsRect(wide,side)) return NO;
+    // Pinches settle on the nearer size, by ratio.
+    if (layout::detent(400) != layout::smallWidth || layout::detent(450) != layout::largeWidth) return NO;
+    // A spring that starts with the throw's speed moves ahead of one that starts at rest.
+    return layout::spring(.02,20) > layout::spring(.02) && std::fabs(layout::spring(2,20)-1) < 1e-3;
+}
 - (void)hover {
     [_panel.contentView mouseEntered:[NSEvent enterExitEventWithType:NSEventTypeMouseEntered location:NSMakePoint(50,50)
         modifierFlags:0 timestamp:0 windowNumber:_panel.windowNumber context:nil eventNumber:0
@@ -493,7 +769,7 @@ static NSImage *controlGlyph(BOOL close) {
     if ([view hitTest:NSMakePoint(50,50)] != view) return NO;
     // A drop snaps to the nearest corner.
     NSRect original = self.shown;
-    [self dragFrom:NSMakePoint(50,50) by:NSMakePoint(-NSWidth(_area),NSHeight(_area))];
+    [self dragFrom:NSMakePoint(50,50) by:NSMakePoint(NSMinX(_area)-NSMinX(original),NSHeight(_area))];
     NSRect r = self.shown;
     if (NSMinX(r) != NSMinX(_area)+layout::margin || NSMaxY(r) != NSMaxY(_area)-layout::margin ||
         !NSEqualSizes(r.size,original.size)) return NO;
@@ -528,6 +804,49 @@ static NSImage *controlGlyph(BOOL close) {
     [self dragFrom:NSMakePoint(24,24) by:NSZeroPoint];
     r = self.shown;
     if (!NSEqualSizes(r.size,before.size) || NSMaxX(r) != NSMaxX(icon) || NSMinY(r) != NSMinY(icon)) return NO;
+    // A quick flick up sends the card to the corner above.
+    auto middle = [&] { return NSMakePoint(pad+NSWidth(self.shown)/2,pad+NSHeight(self.shown)/2); };
+    [self throwFrom:middle() by:NSMakePoint(0,40) over:.02 flags:0];
+    r = self.shown;
+    if (NSMaxY(r) != NSMaxY(_area)-layout::margin || NSMaxX(r) != NSMaxX(_area)-layout::margin) {
+        NSLog(@"Flick test failed: %@", NSStringFromRect(r));
+        return NO;
+    }
+    // With Command held, it stays exactly where it is let go.
+    [self throwFrom:middle() by:NSMakePoint(-120,-80) over:1 flags:NSEventModifierFlagCommand];
+    NSRect placed = self.shown;
+    if (!NSEqualRects(placed,NSOffsetRect(r,-120,-80))) return NO;
+    // Pushed past the left edge, it tucks away as an icon in a corner on that side.
+    w = NSWidth(placed);
+    [self dragFrom:middle() by:NSMakePoint(NSMinX(_area)-NSMinX(placed)-.8*w,0)];
+    if (_mode != Icon || NSMinX(self.shown) != NSMinX(_area)+layout::margin || !self.inCorner) {
+        NSLog(@"Tuck test failed: %@", NSStringFromRect(self.shown));
+        return NO;
+    }
+    // Hovering the icon shows the camera name and a close mark.
+    [self hover];
+    NSPoint mark = [view convertPoint:NSMakePoint(NSMidX(_dismiss.frame),NSMidY(_dismiss.frame)) fromView:_body];
+    if (_dismiss.hidden || _name.hidden || [view hitTest:mark] != _dismiss) return NO;
+    // Pulled toward the middle, the icon opens again in a corner.
+    [self dragFrom:NSMakePoint(24,24) by:NSMakePoint(NSMidX(_area)-NSMidX(self.shown),0)];
+    if (_mode != Card || _card.hidden || NSWidth(self.shown) != w || !self.inCorner) return NO;
+    // Pinches settle on the large or small size.
+    double limit = MIN(_area.size.width,_area.size.height*16/9)-24;
+    [self pinch:0 phase:NSEventPhaseBegan];
+    [self pinch:.5 phase:NSEventPhaseChanged];
+    [self pinch:0 phase:NSEventPhaseEnded];
+    if (NSWidth(self.shown) != MIN(layout::largeWidth,limit) || !self.inCorner) return NO;
+    [self pinch:0 phase:NSEventPhaseBegan];
+    [self pinch:-.4 phase:NSEventPhaseChanged];
+    [self pinch:0 phase:NSEventPhaseEnded];
+    if (NSWidth(self.shown) != layout::smallWidth || !self.inCorner) return NO;
+    // Two fingers move it without a click and it settles in a corner.
+    NSRect resting = self.shown;
+    [self swipe:NSMakePoint(NSMidX(_area) > NSMidX(resting) ? 80 : -80,0)];
+    if (NSEqualRects(resting,self.shown) || !self.inCorner || _mode != Card) {
+        NSLog(@"Swipe test failed: %@ -> %@", NSStringFromRect(resting), NSStringFromRect(self.shown));
+        return NO;
+    }
     [self hover];
     [_hide performClick:nil];
     return !_panel.visible;
@@ -540,7 +859,12 @@ static NSImage *controlGlyph(BOOL close) {
     [menu insertItem:NSMenuItem.separatorItem atIndex:2];
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:@"Show Both Previews" action:@selector(showBoth:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:@"Collapse Both Previews" action:@selector(collapseBoth:) keyEquivalent:@""].target = self;
     [menu addItemWithTitle:@"Hide Both Previews" action:@selector(hideBoth:) keyEquivalent:@""].target = self;
+}
+- (void)collapseBoth:(id)sender {
+    [self show:Icon];
+    [self.peer show:Icon];
 }
 - (void)showBoth:(id)sender {
     [self show:Card];
@@ -559,7 +883,15 @@ static NSImage *controlGlyph(BOOL close) {
     [self.peer.camera stop];
 }
 - (BOOL)streaming { return _camera.streaming; }
-- (void)onChange:(void (^)(void))handler { _camera.changed = handler; }
+- (void)onChange:(void (^)(void))handler {
+    _changed = handler;
+    __weak Preview *weakSelf = self;
+    _camera.changed = ^{
+        Preview *strong = weakSelf;
+        [strong updateRing];
+        if (strong.changed) strong.changed();
+    };
+}
 - (BOOL)testPair:(Preview *)other {
     instant = YES;
     if (_panel || other.panel) return NO;
@@ -568,6 +900,14 @@ static NSImage *controlGlyph(BOOL close) {
     [self showBoth:nil];
     NSRect original = other.shown;
     BOOL ok = _panel.visible && other.panel.visible && !NSIntersectsRect(original,self.shown);
+    // Collapsed together, the icons line up side by side in the corner, and open where they were.
+    [self collapseBoth:nil];
+    NSRect a = self.shown, b = other.shown;
+    ok = ok && _mode == Icon && other.mode == Icon && !NSIntersectsRect(a,b) && NSMinY(a) == NSMinY(b) &&
+        NSMaxX(a) == NSMaxX(_area)-layout::margin && NSMinY(a) == NSMinY(_area)+layout::margin;
+    [self showBoth:nil];
+    ok = ok && NSEqualRects(original,other.shown) && !NSIntersectsRect(original,self.shown);
+    if (!ok) NSLog(@"Collapse both failed: %@ %@", NSStringFromRect(a), NSStringFromRect(b));
     // Dropping one preview onto the other stacks them vertically.
     NSRect mine = self.shown;
     [other dragFrom:NSMakePoint(NSWidth(original)/2,NSHeight(original)/2)

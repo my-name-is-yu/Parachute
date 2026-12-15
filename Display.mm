@@ -197,6 +197,8 @@ int main(int argc, char **argv) {
                 && a.visible && b.visible && a.screen == target(ids.mac) && b.screen == target(ids.phone);
             printf("Dual display test: %s\n",ok ? "PASS" : "FAIL");
         } else {
+            [left restore];
+            [right restore];
             __block CameraCursor cursor{ids.mac,ids.phone};
             dispatch_queue_t queue = dispatch_queue_create("Parachute.cursor",DISPATCH_QUEUE_SERIAL);
             dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,queue);

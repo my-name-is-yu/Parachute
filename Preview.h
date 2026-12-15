@@ -11,6 +11,8 @@
 - (BOOL)streaming;
 - (void)onChange:(void (^)(void))handler;
 - (void)updateScreen:(NSScreen *)screen;
+// Brings back the preview as it was when the app last quit.
+- (void)restore;
 - (BOOL)testModes;
 - (void)close;
 @end
