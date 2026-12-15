@@ -92,7 +92,7 @@ struct Track {
     NSPoint start;
     NSRect initial;
     Grip grip;
-    BOOL left, bottom, moved, scrolling;
+    BOOL left, bottom, moved, scrolling, interrupted;
     NSPoint offset;
     Track track;
 }
@@ -181,6 +181,8 @@ struct Track {
         self.owner.mode == Hidden || moved) return;
     if (event.phase & NSEventPhaseBegan) {
         [self.owner finishTransition];
+        // Touching stops a settling preview where it is, under the fingers.
+        interrupted = self.owner.motion != nil;
         [self.owner stopMotion];
         grip = Move;
         initial = self.owner.shown;
@@ -200,7 +202,7 @@ struct Track {
         [self follow:offset.x :offset.y];
     } else if (event.phase & (NSEventPhaseEnded|NSEventPhaseCancelled)) {
         scrolling = NO;
-        if (hypot(offset.x,offset.y) < 3) return;
+        if (hypot(offset.x,offset.y) < 3 && !interrupted) return;
         [self.owner droppedWithVelocity:track.velocity(event.timestamp)
             free:(event.modifierFlags & NSEventModifierFlagCommand) != 0];
     }

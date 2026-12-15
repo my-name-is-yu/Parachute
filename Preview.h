@@ -14,5 +14,6 @@
 // Brings back the preview as it was when the app last quit.
 - (void)restore;
 - (BOOL)testModes;
++ (BOOL)testLayout;
 - (void)close;
 @end

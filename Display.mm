@@ -192,7 +192,7 @@ int main(int argc, char **argv) {
             bool backedOff = check.idle();
             check.remember(CGMainDisplayID(),CGPointMake(1,0));
             ok = backedOff && !check.idle() && check.excluded(ids.mac) && check.excluded(ids.phone) && !check.excluded(CGMainDisplayID())
-                && [left testPair:right] && [left testModes] && [right testModes]
+                && [Preview testLayout] && [left testPair:right] && [left testModes] && [right testModes]
                 && [front isEqual:NSWorkspace.sharedWorkspace.frontmostApplication]
                 && a.visible && b.visible && a.screen == target(ids.mac) && b.screen == target(ids.phone);
             printf("Dual display test: %s\n",ok ? "PASS" : "FAIL");
