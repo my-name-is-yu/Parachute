@@ -140,6 +140,28 @@ Evidence: `~/.devin-files/parachute-virtual-windows/post-reboot.yFUzgK/` and the
 
 The sentinel and edge runs stopped at the first usable failure, and the Safari experiment stopped at the first usable exposure. Evidence: `sentinel-results.jsonl`, `edge-results.jsonl`, `edge-followup/notice-2.jsonl`, and `safari-early/` under the post-reboot evidence directory above.
 
+### Same-app controls and active display trace
+
+On macOS 26.6.2 with separate Spaces enabled, AX-positioned B from the physical display to an isolated virtual display in each of the completed moves. The front PID did not change. AX window focus is not a direct measurement of AppKit key-window state.
+
+| App | B joined virtual Space | A remained AX focused | Verified marked text survived until Return |
+|---|---:|---:|---:|
+| Google Chrome 159.0.8154.59 | 2/2 | 0/2 | 0/2: DOM blur and commit before Return |
+| Electron 45.7.0 / Chromium 156.0.8078.129 | 2/2 | 2/2 | 2/2: observed `compositionupdate か` before the move, no blur or end during it, and `compositionend か` only after Return |
+| TextEdit, two synthetic documents | 2/2 | 2/2 | Not measured; placement/focus controls only |
+| Finder, two synthetic folders | 2/2 | 2/2 | Not measured; placement/focus controls only |
+| Safari, two windows with the local fixture | 0 usable | Unknown | Both attempts delivered plain key/input events instead of marked composition; stopped before moving B |
+
+Electron is a counterexample to the claim that moving a same-PID window to another Space necessarily commits IME across macOS or all Chromium-based apps. The test does not isolate Chrome-specific code from the different versions, app-owned window classes, and configuration.
+
+In both Chrome moves, physical display 1 remained on current Space 1 and virtual display 24 remained on current Space 78; B's membership changed from 1 to 78. The SkyLight active menu-bar display UUID and the observer's `NSScreen.main` moved from display 1 to display 24 in the same polling interval as the membership change; `CGMainDisplayID()` remained 1. The observer did not receive `NSWorkspace.activeSpaceDidChangeNotification` during either move. This is a change in active display, not a switch of either display's current Desktop. Attributed WindowServer logs show B (hex ID `64a`) joining Space 78 and `resigning key appearance for space` within the same `MoveWindowOnMatchingDisplayChangedSeed` operation in both trials. In the first trial the operation also changed Space 78's front connection to the moving connection. WindowManager logged the resulting membership in the first trial. Electron's two parking moves logged the same SkyLight migration operation for its B (`684`) without the adjacent key-appearance resignation. No matching Dock action was found. This identifies where the observed Space bookkeeping and key-appearance update happened, not who requested display activation or who selected the new AppKit key window.
+
+In tagged Chromium 159.0.8154.59, `ViewsNSWindowDelegate` dispatches active-Space and occlusion notifications to `OnSpaceActivationMayHaveChanged`, which orders deferred children for windows on the active Space and informs the host about visibility. Its screen/backing callback and the bridge's display-metrics callback update display data and compositor surface; their immediate bodies do not make a top-level window key. The CDP AppKit frame path only explicitly activates that very window if it is already key, off the active Space, and changed screens. This does not by itself explain the AX-position-only trace or the already-parked sentinel gaining focus. `NativeWidgetMacNSWindow::orderFrontKeepWindowKeyState` does temporarily suppress key eligibility around an order-front that would switch Spaces; its workspace observer clears that guard. There is no evidence this path ran in these trials.
+
+The shared-Spaces diagnostic was not run. The `spans-displays` preference was absent and the active session reported separate Spaces. Automatic login was configured, but the session's remote tool is a GUI LaunchAgent; recovery after logout was not verified. Neither the preference nor the login session was changed.
+
+Raw traces, controls, and tagged source excerpts: `space-focus/` under the post-reboot evidence directory.
+
 ## Real-Mac reproduction (synthetic windows only)
 
 1. On macOS 14 or later, build and run using `make && open Parachute.app`. Open two windows of the same Chrome instance with disposable test pages: a text input for A and a changing clock plus a clickable marker for B. Keep B smaller than 1256 × 664 points.
