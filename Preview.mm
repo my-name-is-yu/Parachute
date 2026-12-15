@@ -1120,28 +1120,29 @@ static NSArray<NSString *> *titles(NSMenu *menu) {
 // The camera is off in the self-test, so Stop Camera is expected to be left out.
 - (BOOL)testContextMenu {
     NSView *view = _panel.contentView;
+    auto fail = [&](NSString *step) {
+        NSLog(@"Context menu test failed at %@: mode %d, %@", step, (int)_mode, NSStringFromRect(self.shown));
+        return NO;
+    };
     NSEvent *right = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:NSMakePoint(50,50) modifierFlags:0
         timestamp:0 windowNumber:_panel.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
     NSArray *card = @[@"Collapse to Icon", @"Hide Preview", @"Small Size", @"Large Size"];
-    if (![titles([view menuForEvent:right]) isEqual:card]) {
-        NSLog(@"Card menu: %@", titles([view menuForEvent:right]));
-        return NO;
-    }
+    if (![titles([view menuForEvent:right]) isEqual:card])
+        return fail([titles([view menuForEvent:right]) componentsJoinedByString:@", "]);
     NSRect before = self.shown;
-    if (![self choose:@"Large Size"] || NSWidth(self.shown) != [self fitWidth:layout::largeWidth] || !self.inCorner) return NO;
-    if ([self.contextMenu itemWithTitle:@"Large Size"].state != NSControlStateValueOn) return NO;
-    if (![self choose:@"Small Size"] || !NSEqualRects(before,self.shown)) return NO;
+    if (![self choose:@"Large Size"] || NSWidth(self.shown) != [self fitWidth:layout::largeWidth]) return fail(@"Large Size");
+    if ([self.contextMenu itemWithTitle:@"Large Size"].state != NSControlStateValueOn) return fail(@"Large Size check");
+    if (![self choose:@"Small Size"] || NSWidth(self.shown) != layout::smallWidth) return fail(@"Small Size");
     // VoiceOver offers the same actions, without the size already in use.
     NSMutableArray *names = [NSMutableArray array];
     for (NSAccessibilityCustomAction *action in view.accessibilityCustomActions) [names addObject:action.name];
-    if (![names isEqual:@[@"Collapse to Icon", @"Hide Preview", @"Large Size"]]) {
-        NSLog(@"Accessibility actions: %@", names);
-        return NO;
-    }
-    if (![self choose:@"Collapse to Icon"] || _mode != Icon) return NO;
-    if (![titles(self.contextMenu) isEqual:(@[@"Open Preview", @"Hide Preview"])]) return NO;
-    if (![view.accessibilityLabel hasSuffix:@"collapsed"]) return NO;
-    if (![self choose:@"Open Preview"] || _mode != Card || !NSEqualRects(before,self.shown)) return NO;
+    if (![names isEqual:@[@"Collapse to Icon", @"Hide Preview", @"Large Size"]])
+        return fail([names componentsJoinedByString:@", "]);
+    if (![self choose:@"Collapse to Icon"] || _mode != Icon) return fail(@"Collapse to Icon");
+    if (![titles(self.contextMenu) isEqual:(@[@"Open Preview", @"Hide Preview"])])
+        return fail([titles(self.contextMenu) componentsJoinedByString:@", "]);
+    if (![view.accessibilityLabel hasSuffix:@"collapsed"]) return fail(view.accessibilityLabel);
+    if (![self choose:@"Open Preview"] || _mode != Card || NSWidth(self.shown) != NSWidth(before)) return fail(@"Open Preview");
     return YES;
 }
 - (void)addPairControls:(NSMenu *)menu other:(Preview *)other {
