@@ -124,6 +124,7 @@ static void swipe(Preview *p, NSPoint by, double d) {
     NSView *view = panelOf(p).contentView;
     auto send = [&](int phase, double dx, double dy) {
         CGEventRef ref = CGEventCreateScrollWheelEvent(nullptr,kCGScrollEventUnitPixel,2,0,0);
+        CGEventSetTimestamp(ref,(CGEventTimestamp)(NSProcessInfo.processInfo.systemUptime*1e9));
         CGEventSetIntegerValueField(ref,kCGScrollWheelEventIsContinuous,1);
         CGEventSetIntegerValueField(ref,kCGScrollWheelEventScrollPhase,phase);
         CGEventSetDoubleValueField(ref,kCGScrollWheelEventPointDeltaAxis1,dy);
