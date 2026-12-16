@@ -4,6 +4,36 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_windowserver_birth_uses_readback_and_owner_controls(self):
+        rows = {row["probe"]: row for row in map(json.loads, Path(__file__).with_name(
+            "windowserver-birth-placement.jsonl").read_text().splitlines())}
+        for action, owner_spaces in (("move", [90]), ("swap", [90]), ("add", [1, 90])):
+            self.assertIsNone(rows[action]["status"])
+            self.assertEqual(rows[action]["firstOnScreen"]["spaces"], [1])
+            self.assertEqual(rows["owner-" + action]["settled"][0], owner_spaces)
+        for action in ("workspace", "owner-workspace"):
+            self.assertEqual(rows[action]["status"], 1006)
+        self.assertEqual(rows["alpha"]["status"], 0)
+        self.assertEqual(rows["alpha"]["firstOnScreen"]["alpha"], 1)
+        self.assertEqual(rows["owner-alpha"]["settled"], [[1], 0, True])
+        self.assertEqual(rows["order"]["status"], 1000)
+        self.assertEqual(rows["owner-order"]["settled"], [[1], 1, False])
+        for action in ("alpha", "order"):
+            row = rows[action]
+            self.assertLess(row["axReceivedNs"], row["returnedNs"])
+            self.assertLess(row["returnedNs"], row["firstOnScreen"]["ns"])
+            self.assertTrue(row["firstOnScreen"]["onScreen"])
+            self.assertTrue(row["reviewedJPEG"])
+            self.assertTrue(rows["owner-" + action]["afterRestoreAttempt"][2])
+        for action, status in (("binding", None), ("binding-compat", 0)):
+            self.assertEqual([event["status"] for event in rows[action]["binding"]], [status, status])
+            self.assertEqual(rows[action]["firstOnScreen"]["spaces"], rows["control"]["firstOnScreen"]["spaces"])
+        for row in rows.values():
+            self.assertEqual(row["callbacks"], 0)
+            if "cleanup" in row:
+                self.assertTrue(row["cleanup"]["sameWindowIDs"])
+                self.assertIsNone(row["cleanup"]["binding"])
+
     def test_transient_binding_distinguishes_preference_writes_from_window_placement(self):
         rows = [json.loads(line) for line in Path(__file__).with_name(
             "transient-space-binding.jsonl").read_text().splitlines()]
