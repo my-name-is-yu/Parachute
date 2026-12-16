@@ -32,6 +32,19 @@ canvas{top:120px;background:#dfe}
 <script>
 const role = new URL(location.href).searchParams.get("role");
 document.title = "Parachute Debugger " + role;
+if (["O1", "O2", "O3"].includes(role)) {
+  const marker = document.createElement("div");
+  marker.style.cssText = "position:fixed;inset:32px 0 0;z-index:9999;pointer-events:none;font:24px monospace";
+  document.body.append(marker);
+  const channel = Number(role[1]) - 1;
+  setInterval(() => {
+    const ticks = Math.floor(performance.now() / 125);
+    const rgb = [32, 32, 32];
+    rgb[channel] = 96 + (ticks * (channel + 3) % 149);
+    marker.style.background = "rgb(" + rgb.join(",") + ")";
+    marker.textContent = role + ": " + ticks;
+  }, 125);
+}
 const emit = (kind, fields={}) => fetch("/page-result",{method:"POST",keepalive:true,
   body:JSON.stringify({role,kind,focused:document.hasFocus(),viewport:[innerWidth,innerHeight],...fields})}).catch(()=>{});
 for (const kind of ["focus","blur","visibilitychange","resize","compositionstart","compositionupdate",

@@ -234,6 +234,20 @@ The research debugger now supports `setFixtureFile`: pre-stage the synthetic dow
 3. Start with one unoccluded B, no preview and no overlapping windows on V. Use distinct positions if testing multiple windows. [Overlapping control](PRODUCT-VIRTUAL-WINDOWS.md#re-park-on-rescue-status-menu-parking-and-overlapping-captures) returned complete but near-static images for occluded windows. Require a changing marker and distinct frames, not just callbacks; pair window capture with physical-display capture and a positive exposure control. Timestamp the source tail separately from the replacement or dialog's first observed sample.
 4. Re-read Space, geometry and liveness after fullscreen, display reconfiguration or Space changes. At restore compare the exact saved frame and Space; record AX window/element focus, the first printable key, the next click and the intended IME commit separately. Reacquire the WindowServer ID after any Chrome transplant.
 
+**Three fully virtual Chrome windows.** In the [placement runs](evidence/fully-virtual-overlap.jsonl), all three 540 × 320 pt fixtures fit in the same 1280 × 720 pt virtual screen, with no intersection with the sole physical screen and no Parachute preview. The successful stack read back from front to back at x = −1253, −1254, −1255 pt, y = 60 pt; AX and WindowServer agreed on each frame. Each page drew a distinct colored clock. We counted distinct complete-frame hashes over three seconds per desktop-independent SCK window stream, and separately within a column of the virtual display at each window's expected visible edge.
+
+| Actual placement | 1× V | 2× V |
+| --- | --- | --- |
+| No overlap | All three updated in both captures | All three updated in both captures |
+| Exact overlap | Front updated; each rear stream delivered complete frames but only one hash | Same |
+| 1 pt step | **1 backing pixel**: all three updated; window hashes 24/25/25, display columns 23/22/22 (front to back) | **2 backing pixels**: all three updated; window hashes 25/25/25, display columns 26/26/26 |
+| Attempted 1 backing pixel (0.5 pt) | Same as 1 pt | AX and WindowServer readbacks collapsed two origins together. Two windows updated; the fully covered stream delivered 24 complete frames with one hash. **No true half-point stack was measured.** |
+| After returning front window | Both remaining windows still updated in both captures | Both remaining windows still updated in both captures |
+
+The moved window returned to its exact original frame on both runs. Chrome A was AX-focused at every sampled phase and committed `か` only after intentional Return, with no page blur after the IME gate. These are placement/capture controls, not transplant or relay tests; they do not establish transition exposure, exact restored Space, or non-Chrome behavior. The initial moves onto V preceded the IME gate. Start the relay and Krita comparisons with no overlap, then use a read-back-verified monotonic 1 pt stack rather than assuming the requested offset or creation order held. Re-read screen bounds after every topology change; adding another display invalidated one run by shifting the HiDPI V to a new origin.
+
+Compile `evidence/OverlapCapture.swift` with `swiftc -parse-as-library` and run it with the virtual display ID and two or three WindowServer IDs. It reports actual scale, z-order, AX/WindowServer frames, and SCK counts. `research/concurrent-window-control/VirtualDisplay.mm` supports `--persistent --hidpi` for the 2× control. Raw runs and the VM runner are in `~/.devin-files/parachute-virtual-windows/windowserver-final/overlap-{ordered-retry,single-1x}.log` and `~/.devin-files/parachute-virtual-windows/overlap-virtual.py`.
+
 ### CDP Canvas boundary control
 
 In [four trials](evidence/chrome-canvas-boundary.jsonl) (`none / left / left / none`), Chrome B was on V Space 29 after direct AX movement; this did not use the product transplant path. The page explicitly requested pointer capture on down. The CDP press, release and seven held coordinates were identical, including three points beyond the right edge. All held moves used `buttons=1`.

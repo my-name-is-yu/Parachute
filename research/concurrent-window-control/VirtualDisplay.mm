@@ -12,6 +12,7 @@
 @end
 @interface CGVirtualDisplaySettings : NSObject
 @property NSArray *modes;
+@property unsigned hiDPI;
 @end
 @interface CGVirtualDisplay : NSObject
 - (instancetype)initWithDescriptor:(CGVirtualDisplayDescriptor *)descriptor;
@@ -20,9 +21,10 @@
 @end
 
 int main(int argc, const char *argv[]) {
-    bool persistent = argc == 2 && !strcmp(argv[1], "--persistent");
-    int duration = argc == 2 && !persistent ? atoi(argv[1]) : 32;
-    if (argc > 2 || duration < 1 || duration > 240) return 2;
+    bool hidpi = argc == 3 && !strcmp(argv[2], "--hidpi");
+    bool persistent = argc >= 2 && !strcmp(argv[1], "--persistent");
+    int duration = argc >= 2 && !persistent ? atoi(argv[1]) : 32;
+    if ((argc > 2 && !hidpi) || duration < 1 || duration > 240) return 2;
     @autoreleasepool {
         CGVirtualDisplayDescriptor *descriptor = [NSClassFromString(@"CGVirtualDisplayDescriptor") new];
         if (!descriptor) return 3;
@@ -31,8 +33,8 @@ int main(int argc, const char *argv[]) {
         descriptor.vendorID = 0x5052;
         descriptor.productID = 0x50;
         descriptor.serialNum = getpid();
-        descriptor.maxPixelsWide = 1280;
-        descriptor.maxPixelsHigh = 720;
+        descriptor.maxPixelsWide = hidpi ? 2560 : 1280;
+        descriptor.maxPixelsHigh = hidpi ? 1440 : 720;
         descriptor.sizeInMillimeters = CGSizeMake(320, 180);
         descriptor.redPrimary = CGPointMake(.64, .33);
         descriptor.greenPrimary = CGPointMake(.30, .60);
@@ -43,6 +45,10 @@ int main(int argc, const char *argv[]) {
         CGVirtualDisplaySettings *settings = [NSClassFromString(@"CGVirtualDisplaySettings") new];
         if (!mode || !settings) return 3;
         settings.modes = @[mode];
+        if (hidpi) {
+            if (![settings respondsToSelector:@selector(setHiDPI:)]) return 3;
+            settings.hiDPI = 1;
+        }
         CGVirtualDisplay *display = [[NSClassFromString(@"CGVirtualDisplay") alloc] initWithDescriptor:descriptor];
         if (![display applySettings:settings]) return 4;
         CGDirectDisplayID wid = display.displayID;
