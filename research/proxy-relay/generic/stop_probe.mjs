@@ -71,7 +71,7 @@ export async function runPressCleanup({send, evaluate, reset, log}) {
   log("press-complete", complete);
 }
 
-class StrokeGate {
+export class StrokeGate {
   constructor(deliver, now, maxAge) {
     Object.assign(this, {deliver, now, maxAge, epoch:0, frame:null, pressed:null, running:false});
   }
@@ -105,6 +105,100 @@ class StrokeGate {
     await this.deliver("cleanup", this.pressed);
     this.pressed = null;
   }
+}
+
+export async function runParkingStop({stage, sample, arm, send, post, score, log, dragData}) {
+  const now = () => Number(process.hrtime.bigint()) / 1e6;
+  const waitFor = async (check, message) => {
+    for (let i=0; i<30; i++) {
+      const value = await check(i);
+      if (value) return value;
+      await delay(100);
+    }
+    throw Error(message);
+  };
+  await arm(stage);
+  const old = await waitFor(i => sample("stop-"+i), "no fresh stop target");
+  const origin = old.point;
+  const end = {x:origin.x+75,y:origin.y};
+  const dnd = stage==="dnd";
+  let captured, cleanupAt, cleanupEnd;
+  const gate = new StrokeGate(async (type, {x,y}) => {
+    if (type==="cleanup") {
+      cleanupAt = now();
+      if (captured)
+        await send("Input.dispatchDragEvent",{type:"dragCancel",x,y,data:captured});
+      await post("mouseReleased",x,y,0);
+      if (dnd) await send("Input.setInterceptDrags",{enabled:false});
+      cleanupEnd = now();
+    } else if (type==="down") await post("mousePressed",x,y,1);
+    else if (type==="drag") await post("mouseMoved",x,y,1);
+    else await post("mouseReleased",x,y,0);
+  }, now, 3000);
+  const matching = (since,type,point) => score(since).some(r =>
+    r.type===type && (r.kind==="chain-dnd" || Math.abs(r.x-point.x)<2 && Math.abs(r.y-point.y)<2));
+  const start = now();
+  const ticket = gate.resume(old);
+  let pending;
+  if (stage!=="decision") {
+    if (dnd) await send("Input.setInterceptDrags",{enabled:true});
+    await post("mouseMoved",origin.x,origin.y,0,"none");
+    await waitFor(() => matching(start,"pointermove",origin),"no stop-target hover");
+    assert(await gate.dispatch(ticket,"down",origin),"stop-target press expired");
+    await waitFor(() => matching(start,"pointerdown",origin),"no stop-target down");
+    if (stage==="delivered" || dnd) {
+      pending = gate.dispatch(ticket,"drag",end);
+      if (dnd) {
+        assert(await pending);
+        captured = await waitFor(dragData,"HTML5 DnD was not intercepted");
+        await send("Input.dispatchDragEvent",{type:"dragEnter",...end,data:captured});
+        await send("Input.dispatchDragEvent",{type:"dragOver",...end,data:captured});
+      }
+    }
+  }
+  const stop = now();
+  log("chain-stop",{stage,oldImage:old.path,held:!!gate.pressed,intercepted:!!captured});
+  await gate.stop();
+  if (pending) assert(await pending,"held move never dispatched");
+  const rejectedWhileStopped = !await gate.dispatch(ticket,"down",origin);
+  if (stage!=="decision")
+    await waitFor(() => score(start).some(r => r.type==="pointerup") &&
+      (dnd ? score(start).some(r => r.type==="dragend") :
+        score(start).some(r => r.type==="lostpointercapture")), "stop did not terminate capture");
+  else await delay(150);
+  const stopped = score(start);
+  const nextSummary = events => ({
+    pointer:events.filter(r=>r.kind==="pointer" || r.kind==="chain-dnd").map(r=>[r.type,r.buttons]),
+    clicks:events.filter(r=>r.kind==="canvas-click" || r.type==="click").length,
+    targetClicks:events.filter(r=>r.kind==="chain-click").map(r=>r.stage),
+    drops:events.filter(r=>r.kind==="chain-drop").length,
+  });
+  const cleanup = nextSummary(stopped);
+  log("chain-cleanup",{stage,stop,cleanupAt,cleanupEnd,rejectedWhileStopped,...cleanup});
+  assert(rejectedWhileStopped);
+  if (stage==="decision") assert.deepEqual(cleanup.pointer,[]);
+  if (dnd) assert(!cleanup.drops && !cleanup.clicks,"DnD cleanup committed an effect");
+  await arm("resume");
+  const fresh = await waitFor(async i => {
+    const read = await sample("resume-"+i);
+    if (read && read.point.y-origin.y>40) return read;
+  },"no newly positioned resume target");
+  const resumed = gate.resume(fresh);
+  const rejectedAfterResume = !await gate.dispatch(ticket,"down",origin);
+  assert(rejectedAfterResume);
+  const nextStart = now();
+  const {x,y} = fresh.point;
+  await post("mouseMoved",x,y,0,"none");
+  await waitFor(() => matching(nextStart,"pointermove",fresh.point),"no resume-target hover");
+  assert(await gate.dispatch(resumed,"down",fresh.point),"resume press expired");
+  await waitFor(() => matching(nextStart,"pointerdown",fresh.point),"no resume-target down");
+  assert(await gate.dispatch(resumed,"up",fresh.point),"resume release expired");
+  await waitFor(() => score(nextStart).some(r => r.kind==="chain-click" && r.stage==="resume"),"no next-click effect");
+  const reflected = await waitFor(i => sample("next-"+i,true),"no next-click proxy reflection");
+  const next = nextSummary(score(nextStart));
+  assert.equal(next.clicks,1);
+  assert.deepEqual(next.targetClicks,["resume"]);
+  log("chain-result",{stage,rejectedAfterResume,resumeImage:fresh.path,nextImage:reflected.path,next});
 }
 
 export async function runStopTrials({send, capture, reset, score, log}) {

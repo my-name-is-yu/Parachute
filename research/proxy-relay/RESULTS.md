@@ -610,11 +610,44 @@ Direct AX move retained the native and Chrome window IDs; transplant replaced bo
 
 In the completed run, each of the 12 documents reported two downs, two capture gains, two ups and two capture losses. The second coordinate came from the proxy screenshot, DOM confirmed delivery and ink, and the next screenshot showed the separate teal ink color. Hover receipt gates press and down receipt gates held movement; on a missing down the diagnostic does not retry the press. No drop in press-only delivery remained in these trials at `clickCount:1`, so the conditional 1 vs 0 comparison was not run. The combined fix does not isolate which timing change prevented the historical miss.
 
-A's draft was focused at the end of each trial; no draft blur or B key receipt was logged during scoring. Four of six IME trials had composition ends during B's sequence (five in total); each arrived within 1.5 ms of A's own synthetic `a` key report. There was no matched A-only run with this accumulated draft and keystroke sequence, so this does not establish the cause or prove uninterrupted marked-text survival. Report A's history separately from B's delivery result.
+A's draft was focused at the end of each trial; no draft blur or B key receipt was logged during scoring. Four of six IME trials had composition ends during B's sequence (five in total); each arrived within 1.5 ms of A's own synthetic `a` key report. That timing alone does not establish the cause or prove uninterrupted marked-text survival. See the matched A-only replay below.
 
-**Single-trial boundary:** confirmed evacuation → rebind → target chosen from newly observed proxy pixels → second-stroke delivery, capture release and reflected ink. The measured parking trial did not stop and resume input admission, exercise a next click after stop, or restore the original native identity after transplant. Prior stop experiments below and above are separate evidence; ordinary Canvas release can commit a click, while intercepted HTML5 DnD has a tested no-drop termination path. Production receiver reuse remains untested.
+**Boundary of this run:** confirmed evacuation → rebind → target chosen from newly observed proxy pixels → second-stroke delivery, capture release and reflected ink. Stop and resume were measured in the follow-up below, not during these concurrent A workloads. Restoration of the original native identity after transplant and production receiver reuse remain untested.
 
 Evidence: `.work/parking-d6-rebound/` (`parking-complete`, six paired repetitions). Reproduce with `python3 generic/parking_probe.py <out> --manual --adaptive --human both --browser "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"` and follow the printed manual extension, approval, automation-bar and input-source checkpoints.
+
+### Evacuation through resumed click in one trial (VM)
+
+Normal-launch Chrome, one manual approval, one browser WebSocket and native proxy video. A was idle for this matrix. In each of 24 trials, the probe parked B, re-identified the native window, document and CDP input binding, and completed two Canvas strokes. The second stroke came from the newly visible purple target chosen only from proxy pixels. After its ink appeared in the proxy, the fixture produced a separate stop target. Resume used a new decision from a screenshot showing a newly positioned target in the same document. DOM events scored receipt, capture and effects; DOM did not supply either target coordinate.
+
+| Stop point | Observed result in both evacuation paths (six trials per point) | Next click: direct / transplant |
+|---|---|---|
+| Decision, before any input for the stop target | Zero pointer events, clicks or drops | 3/3 · 3/3 |
+| Held move dispatched, before its CDP ACK | Move still reached Canvas; its ink report arrived after stop in all six trials. Cleanup released the button and lost pointer capture. One Canvas click event in every trial, but no target click effect at the release coordinate. | 3/3 · 3/3 |
+| Ordinary held press with observed down | Release terminated capture and committed one visible target click in every trial. | 3/3 · 3/3 |
+| Captured HTML5 DnD | `dragCancel` → release → interception off; `dragend` and `pointerup`, no drop or click. Does not undo `dragstart` effects. | 3/3 · 3/3 |
+
+The old ticket was rejected both while stopped and after resume in 24/24. Acknowledgement of the already dispatched held move followed stop by 1.09–1.51 ms (host timestamp at stop to host timestamp at CDP reply, not Chrome processing time). Each next click produced exactly one scored target effect and teal ink in the proxy. This is the diagnostic admission gate and explicit cleanup on a disposable fixture, not a product stop guarantee or permission to resume unresolved ordinary mouse input. Preview, original-window restore, and the product receiver were not exercised in this chain.
+
+Evidence: `.work/parking-chain-001/` (`parking-complete`, 12 paired repetitions; `chain-stop`, `chain-cleanup`, `chain-result`, timed CDP dispatch and fixture reports). Reproduce with `python3 generic/parking_probe.py <out> --manual --adaptive --chain --browser "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`.
+
+### Matched A-only IME replay (VM)
+
+Replayed every observed HID key down and up from `.work/parking-d6-rebound/`, including the preceding ABC typing, all inter-burst gaps, and the timed switch to Japanese Romaji/Hiragana. A was the only Chrome window in the disposable profile; no agent, proxy, extension or debugger was attached. The draft entered the IME phase with the same 52-character prefix. All 106 key downs were received in order, no blur was logged during replay, and the maximum key-down post error against the recorded schedule was 15.13 ms (not DOM-receipt latency).
+
+| Original B operation window, applied at the same replay offsets | A with B active | A alone |
+|---|---:|---:|
+| direct-4 | 0 | 0 |
+| transplant-4 | 0 | 0 |
+| direct-5 | 1 | 1 |
+| transplant-5 | 1 | 0 |
+| direct-6 | 1 | 3 |
+| transplant-6 | 2 | 1 |
+| Total | 5 | 5 |
+
+Counts are `compositionend` reports received between the first B dispatch and the last B acknowledgement in the original trial (817–848 ms per window); both runs also had five ends over the entire trace. A can therefore end composition under this script without B. The matching totals do not imply identical per-trial behavior or rule out interference with other input, apps or timing. This is one replay of one accumulated sequence, not six independently initialized A-only trials.
+
+Evidence: `.work/parking-ime-alone-002/` and `.work/parking-ime-alone-002.log`. Rebuild `.work/video-probe` from `generic/VideoProbe.m` with the same compiler command as in `generic/realmac.sh`, then run `python3 generic/ime_replay.py <out> .work/parking-d6-rebound --browser "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`. Follow the printed ABC checkpoint and IME switch cue.
 
 ### Intercepted HTML5 drag versus ordinary mouse gestures (VM)
 

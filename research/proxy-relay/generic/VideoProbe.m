@@ -283,6 +283,32 @@ static void HumanWork(NSString *mode, CGRect rect) {
     if (drag) Mouse(@"human",0,0,kCGEventLeftMouseUp,InRect(rect,.69,.42));
 }
 
+static int HumanReplay(NSString *file) {
+    NSArray *events = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:file]
+                                                     options:0 error:nil];
+    if (![events isKindOfClass:NSArray.class] || !events.count) return 2;
+    uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    Log(@"replay-start", @{@"start":@(start)});
+    for (NSDictionary *row in events) {
+        uint64_t deadline = start + [row[@"offset"] unsignedLongLongValue];
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (deadline > now) usleep((useconds_t)((deadline-now)/1000));
+        if (!row[@"code"]) {
+            Log(@"select-ime", @{});
+            continue;
+        }
+        CGKeyCode code = [row[@"code"] unsignedShortValue];
+        if (code!=0 && code!=18 && code!=40) return 2;
+        BOOL down = [row[@"down"] boolValue];
+        CGEventRef event = CGEventCreateKeyboardEvent(NULL,code,down);
+        if (!event) return 2;
+        Log(@"human-key-post", @{@"code":@(code),@"down":@(down)});
+        CGEventPost(kCGHIDEventTap,event);
+        CFRelease(event);
+    }
+    return 0;
+}
+
 static void Preview(NSString *dir) {
     NSApplication *app = NSApplication.sharedApplication;
     [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
@@ -398,6 +424,8 @@ int main(int argc, char **argv) {
                 CGRectMake(atof(argv[4]),atof(argv[5]),atof(argv[6]),atof(argv[7])), @(argv[8]), atoi(argv[9]));
         } else if ([mode isEqual:@"human-work"] && argc == 7) {
             HumanWork(@(argv[2]), CGRectMake(atof(argv[3]),atof(argv[4]),atof(argv[5]),atof(argv[6])));
+        } else if ([mode isEqual:@"human-replay"] && argc == 3) {
+            return HumanReplay(@(argv[2]));
         } else if ([mode isEqual:@"preview-samples"] && argc == 3) {
             Preview(@(argv[2]));
         } else if ([mode isEqual:@"windows"]) {

@@ -3,11 +3,11 @@ import {execFileSync, spawn} from "node:child_process";
 import {closeSync, existsSync, openSync, readFileSync} from "node:fs";
 import {dirname, join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
-import {runPressCleanup, runStopTrials} from "./stop_probe.mjs";
+import {runParkingStop, runPressCleanup, runStopTrials} from "./stop_probe.mjs";
 
 const [portFile, fixture, pid, native, ...placement] = process.argv.slice(2);
 const destination = placement.slice(0, 4).map(Number);
-const [manual, relay, display, mode, workloadMode] = placement.slice(4);
+const [manual, relay, display, mode, workloadMode, chain] = placement.slice(4);
 let human = workloadMode === "both" ? "typing" : workloadMode;
 const out = dirname(dirname(portFile));
 const [port, path] = readFileSync(portFile, "utf8").trim().split(/\r?\n/);
@@ -15,9 +15,11 @@ const ws = new WebSocket(`ws://127.0.0.1:${port}${manual === "1" ? "/devtools/br
 const pending = new Map();
 let sequence = 0;
 const log = (kind, fields = {}) => console.log(JSON.stringify({kind, t: Number(process.hrtime.bigint()), ...fields}));
-const deadline = setTimeout(() => process.exit(2), workloadMode === "both" ? 600_000 : mode === "adaptive" ? 360_000 : 150_000);
+const deadline = setTimeout(() => process.exit(2), chain==="1" ? 900_000 : workloadMode === "both" ? 600_000 : mode === "adaptive" ? 360_000 : 150_000);
+const drags = new Map();
 ws.addEventListener("message", ({data}) => {
   const message = JSON.parse(data);
+  if (message.method === "Input.dragIntercepted") drags.set(message.sessionId,message.params.data);
   if (message.method === "Target.detachedFromTarget") log("ws-detached", message.params);
   const waiter = pending.get(message.id);
   if (!waiter) return;
@@ -64,7 +66,7 @@ async function until(check, message, attempts = 50) {
 }
 let proxy;
 
-async function adaptive(nativeWindow, session, phase) {
+async function adaptive(nativeWindow, session, phase, stopStage) {
   const fd = openSync(join(out, phase + "-proxy.jsonl"), "w");
   const video = spawn(relay, ["generic", String(nativeWindow.wid), `--reuse-display=${display}`, "--video-freshness"],
     {stdio:["ignore",fd,fd]});
@@ -178,6 +180,29 @@ async function adaptive(nativeWindow, session, phase) {
           assert(result.aUpdates>0,phase+": no concurrent A updates");
           assert(await evaluate(aSession, 'document.hasFocus() && document.activeElement.matches("input")'));
         }
+        if (stopStage) {
+          drags.delete(session);
+          await runParkingStop({
+            stage:stopStage,
+            arm:stage => evaluate(session,`window.chainTarget(${JSON.stringify(stage)})`),
+            send:(method,params) => send(method,params,session),
+            post,
+            score:since => score(since*1e6),
+            log:(kind,row) => log(kind,{phase,...row}),
+            dragData:() => drags.get(session),
+            sample:async (name,after) => {
+              const sample = pixels(host,name);
+              const live = await binding();
+              if (!layoutReady(live) || !sameLayout(live,v)) {
+                if (layoutReady(live)) v = live;
+                return;
+              }
+              if (after ? sample.image.colors[5]===0 : sample.image.colors[5]>0 || sample.point.x<0) return;
+              return {path:sample.path,t:Number(process.hrtime.bigint())/1e6,
+                point:{x:sample.point.x*v.frame.Width,y:v.height-(1-sample.point.y)*v.frame.Height}};
+            }
+          });
+        }
         return result;
       }
       await delay(100);
@@ -283,9 +308,11 @@ try {
     }, tag+": replacement document/viewport not ready");
   }
   let final;
-  const trials = workloadMode==="both" ? 6 : 3;
+  const stages = ["decision","delivered","pressed","dnd"];
+  const trials = chain==="1" ? 3*stages.length : workloadMode==="both" ? 6 : 3;
   for (let rep = 1; rep <= trials; rep++) {
-    if (rep===4) {
+    const stopStage = chain==="1" ? stages[(rep-1)%stages.length] : undefined;
+    if (rep===4 && workloadMode==="both") {
       log("select-ime");
       await until(() => existsSync(join(out,"ime-ready")), "IME checkpoint missing", 1200);
       human = "ime";
@@ -301,7 +328,7 @@ try {
     if (mode==="adaptive") {
       const rebound = await resetAdaptive(direct,"direct-"+rep);
       log("adaptive-binding", {phase:"direct-"+rep,binding:rebound});
-      const result = await adaptive(rebound,session,"direct-"+rep);
+      const result = await adaptive(rebound,session,"direct-"+rep,stopStage);
       assert(result.hit && result.ink, "adaptive loop after direct move");
     }
     place([X,Y,Width,Height]);
@@ -321,7 +348,7 @@ try {
     if (mode==="adaptive") {
       const rebound = await resetAdaptive(parked,"transplant-"+rep);
       log("adaptive-binding", {phase:"transplant-"+rep,binding:rebound});
-      const result = await adaptive(rebound,session,"transplant-"+rep);
+      const result = await adaptive(rebound,session,"transplant-"+rep,stopStage);
       assert(result.hit && result.ink, "adaptive loop after transplant");
     }
     const url = fixture + "&rep=" + rep;

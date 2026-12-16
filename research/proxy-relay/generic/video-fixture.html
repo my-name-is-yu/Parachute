@@ -115,6 +115,42 @@ if (role === "B" || params.has("dual")) {
   let last;
   const adaptive = role === "B" && params.has("adaptive");
   let target, strokes = 0, secondHit = false, drew = false;
+  if (params.has("chain")) {
+    const dragSource = document.createElement("div");
+    dragSource.draggable = true;
+    dragSource.style.cssText = "position:absolute;width:38px;height:38px;display:none";
+    document.body.append(dragSource);
+    for (const type of [...pointer,"click","dragstart","dragend"])
+      dragSource.addEventListener(type, e => {
+        if (type === "dragstart") e.dataTransfer.setData("text/plain","parking probe");
+        report("chain-dnd",{type,buttons:e.buttons});
+      });
+    for (const type of ["dragover","drop"])
+      canvas.addEventListener(type,e => {
+        e.preventDefault();
+        if (type==="drop") report("chain-drop");
+      });
+    window.chainTarget = stage => {
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      dragSource.style.display = "none";
+      const random = crypto.getRandomValues(new Uint32Array(2));
+      target = {x:Math.round(innerWidth*(.47+.23*random[0]/2**32)),
+                y:Math.round(innerHeight*((stage==="resume" ? .64 : .30)+.12*random[1]/2**32))};
+      ctx.fillStyle = colors[4];
+      ctx.fillRect(target.x-19,target.y-19,38,38);
+      if (stage==="dnd") {
+        dragSource.style.left = target.x-19+"px";
+        dragSource.style.top = target.y-19+"px";
+        dragSource.style.display = "block";
+      }
+      canvas.onclick = e => {
+        if (Math.abs(e.clientX-target.x)>=19 || Math.abs(e.clientY-target.y)>=19) return;
+        ctx.fillStyle = colors[5];
+        ctx.fillRect(target.x-19,target.y-19,38,38);
+        report("chain-click",{stage});
+      };
+    };
+  }
   if (params.has("reset")) {
     let generation = 0;
     async function reset() {
