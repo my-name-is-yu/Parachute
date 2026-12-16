@@ -15,6 +15,10 @@ python3 harness.py .work/run appkit swiftui chrome safari finder textedit --asse
 
 Use a fresh output directory. The process hosting the CLI needs Accessibility; window names for harness discovery and window pixels additionally require Screen Recording. The harness does not request these permissions at runtime. Setup explicitly opens and activates synthetic targets and the human fixture; this is outside observation intervals. Chrome uses a disposable profile without force-accessibility, an extension or remote debugging. Safari, Finder and TextEdit windows are not automatically closed; close only the synthetic windows between independent trials if needed. Never run the harness while a real user is working.
 
+### Coordinate relay preview
+
+See [COORDINATE-RELAY](COORDINATE-RELAY.md) for the disposable-VM setup, matched Krita trials and separation between drawing and live video updates. The preview is a separate binary, not a new broker route.
+
 The harness emits one JSON line per trial and writes raw native fixture logs, AX inventories, and native before/control/after captures under the output directory. Native assertions require exact counter changes, duplicate suppression across broker invocations, and a held-state ablation. Pixels are a screenshot-byte change with a no-action baseline, not a semantic effect on their own.
 
 ### Phase 2 probes

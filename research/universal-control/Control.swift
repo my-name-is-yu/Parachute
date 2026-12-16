@@ -709,12 +709,12 @@ func pointerOver(_ target: Target, at cursor: CGPoint) -> Bool {
 
 func controlCoordinate(_ event: CGEvent, pid: pid_t, window: CGWindowID,
                        location: CGPoint, delta: CGPoint, post: ControlSkyPost,
-                       set: ControlSkyInteger, setLocation: ControlSkyLocation) {
+                       set: ControlSkyInteger, setLocation: ControlSkyLocation, mouseSubtype: Int64 = 0) {
     let raw = Unmanaged.passUnretained(event).toOpaque()
     setLocation(raw, location.x, location.y)
     set(raw, 1, 1)
     set(raw, 3, 0)
-    set(raw, 7, 0)
+    set(raw, 7, mouseSubtype)
     set(raw, 40, Int64(pid))
     for field: UInt32 in [51, 52, 91, 92] { set(raw, field, Int64(window)) }
     set(raw, 101, 0x5043520E)
@@ -1114,6 +1114,7 @@ func run(_ request: Request, journal: URL) -> Result {
                   effectObserved: verifier == nil ? nil : observed)
 }
 
+#if !COORDINATE_RELAY
 @main
 struct CLI {
     static func main() throws {
@@ -1148,3 +1149,4 @@ struct CLI {
         #endif
     }
 }
+#endif
