@@ -73,6 +73,17 @@ python3 heldout.py .work/holdout-run CotEditor
 
 The routing probe deliberately tests keys that can reach the wrong window; the query probe sends only owned-fixture input. The holdout requires CotEditor already installed and through its normal first-open confirmation. Its generic selectors and operation list are fixed; do not change the broker after looking at the holdout's inventory.
 
+### Coordinate-only experiments
+
+Build the standard fixture and broker above, then build the opt-in probe:
+
+```sh
+xcrun swiftc -swift-version 6 -parse-as-library -D COORDINATE_PROBE Fixture.swift StateProbe.swift CoordinateProbe.swift -o .work/fixture-coordinate
+python3 coordinate_trials.py .work/chess-trial Chess 'White to Move' com.apple.Chess targeted drag type 451,502 451,487 453,462 454,432 454,398
+```
+
+Use disposable targets on the isolated desktop. Coordinates are points from the top left of the full WindowServer window, including its title bar. Adapt the example to the local window, resolution and board orientation. Start with matched initial target state for each arm. `targeted` brings up the owned continuity fixture first; use `type` for concurrent input and a separate `mark` trial for synthetic marked text. `native` (HID-tap control) and `targeted-front` require the target already foreground and do not run the continuity fixture. Native moves the real cursor and changes shared button state; never use it as a background fallback. Compare the visible effect in the window images against the native control, not just the API log or image hashes. See [Chess and Krita results](COMPATIBILITY.md#coordinate-only-holdouts-chess-and-krita).
+
 ## Proxy integration boundary
 
 Launch `.work/control JOURNAL_DIR`, write one UTF-8 JSON object per line to stdin, and read one result line per request. Reuse a private durable directory for the journal across restarts. `.work/control --windows` is a harness-only discovery helper. No proxy code is changed.

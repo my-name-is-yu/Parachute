@@ -243,6 +243,21 @@ Closed-popup probes tested Safari's HTML select and Grapher's menu button. Neith
 
 All 15 missing posted serials were addressed to DockHelper at annotated session. AX access to a Dock command is not menu-free and does not force an inactive receiver presentation path. Services was an eligibility test, not a dispatch: Chrome and VS Code declared no `NSServices` in their bundles; Safari declared search and Reading List, neither a New Window service. No matching creation command appeared in the inspected Services lists (Chrome's AX Services subtree was not resolved), so no unrelated service was invoked. Raw traces: `.work/dock2*`.
 
+## Coordinate-only holdouts: Chess and Krita
+
+Unmodified Chess (AppKit/Metal, ad-hoc, no hardened-runtime flag) and Krita 5.3.5 (Qt Cocoa 5.15.7, hardened runtime) used identical window-local paths in the corresponding inactive targeted and foreground native arms. No AX or CDP dispatch was used. Chess used a disposable game; Krita used disposable blank canvases. Setup activation was outside observation.
+
+| Target / gesture | Foreground HID control | Inactive window-local SkyLight | Targeted foreground comparison |
+|---|---|---|---|
+| Chess hover | No independently visible hover effect | Unscorable, not a failure | Not run |
+| Chess drag | Lifted a pawn and changed side to move on release | Executed probe, failed effect: board unchanged | Not run |
+| Krita hover | Brush outline at final waypoint | Executed probe, failed effect: no outline there | Outline at final waypoint |
+| Krita multi-turn brush drag | Drew a curved black stroke | Executed probe, failed effect: canvas unchanged | Curved stroke on a fresh canvas |
+
+“Executed” means the probe called the posting API for the full sequence, not that the app acknowledged delivery. A missing-window control refused without posting. Each of the four initial inactive typing arms committed **70/70** characters to the original editor, without observed foreground/key/responder loss, AX focus notifications, cursor displacement or shared left-button holds. Separate inactive drag runs kept synthetic marked text in all recorded human samples (Chess **208/208**, Krita **235/235**, including baseline). No actual human-side input loss or notification-only case was observed. Native foreground controls moved the cursor and native drags set shared left held; targeted foreground Krita did neither. Simultaneous physical mouse input and physical Japanese IME were not tested.
+
+**0/3** inactive gestures reproduced the effect among those with positive native controls. This is a route result, not classifier accuracy: framework information suggested gates but did not justify a binary prediction for either inactive app. Krita's foreground comparison rules out a universal requirement for shared held state or moving the physical pointer to the gesture waypoint, but does not isolate physical inside-state, key status or first-mouse. Evidence: `.work/{chess,krita}-coordinate/*-{before,during,after}.png` and the corresponding `*.fixture` and `*.stream` traces. The final harness was also smoke-tested against an unavailable window and inactive Krita hover.
+
 ### Stock TextMate launch boundary (SIP enabled)
 
 An ad-hoc non-hardened owned control loaded the inert dylib and emitted its constructor marker. Two fresh direct launches of the unmodified installed TextMate executable (baseline and `DYLD_INSERT_LIBRARIES` set only for the child) both stayed alive for two seconds and exited 0 on termination; neither emitted the marker. The target has hardened runtime, `disable-library-validation=true`, `get-task-allow=false`, and no `allow-dyld-environment-variables` entitlement. Thus the tested launch route did not load the module despite the library-validation exception. This is a stock-app contrast to Devin ③'s owned loader controls, not evidence of exactly where dyld filtered the request. No getter interposition, attach, re-signing, input-source change, or system-policy change was performed. A launch-time route requires a new process and a receiver that permits the environment and library; an explicit plugin would instead need a host contract granting access to the consuming layer.

@@ -465,6 +465,12 @@ struct FixtureMain {
             chromeKeyProbe(Array(CommandLine.arguments.dropFirst(2)))
             return
         }
+        #if COORDINATE_PROBE
+        if CommandLine.arguments.dropFirst().first == "coordinate-probe" {
+            coordinateProbe(Array(CommandLine.arguments.dropFirst(2)))
+            return
+        }
+        #endif
         let app = ProbeApplication.shared
         app.setActivationPolicy(.regular)
         let fixture = Fixture()
