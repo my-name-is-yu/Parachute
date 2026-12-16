@@ -36,7 +36,92 @@ final class Tap {
     var droppedUp: (() -> Void)?
 }
 
+private final class Observation {
+    let target: CGRect
+    var lastInside: Bool
+    var disabled = false
+
+    init(target: CGRect) {
+        self.target = target
+        lastInside = target.contains(position())
+    }
+}
+
+private final class ObservingTap {
+    let name: String
+    let observation: Observation
+    init(_ name: String, _ observation: Observation) {
+        self.name = name
+        self.observation = observation
+    }
+}
+
+private func observe(displayID: CGDirectDisplayID, seconds: Int) -> Int32 {
+    guard displayID != CGMainDisplayID(), CGDisplayIsActive(displayID) != 0,
+          CGDisplayIsInMirrorSet(displayID) == 0, (1...120).contains(seconds) else { return 2 }
+    let observation = Observation(target: CGDisplayBounds(displayID))
+    let contexts = ["hid", "session", "annotated"].map { ObservingTap($0, observation) }
+    let mask = [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDragged, .scrollWheel,
+                .rightMouseDown, .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp, .otherMouseDragged]
+        .reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
+    var taps: [CFMachPort] = []
+    defer { taps.forEach(CFMachPortInvalidate); withExtendedLifetime(contexts) {} }
+    for (index, location) in [CGEventTapLocation.cghidEventTap, .cgSessionEventTap, .cgAnnotatedSessionEventTap].enumerated() {
+        let context = contexts[index]
+        guard let tap = CGEvent.tapCreate(tap: location, place: .headInsertEventTap, options: .listenOnly,
+            eventsOfInterest: mask, callback: { _, type, event, data in
+                let context = Unmanaged<ObservingTap>.fromOpaque(data!).takeUnretainedValue()
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    context.observation.disabled = true
+                    record(["kind": "tap-disabled", "tap": context.name])
+                    fflush(stdout)
+                    return Unmanaged.passUnretained(event)
+                }
+                let global = position()
+                if context.observation.target.contains(event.location) || context.observation.target.contains(global) {
+                    record(["kind": "observed-event", "tap": context.name, "type": type.rawValue,
+                            "location": xy(event.location), "cursor": xy(global), "eventTimestamp": event.timestamp,
+                            "pid": event.getIntegerValueField(.eventSourceUnixProcessID),
+                            "state": event.getIntegerValueField(.eventSourceStateID),
+                            "tag": event.getIntegerValueField(.eventSourceUserData)])
+                    fflush(stdout)
+                }
+                return Unmanaged.passUnretained(event)
+            }, userInfo: Unmanaged.passUnretained(context).toOpaque()) else {
+            record(["kind": "blocked", "reason": "listen-only tap creation failed", "tap": context.name])
+            return 3
+        }
+        taps.append(tap)
+        CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
+    }
+    let poll = Timer(timeInterval: 0.004, repeats: true) { _ in
+        let global = position()
+        let inside = observation.target.contains(global)
+        guard inside != observation.lastInside else { return }
+        observation.lastInside = inside
+        record(["kind": "cursor-crossing", "inside": inside, "cursor": xy(global)])
+        fflush(stdout)
+    }
+    RunLoop.current.add(poll, forMode: .common)
+    defer { poll.invalidate() }
+    record(["kind": "observe-ready", "display": displayID, "cursor": xy(position()),
+            "inside": observation.lastInside, "pid": getpid()])
+    fflush(stdout)
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: Double(seconds)))
+    record(["kind": "observe-done", "tapDisabled": observation.disabled])
+    return observation.disabled ? 4 : 0
+}
+
 func main() -> Int32 {
+    let arguments = Array(CommandLine.arguments.dropFirst())
+    if arguments.first == "observe" {
+        guard arguments.count == 3, let did = UInt32(arguments[1]), let seconds = Int(arguments[2]),
+              CGPreflightListenEventAccess() else {
+            record(["kind": "blocked", "reason": "expected observe DISPLAY_ID SECONDS and Input Monitoring access"])
+            return 2
+        }
+        return observe(displayID: did, seconds: seconds)
+    }
     guard CGPreflightListenEventAccess(), CGPreflightPostEventAccess() else {
         record(["kind": "blocked", "reason": "Input Monitoring or event posting not authorized"])
         return 2
@@ -83,7 +168,6 @@ func main() -> Int32 {
         CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
             .post(tap: location)
     }
-    let arguments = Array(CommandLine.arguments.dropFirst())
     if arguments.count == 9, let hx = Double(arguments[0]), let hy = Double(arguments[1]),
        let bx = Double(arguments[2]), let by = Double(arguments[3]) {
         let human = CGPoint(x: hx, y: hy)
