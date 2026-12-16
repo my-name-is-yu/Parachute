@@ -1,3 +1,5 @@
+importScripts("document-hooks.js");
+
 let run;
 
 async function report(origin, row) {
@@ -12,11 +14,38 @@ async function operate(tab, origin, signal) {
   let frames = [];
   let dialogMode;
   let spawnMode;
+  let hookScript;
+  let interceptedTab;
+  let routeMode;
   const spawnURL = origin + "/trial?role=N";
+  const downloadURL = origin + "/fixture-download";
   const windowBounds = {left:-1170, top:135, width:640, height:540};
+  const routeHook = async ({payload, executionContextId}) => {
+    if (signal.aborted) return;
+    if (payload === "beforeunload-blocked") {
+      await report(origin, {event:payload});
+      return;
+    }
+    const mode = routeMode;
+    if (!mode || !["blank", "open"].includes(payload)) return;
+    const {result} = await send("Runtime.evaluate", {
+      expression:"location.href", contextId:executionContextId, returnByValue:true
+    });
+    if (result.value !== tab.url || signal.aborted) return;
+    const home = await chrome.tabs.get(tab.id);
+    if (home.windowId !== tab.windowId || signal.aborted) return;
+    const created = mode === "window"
+      ? await createWindow({focused:false, ...windowBounds}, "N")
+      : await chrome.tabs.create({windowId:tab.windowId, active:false, url:spawnURL});
+    if (mode === "tab") interceptedTab = created.id;
+    await report(origin, {event:"preRouted", source:payload, route:mode,
+      id:created.id, windowId:created.windowId ?? created.id, active:created.active ?? created.focused});
+  };
   const onEvent = (source, method, params) => {
     if (source.tabId !== tab.id) return;
-    if (method === "Page.screencastFrame") {
+    if (method === "Runtime.bindingCalled" && params.name === "fixtureRoute") {
+      routeHook(params).catch(error => report(origin, {event:"hookError", error:String(error)}));
+    } else if (method === "Page.screencastFrame") {
       send("Page.screencastFrameAck", {sessionId:params.sessionId}).catch(() => {});
       if (frames.length < 120) frames.push(params.data);
     } else if (["Page.javascriptDialogOpening", "Page.javascriptDialogClosed", "Page.fileChooserOpened"].includes(method)) {
@@ -52,9 +81,20 @@ async function operate(tab, origin, signal) {
   chrome.debugger.onEvent.addListener(onEvent);
   chrome.tabs.onCreated.addListener(onTab);
   chrome.windows.onCreated.addListener(onWindow);
+  const removeHooks = async () => {
+    routeMode = null;
+    if (!hookScript) return;
+    await send("Page.removeScriptToEvaluateOnNewDocument", {identifier:hookScript});
+    hookScript = null;
+    await send("Runtime.evaluate", {expression:"window.fixtureRestoreHooks?.()"});
+    await send("Runtime.removeBinding", {name:"fixtureRoute"});
+  };
   const operations = {
     attach: async () => { await chrome.debugger.attach(target, "1.3"); attached = true; },
-    detach: async () => { await chrome.debugger.detach(target); attached = false; },
+    detach: async () => {
+      try { await removeHooks(); }
+      finally { await chrome.debugger.detach(target); attached = false; }
+    },
     click: async () => {
       await mouse("mousePressed", 65, 46, 1);
       await mouse("mouseReleased", 65, 46, 0);
@@ -110,6 +150,39 @@ async function operate(tab, origin, signal) {
     anchorWindow: () => createWindow({focused:false, ...windowBounds}, "H"),
     spawnBlank: () => spawn("blank"),
     spawnPopup: () => spawn("popup"),
+    installHooks: async () => {
+      if (hookScript) throw new Error("Hooks already installed");
+      await send("Page.enable");
+      await send("Runtime.enable");
+      await send("Runtime.addBinding", {name:"fixtureRoute"});
+      const {identifier} = await send("Page.addScriptToEvaluateOnNewDocument", {
+        source:`(${fixtureHooks})(${JSON.stringify(tab.url)}, ${JSON.stringify(spawnURL)})`
+      });
+      hookScript = identifier;
+      return send("Page.navigate", {url:tab.url});
+    },
+    inspectHooks: async () => {
+      const {result} = await send("Runtime.evaluate", {
+        expression:"[location.href, typeof window.fixtureDocumentPolicy, typeof window.fixtureRoute]",
+        returnByValue:true
+      });
+      return {armed:tab.url, page:result.value};
+    },
+    hookTab: () => { routeMode = "tab"; },
+    hookWindow: () => { routeMode = "window"; },
+    hookBlank: () => clickElement("blank"),
+    hookOpen: () => clickElement("popup"),
+    activateRouted: async () => {
+      const child = await chrome.tabs.get(interceptedTab);
+      if (child.windowId !== tab.windowId || child.url !== spawnURL) throw new Error("No routed fixture tab");
+      const {id, windowId, active} = await chrome.tabs.update(child.id, {active:true});
+      return {id, windowId, active};
+    },
+    activateB: async () => {
+      const {id, windowId, active} = await chrome.tabs.update(tab.id, {active:true});
+      return {id, windowId, active};
+    },
+    neutralizeUnload: () => send("Runtime.evaluate", {expression:"window.fixtureDocumentPolicy(true)"}),
     cleanupSpawn: async () => {
       spawnMode = null;
       const tabs = await chrome.tabs.query({url:[spawnURL, origin + "/trial?role=F"]});
@@ -133,6 +206,27 @@ async function operate(tab, origin, signal) {
     interceptChooser: () => send("Page.setInterceptFileChooserDialog", {enabled:true}),
     nativeChooser: () => send("Page.setInterceptFileChooserDialog", {enabled:false}),
     denyDownload: () => send("Browser.setDownloadBehavior", {behavior:"deny"}),
+    apiDownload: () => chrome.downloads.download({url:downloadURL,
+      filename:"parachute-fixture/extension-download.txt", conflictAction:"uniquify", saveAs:false}),
+    browserDownload: async () => {
+      const targets = await chrome.debugger.getTargets();
+      const browser = {targetId:targets.find(item => item.type === "browser")?.id ?? "browser"};
+      let attachedBrowser = false;
+      try {
+        await chrome.debugger.attach(browser, "1.3");
+        attachedBrowser = true;
+        await chrome.debugger.sendCommand(browser, "Browser.setDownloadBehavior", {behavior:"deny"});
+        return {browserTargetListed:browser.targetId !== "browser", denied:true};
+      } catch (error) {
+        return {browserTargetListed:targets.some(item => item.type === "browser"),
+          attached:attachedBrowser, error:String(error)};
+      } finally {
+        if (attachedBrowser) {
+          await chrome.debugger.sendCommand(browser, "Browser.setDownloadBehavior", {behavior:"default"}).catch(() => {});
+          await chrome.debugger.detach(browser);
+        }
+      }
+    },
     resetB: () => send("Page.navigate", {url:origin + "/trial?role=B"}),
     capture: async () => {
       frames = [];
@@ -217,7 +311,10 @@ async function operate(tab, origin, signal) {
     chrome.debugger.onEvent.removeListener(onEvent);
     chrome.tabs.onCreated.removeListener(onTab);
     chrome.windows.onCreated.removeListener(onWindow);
-    if (attached) await chrome.debugger.detach(target).catch(() => {});
+    if (attached) {
+      await removeHooks().catch(() => {});
+      await chrome.debugger.detach(target).catch(() => {});
+    }
   }
 }
 

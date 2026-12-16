@@ -54,7 +54,11 @@ if (["M","F","N"].includes(role)) {
 }
 if (role !== "B") actions.remove();
 else {
-  popup.onclick = e => { e.preventDefault(); window.open(popup.href, "", "popup,width=500,height=380"); };
+  popup.onclick = e => {
+    e.preventDefault();
+    const handle = window.open(popup.href, "", "popup,width=500,height=380");
+    emit("window-open-return", {hasHandle:handle !== null});
+  };
   alertButton.onclick = e => { e.preventDefault(); alert("Fixture alert"); emit("dialog-return",{type:"alert"}); };
   confirmButton.onclick = e => { e.preventDefault(); emit("dialog-return",{type:"confirm",accepted:confirm("Fixture confirm")}); };
   let leaving = false;

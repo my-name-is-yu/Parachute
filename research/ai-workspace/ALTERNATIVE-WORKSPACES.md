@@ -68,6 +68,25 @@ The fixture implements the mapping without a stock-client adapter: while armed o
 
 Evidence: [filtered trace](evidence/chrome-foreground-dialogs.jsonl). Raw event, WindowServer, geometry and capture traces are under `~/.devin-files/parachute-virtual-windows/`; native V screenshots include `native-alert-1-v.png`, `gate-native-confirm-1-v.png`, `gate-native-beforeunload-1-v.png`, `native-openFile-1-late-v.png` and `native-savePanel-1-v.png`.
 
+### Pre-dispatch routing, beforeunload guard, and downloads
+
+**Conditions.** Same silent-debugger fixture, with A physically focused and composing fresh marked `か`, B on V (Space 42), two usable trials per route. Arm the extension on B, run `attach` and `installHooks`, and use `inspectHooks` to verify the fixture page and both bindings before the IME gate. `Page.addScriptToEvaluateOnNewDocument` installs the main-world hooks on the armed top-level B fixture document. The worker verifies the calling context URL and the current B window before routing. This fixture does not auto-install hooks on every tab or frame and does not run on external sites.
+
+| Route | Measured result | Physical magenta marker |
+|---|---|---|
+| `hookTab` + `hookBlank` / `hookOpen` | Both entry points reached the extension before native dispatch; the new tab loaded inactive in B with no new on-screen native window. `window.open` returned `null` in both trials | Blank 0/59; open 0/85 |
+| `hookWindow` + `hookBlank` / `hookOpen` | Both entry points produced unfocused windows; first on-screen samples were all at `(-1170,135,640,540)` on V. `window.open` returned `null` in both trials | Blank 0/86; open 0/88 |
+| `activateRouted` | `chrome.tabs.update({active:true})` selected the routed tab inside B; B's original page became hidden and the target became visible. The native AX focus sampler stayed on A in both trials | 0/82 |
+| `neutralizeUnload` + `beforeunload` | The early capture listener stopped propagation before the fixture's later canceling handler. Both navigations loaded D; neither produced a sampled dialog. Use `resetB` and re-enable the guard on the fresh B document before repeating | No new on-screen Chrome window sampled |
+| `apiDownload` | `chrome.downloads.download` with a fixed relative path and `saveAs:false` wrote both 28-byte fixture files with matching contents, without a save chooser. **Both trials produced new on-screen Chrome surfaces on physical Space 1.** A separate gated screenshot identified Chrome's Downloads bubble over A | See screenshot; the magenta page marker is not a detector for Chrome UI |
+| `browserDownload` | `chrome.debugger.getTargets()` did not list a browser target; attaching to target ID `browser` returned `No target with given id browser.` twice. Browser-scoped `Browser.setDownloadBehavior` was not reached | No new on-screen Chrome window sampled |
+
+**IME and key:** Across all 16 trials, A committed only on intentional Return. No active key or main set request for B or a created window was logged during the samples. The page's own `document.hasFocus()` is distinct from native AX focus; neither active-tab state nor the downloads bubble implied that B became key.
+
+**Inference and limits.** Pre-dispatch routing avoided the focus side effects of reacting to `tabs.onCreated` and `windows.onCreated` in this fixture. It does not implement `WindowProxy` compatibility: a site that writes to the returned window, uses `opener`, depends on window names, or expects native popup behavior will differ. Other activation forms (e.g. auxiliary clicks), nested frames, unrelated navigation, and other beforeunload registration or removal paths were not tested. Only the early guard route was tried, not `tabs.remove`. Blocking beforeunload can discard work; the fixture guard is explicit and not a product default. `detach` / lab `stop` remove the injected script and current hooks while attached; if Chrome detaches externally, reload the fixture to clear any remaining document hooks. Zero marker samples are not proof of zero browser-chrome exposure. The downloads bubble means `saveAs:false` alone fails the unchanged-human-screen gate; no browser-target ID was obtained by the tested extension route, and no browser-debug listener or stock client was used.
+
+Evidence: [filtered trace](evidence/chrome-preflight.jsonl); raw traces, extractor, and the physical screenshot `preflight-download-ui.png` are under `~/.devin-files/parachute-virtual-windows/`.
+
 ## Compositor hosting and WindowServer ownership
 
 | Mechanism | Measured or source fact | Does not establish |

@@ -4,6 +4,73 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_chrome_preflight_routes(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "chrome-preflight.jsonl").read_text().splitlines()]
+        arms = {
+            "Tab-hookBlank": "hookBlank", "Tab-hookOpen": "hookOpen",
+            "Window-hookBlank": "hookBlank", "Window-hookOpen": "hookOpen",
+            "activate": "activateRouted", "beforeunload": "beforeunload",
+            "apiDownload": "apiDownload", "browserDownload": "browserDownload",
+        }
+        self.assertEqual(len(rows), 2 * len(arms))
+        by_name = {row["run"]: row for row in rows}
+        for arm, op in arms.items():
+            for trial in (1, 2):
+                run = f"preflight-{arm}-{trial}"
+                with self.subTest(run=run):
+                    row = by_name[run]
+                    self.assertEqual(row["operation"], op)
+                    self.assertLess(row["markedNs"], row["readyNs"])
+                    self.assertLess(row["readyNs"], row["issuedNs"])
+                    self.assertLess(row["endNs"], row["returnNs"])
+                    self.assertEqual(row["aStops"], [])
+                    self.assertEqual(row["committed"], "か")
+                    self.assertEqual(row["initialAX"], 963)
+                    self.assertEqual(row["axChanges"], [])
+                    self.assertEqual(row["appearance"], [])
+                    self.assertGreater(row["physicalCapture"]["complete"], 0)
+                    self.assertEqual(row["physicalCapture"]["markerFrames"], 0)
+                    page = row["page"]
+                    windows = row["firstOnScreen"]
+                    reply = next(result for result in row["api"] if result.get("op") == op)
+                    if op in ("hookBlank", "hookOpen"):
+                        routed = next(result for result in row["api"] if result.get("event") == "preRouted")
+                        self.assertFalse(routed["active"])
+                        self.assertEqual(routed["source"], "open" if op == "hookOpen" else "blank")
+                        child = next(event for event in page if event["role"] == "N" and event["kind"] == "load")
+                        self.assertFalse(child["focused"])
+                        if arm.startswith("Tab"):
+                            self.assertEqual((routed["route"], routed["windowId"]), ("tab", 166260892))
+                            self.assertEqual(windows, [])
+                        else:
+                            self.assertEqual(routed["route"], "window")
+                            self.assertEqual(len(windows), 1)
+                            self.assertEqual(windows[0]["frame"], [-1170, 135, 640, 540])
+                            self.assertEqual(windows[0]["spaces"], [42])
+                            self.assertFalse(windows[0]["physical"])
+                        if op == "hookOpen":
+                            self.assertFalse(next(event["hasHandle"] for event in page
+                                                  if event["kind"] == "window-open-return"))
+                    elif op == "activateRouted":
+                        self.assertTrue(reply["value"]["active"])
+                        self.assertEqual(reply["value"]["windowId"], 166260892)
+                        self.assertIn(("N", "visible"), [(event["role"], event["visibility"]) for event in page])
+                    elif op == "beforeunload":
+                        self.assertEqual(windows, [])
+                        self.assertIn("beforeunload-blocked", [result.get("event") for result in row["api"]])
+                        self.assertEqual([event["role"] for event in page if event["kind"] == "load"], ["D"])
+                        self.assertNotIn("beforeunload", [event["kind"] for event in page])
+                    elif op == "apiDownload":
+                        self.assertGreater(reply["value"], 0)
+                        self.assertEqual(row["download"]["bytes"], 28)
+                        self.assertTrue(row["download"]["matchesFixture"])
+                        self.assertTrue(any(window["physical"] for window in windows))
+                    else:
+                        self.assertFalse(reply["value"]["browserTargetListed"])
+                        self.assertFalse(reply["value"]["attached"])
+                        self.assertIn("No target with given id browser", reply["value"]["error"])
+
     def test_chrome_foreground_window_birth(self):
         rows = [json.loads(line) for line in Path(__file__).with_name(
             "chrome-foreground-dialogs.jsonl").read_text().splitlines()]
