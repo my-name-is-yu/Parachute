@@ -279,6 +279,25 @@ For the fresh unmodified Maps holdout (AppKit/MapKit/VectorKit), we predicted no
 
 Raw evidence: `.work/tracking-uncovered/*.target`, `.work/tracking-uncovered.jsonl`, and `.work/{krita,chess,maps}-gate/*-{before,during,after}.png` with their corresponding `*-gate-*.jsonl` summaries.
 
+## Receiver-local focus records
+
+With the real pointer already inside the owned drawing view, the full four-record sequence made the receiver active and its target key without changing the frontmost PID. The unprimed controls received no view move/down/drag/up; both primed tracking scopes received all four callbacks despite `acceptsFirstMouse=false`. The receiver emitted active/key notifications but the human fixture kept key/responder state, had no AX focus notification, and received **70/70** ordered characters in each typing arm. All 70 annotated key-down destinations in the full app-scoped arm were the human PID. The separate synthetic composition arm preserved **242/242** recorded marked/responder samples, including baseline.
+
+Across **14** proper subsequences in the original order, `focus` (kind `0x0D`, subtype `1`) alone flipped `isActive` but left the target non-key before coordinate dispatch. Adding `key1` made the target key before the gesture. Neither `defocus`, `key1`, nor `key2` alone opened either gate. With `focus` alone, the later coordinate down could still make the target key. All 14 typing arms preserved **70/70**. The guarded HID click to the human fixture refused before posting; persistence after a human click remains untested.
+
+The stock trials issued the four record kinds to the same target window (the owned arm uses an alternate window for `defocus`).
+
+| Unmodified receiver | Coordinate effect after priming |
+|---|---|
+| Krita | Brush outline at the hover waypoint; a second multi-turn path added a visible stroke on clear canvas |
+| Chess | No pawn lift, board or turn change; capture frames byte-identical |
+| Maps | Geographic landmarks moved between primed and after frames |
+| Freeform | Rectangle moved after priming; priming alone left it in place |
+
+Every completed stock gesture preserved **70/70** foreground characters with no observed foreground switch, human key/responder loss, or AX focus notification. The stock images and posting logs do not directly read the apps' private active/key flags. Chess was executed without effect; a Maps attempt with a stale window title was refused before dispatch, distinct from the completed Maps pan. For fresh Freeform we predicted before dispatch that the unprimed route would leave the rectangle in place, and that priming would allow it to move if activation/key was its only missing gate. The unprimed route completed without moving it; the primed route moved it, and the foreground HID comparison moved it back. This is one scoped comparison, not a predictive success rate for arbitrary apps. No simultaneous physical mouse or physical Japanese IME was tested.
+
+Evidence: `.work/focus-final*`, `.work/focus-subsets*`, `.work/full-krita-{hover,new-path}/`, `.work/full-chess-drag/`, `.work/full-maps-russia/`, `.work/focus-freeform-full2/`, and `.work/freeform-focus-{prediction.txt,baseline/,native/}`.
+
 ### Stock TextMate launch boundary (SIP enabled)
 
 An ad-hoc non-hardened owned control loaded the inert dylib and emitted its constructor marker. Two fresh direct launches of the unmodified installed TextMate executable (baseline and `DYLD_INSERT_LIBRARIES` set only for the child) both stayed alive for two seconds and exited 0 on termination; neither emitted the marker. The target has hardened runtime, `disable-library-validation=true`, `get-task-allow=false`, and no `allow-dyld-environment-variables` entitlement. Thus the tested launch route did not load the module despite the library-validation exception. This is a stock-app contrast to Devin ③'s owned loader controls, not evidence of exactly where dyld filtered the request. No getter interposition, attach, re-signing, input-source change, or system-policy change was performed. A launch-time route requires a new process and a receiver that permits the environment and library; an explicit plugin would instead need a host contract granting access to the consuming layer.

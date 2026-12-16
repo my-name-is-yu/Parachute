@@ -26,13 +26,15 @@ func trackingGate(_ args: [String]) {
     window.contentView = view
     window.acceptsMouseMovedEvents = true
     application.target = window
+    application.alternate = other
     application.synthesize = args[3] == "synth"
+    if args[3] == "focus" { application.observeFocus() }
     window.orderFrontRegardless()
     if args[0] != "inactive" {
         (args[0] == "key" ? window : other).makeKeyAndOrderFront(nil)
         application.activate(ignoringOtherApps: true)
     }
-    emit("tracking-ready", ["pid": getpid(), "wid": window.windowNumber,
+    emit("tracking-ready", ["pid": getpid(), "wid": window.windowNumber, "alternate": other.windowNumber,
                             "x": window.frame.minX,
                             "y": CGDisplayBounds(CGMainDisplayID()).height - window.frame.maxY])
     withExtendedLifetime((window, other)) { application.run() }
@@ -41,10 +43,37 @@ func trackingGate(_ args: [String]) {
 @MainActor
 private final class GateApplication: NSApplication {
     weak var target: NSWindow?
+    weak var alternate: NSWindow?
     var synthesize = false
     private var began = false
+    private var focusState: [String: Int] = [:]
+
+    func observeFocus() {
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+                     NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { notification in
+                let name = notification.name.rawValue
+                MainActor.assumeIsolated { emit("tracking-focus-notification", ["name": name]) }
+            }
+        }
+        Timer.scheduledTimer(withTimeInterval: 0.015, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sampleFocus() }
+        }
+    }
+
+    private func sampleFocus() {
+        let state = ["active": isActive ? 1 : 0, "key": keyWindow?.windowNumber ?? 0,
+                     "targetKey": target?.isKeyWindow == true ? 1 : 0,
+                     "alternateKey": alternate?.isKeyWindow == true ? 1 : 0,
+                     "front": Int(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)]
+        if state != focusState {
+            focusState = state
+            emit("tracking-focus", state)
+        }
+    }
 
     override func sendEvent(_ event: NSEvent) {
+        traceStreamKey("tracking-target", event)
         guard let target, let view = target.contentView as? GateView else {
             return super.sendEvent(event)
         }
@@ -143,4 +172,98 @@ func sendTrackingGate(_ args: [String]) {
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.06))
     }
     emit("tracking-sent")
+}
+
+@MainActor
+func sendTrackingFocusRecords(_ args: [String]) {
+    let steps = ["defocus": (UInt8(0x0D), UInt8(2)), "focus": (UInt8(0x0D), UInt8(1)),
+                 "key1": (UInt8(1), UInt8(0)), "key2": (UInt8(2), UInt8(0))]
+    guard args.count >= 4, let pid = pid_t(args[0]), let alternate = Int32(args[1]), let target = Int32(args[2]),
+          let app = NSRunningApplication(processIdentifier: pid),
+          app.executableURL?.resolvingSymlinksInPath().path ==
+            URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().path,
+          let front = NSWorkspace.shared.frontmostApplication?.processIdentifier, front != pid,
+          let windows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]],
+          [(alternate, "Owned alternate key"), (target, "Owned tracking gate")].allSatisfy({ wid, title in
+              windows.contains { row in
+                  row[kCGWindowNumber as String] as? Int32 == wid &&
+                  row[kCGWindowOwnerPID as String] as? pid_t == pid &&
+                  row[kCGWindowName as String] as? String == title
+              }
+          }), args.dropFirst(3).allSatisfy({ steps[$0] != nil }) else {
+        emit("tracking-focus-refused")
+        return
+    }
+    for name in args.dropFirst(3) {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == front, let (kind, subtype) = steps[name] else {
+            emit("tracking-focus-aborted", ["step": name])
+            return
+        }
+        skyFocusRecord(pid, window: name == "defocus" ? alternate : target, kind: kind, subtype: subtype)
+        if name == "defocus" || name == "focus" {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.12))
+        }
+    }
+}
+
+@MainActor
+func sendTrackingFocusStock(_ args: [String]) {
+    let steps = ["defocus": (UInt8(0x0D), UInt8(2)), "focus": (UInt8(0x0D), UInt8(1)),
+                 "key1": (UInt8(1), UInt8(0)), "key2": (UInt8(2), UInt8(0))]
+    guard args.count >= 4, let pid = pid_t(args[0]), let target = Int32(args[1]),
+          let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier == args[2],
+          let front = NSWorkspace.shared.frontmostApplication?.processIdentifier, front != pid, !app.isActive,
+          let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(target)) as? [[String: Any]],
+          rows.first?[kCGWindowOwnerPID as String] as? pid_t == pid,
+          args.dropFirst(3).allSatisfy({ steps[$0] != nil }) else {
+        emit("tracking-focus-stock-refused")
+        return
+    }
+    for name in args.dropFirst(3) {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == front,
+              let (kind, subtype) = steps[name] else {
+            emit("tracking-focus-stock-aborted", ["step": name])
+            return
+        }
+        skyFocusRecord(pid, window: target, kind: kind, subtype: subtype)
+        if name == "defocus" || name == "focus" {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.12))
+        }
+    }
+    emit("tracking-focus-stock-sent", ["pid": pid, "window": target])
+}
+
+@MainActor
+func sendTrackingHumanClick(_ args: [String]) {
+    guard args.count == 2, let pid = pid_t(args[0]), let wid = CGWindowID(args[1]),
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+          let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]],
+          let row = rows.first(where: { $0[kCGWindowNumber as String] as? CGWindowID == wid }),
+          row[kCGWindowOwnerPID as String] as? pid_t == pid,
+          row[kCGWindowName as String] as? String == "Universal Control Human",
+          let raw = row[kCGWindowBounds as String] as? NSDictionary, let box = CGRect(dictionaryRepresentation: raw),
+          CGPreflightPostEventAccess(), !CGEventSource.buttonState(.combinedSessionState, button: .left),
+          let source = CGEventSource(stateID: .hidSystemState) else {
+        emit("tracking-click-refused")
+        return
+    }
+    let above = rows.prefix { $0[kCGWindowNumber as String] as? CGWindowID != wid }
+    let covering = above.compactMap { row -> CGRect? in
+        guard let layer = row[kCGWindowLayer as String] as? Int, layer >= 0,
+              let raw = row[kCGWindowBounds as String] as? NSDictionary else { return nil }
+        return CGRect(dictionaryRepresentation: raw)
+    }
+    let points = [0.5, 0.65, 0.85].map { CGPoint(x: box.minX + box.width * $0, y: box.minY + 14) }
+    guard let point = points.first(where: { p in !covering.contains { $0.contains(p) } }),
+       let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+       let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
+    else {
+        emit("tracking-click-refused")
+        return
+    }
+    emit("tracking-click-begin", ["recipient": pid])
+    down.setIntegerValueField(.eventSourceUserData, value: probeMarker + 16)
+    down.post(tap: .cghidEventTap)
+    up.post(tap: .cghidEventTap)
+    emit("tracking-click-sent", ["recipient": pid])
 }

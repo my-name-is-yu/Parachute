@@ -136,6 +136,10 @@ final class ProbeApplication: NSApplication {
 
     override func sendEvent(_ event: NSEvent) {
         traceStreamKey("app-send", event)
+        if event.type == .leftMouseDown,
+           event.cgEvent?.getIntegerValueField(.eventSourceUserData) == probeMarker + 16 {
+            emit("tracking-human-click-received", ["wid": event.windowNumber, "active": isActive])
+        }
         if let arm = Self.activeProbe,
            [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown, .keyUp].contains(event.type) {
             let point = event.locationInWindow

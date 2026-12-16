@@ -480,6 +480,18 @@ struct FixtureMain {
             sendTrackingGate(Array(CommandLine.arguments.dropFirst(2)))
             return
         }
+        if CommandLine.arguments.dropFirst().first == "tracking-focus-records" {
+            sendTrackingFocusRecords(Array(CommandLine.arguments.dropFirst(2)))
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "tracking-focus-stock" {
+            sendTrackingFocusStock(Array(CommandLine.arguments.dropFirst(2)))
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "tracking-human-click" {
+            sendTrackingHumanClick(Array(CommandLine.arguments.dropFirst(2)))
+            return
+        }
         #endif
         let app = ProbeApplication.shared
         app.setActivationPolicy(.regular)

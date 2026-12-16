@@ -95,6 +95,18 @@ python3 tracking_trials.py .work/tracking-matrix
 
 The matrix parks the real cursor during setup and may activate the owned app in control arms. Do not run it during real work. The receiver reports AppKit receipt and view callbacks separately, along with pre-event activation, key and pointer state. The synthesized tracking arm invokes the owned receiver's tracking handler; it is not an external tracking injection route. See [matrix results](COMPATIBILITY.md#owned-appkit-admission-matrix-and-stock-follow-up).
 
+### Focus-record coordinate experiment
+
+Build both probe fixtures as above. On an isolated desktop with disposable targets, run:
+
+```sh
+python3 focus_gate_trials.py .work/focus-full
+python3 focus_gate_trials.py .work/focus-subsets --subsets
+python3 focus_stock_trials.py .work/focus-freeform Freeform Untitled com.apple.freeform drag 454,389 470,405 492,423 519,442 542,460
+```
+
+The Freeform example assumes a disposable board with a rectangle centered at the first waypoint; adapt to your window. The owned setup parks the real pointer and the click arm can post a HID click to the owned foreground window. The stock arm changes receiver focus state experimentally, then captures the primed window before posting coordinates. Neither is a broker route or safe to run during real work. A post acknowledgment is not an effect; inspect the image and input traces separately.
+
 ## Proxy integration boundary
 
 Launch `.work/control JOURNAL_DIR`, write one UTF-8 JSON object per line to stdin, and read one result line per request. Reuse a private durable directory for the journal across restarts. `.work/control --windows` is a harness-only discovery helper. No proxy code is changed.

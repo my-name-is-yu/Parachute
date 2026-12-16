@@ -5,7 +5,7 @@ import CoreGraphics
 func coordinateProbe(_ args: [String]) {
     guard args.count >= 7, let pid = pid_t(args[0]), let wid = Int32(args[1]),
           let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier == args[2],
-          ["targeted", "targeted-front", "native"].contains(args[3]), ["hover", "drag"].contains(args[4]),
+          ["targeted", "focused", "targeted-front", "native"].contains(args[3]), ["hover", "drag"].contains(args[4]),
           let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, 0) as? [[String: Any]],
           let row = rows.first(where: {
               $0[kCGWindowNumber as String] as? Int32 == wid && $0[kCGWindowOwnerPID as String] as? pid_t == pid
@@ -16,7 +16,7 @@ func coordinateProbe(_ args: [String]) {
         return
     }
     let native = args[3] == "native"
-    let foregroundControl = args[3] != "targeted"
+    let foregroundControl = args[3] == "native" || args[3] == "targeted-front"
     let drag = args[4] == "drag"
     let initialFront = NSWorkspace.shared.frontmostApplication?.processIdentifier
     let points = args.dropFirst(6).compactMap { pair -> CGPoint? in
@@ -27,7 +27,8 @@ func coordinateProbe(_ args: [String]) {
     }
     guard points.count == args.count - 6, points.count >= 2, points.count <= 24,
           points.allSatisfy({ bounds.contains($0.applying(.init(translationX: bounds.minX, y: bounds.minY))) }),
-          (foregroundControl ? initialFront == pid : initialFront != nil && initialFront != pid && !app.isActive),
+          (foregroundControl ? initialFront == pid :
+             initialFront != nil && initialFront != pid && (args[3] == "focused" || !app.isActive)),
           CGPreflightPostEventAccess(),
           !CGEventSource.buttonState(.combinedSessionState, button: .left),
           let source = CGEventSource(stateID: native ? .hidSystemState : .privateState),

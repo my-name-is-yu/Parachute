@@ -55,6 +55,8 @@ For predictions, require an independent effect before scoring a route. A success
 
 ## Coordinate-only gestures
 
+Receiver-local activation and key status can change without changing desktop foreground ownership or keyboard destination. In the owned SLPS experiment, `focus` alone made the app active; `focus → key1` also made the target key before any coordinate event. The full sequence opened both tracking scopes with the real pointer already inside and enabled a drag despite `acceptsFirstMouse=false`. This does not virtualize pointer hit-testing, shared getters, or capture. A second app reporting itself active is not evidence of a second input seat. See [focus-record results](COMPATIBILITY.md#receiver-local-focus-records).
+
 | Gesture | State that must agree with the event sequence | Minimal intervention if it does not |
 |---|---|---|
 | Hover | Event coordinates and the receiver's hit-test/inside state. A tracking area or renderer may require pointer-entry/exit and current pointer ownership before moves count. | Deliver at the tracking consumer or supply its receiver-local pointer/inside state. One moved callback or a cursor outline does not prove that all waypoints reached it. |
