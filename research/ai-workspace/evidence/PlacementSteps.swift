@@ -39,7 +39,8 @@ guard let windows = ax(app, kAXWindowsAttribute) as? [AXUIElement],
           var id: UInt32 = 0
           return getID(element, &id) == 0 && id == wid
       }),
-      (ax(window, kAXTitleAttribute) as? String)?.hasPrefix("Parachute Takeover B") == true
+      let title = ax(window, kAXTitleAttribute) as? String,
+      title.hasPrefix("Parachute Takeover B") || title.hasPrefix("Parachute Debugger ")
 else { exit(3) }
 let cid = connection()
 let ids = [NSNumber(value: wid)] as CFArray

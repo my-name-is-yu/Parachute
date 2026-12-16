@@ -21,7 +21,7 @@ canvas{top:120px;background:#dfe}
 const role = new URL(location.href).searchParams.get("role");
 document.title = "Parachute Debugger " + role;
 const emit = (kind, fields={}) => fetch("/page-result",{method:"POST",keepalive:true,
-  body:JSON.stringify({role,kind,focused:document.hasFocus(),...fields})}).catch(()=>{});
+  body:JSON.stringify({role,kind,focused:document.hasFocus(),viewport:[innerWidth,innerHeight],...fields})}).catch(()=>{});
 for (const kind of ["focus","blur","visibilitychange","resize","compositionstart","compositionupdate",
                     "compositionend","keydown","input"]) {
   addEventListener(kind, e=>emit(kind,{value:entry.value,key:e.key,marked:e.data,
@@ -36,6 +36,11 @@ for (const kind of ["mousedown","mousemove","mouseup"])
     emit(kind,{buttons:e.buttons,x:e.offsetX,y:e.offsetY});
   });
 setInterval(()=>{ctx.clearRect(120,0,100,20);ctx.fillText(String(performance.now()),120,12);},125);
+if (role === "M" || role === "F") {
+  ink.style.background = "#ff00ff";
+  ink.style.width = "min(500px, 90vw)";
+  ink.style.height = "min(300px, 80vh)";
+}
 emit("load",{url:location.href,bounds:[screenX,screenY,outerWidth,outerHeight]});
 </script>"""
 

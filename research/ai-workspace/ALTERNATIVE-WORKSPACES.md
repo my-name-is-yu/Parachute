@@ -20,6 +20,24 @@ The bar is unchanged: ordinary apps and work state on one Mac, no physical flash
 
 **Inference and limits.** With the standard warning intact this route does not meet the unchanged-human-screen requirement. Off-physical capture remained live in the sample, but one minimized frame does not show liveness. Distinct encoded frames are not visual equivalence. No fully offscreen measurement without a virtual display succeeded; Chrome constrained the attempted position back onto the physical display. Focus emulation, covered and hidden capture, policy installation, and use with a real work profile or a stock client remain unverified.
 
+### Silent debugger and explicit extension window routing
+
+**Conditions.** Relaunched the same disposable ordinary profile once with `--restore-last-session --silent-debugger-extension-api`; there was no remote-debugging listener. The fixture action and lab `stop` still allow explicit detachment. Start the lab at the restored tabs' original loopback port (the optional second argument). Re-arm from B; for each Chrome-foreground run, clear A on ABC, switch to Japanese, refocus A's field and require an `input` with `composing:true` and marked `か` before dispatch. `capture` runs after B is off the physical display and A has fresh marked text. Use `extensionTab`, then `tabInput` after T loads; the latter focuses only T's fixture field before inserting text via CDP. `minimizedWindow` and `unfocusedWindow` load the fixture's magenta marker; a physical-display stream starts before creation and stays running through AX placement. `PlacementSteps.swift` reads back the new window by native ID; use `pos` and, for the minimized route only, `restore`. For the unfocused route a human click activates the regular Parachute research window while B is already on V.
+
+**Facts — two usable trials per route under these conditions.**
+
+| Route | Result |
+|---|---|
+| CDP attach and input | No warning in either window in the attached snapshots; A stayed at **640×453** with no resize event. B logged one click, drag buttons `1,1,1,0`, exact `x日本語`, and a navigation load in each trial. A committed only on intentional Return. |
+| CDP screencast on V | **22/22** distinct encoded frames in each 2.6 s sample with B fully on Space 42 and A composing. No A blur, keydown, or composition end before Return. |
+| Inactive extension tab | T appeared only in B's tab list and stayed inactive. With its DOM field focused by CDP, T logged exact `日本語` while the page was hidden. A committed only on Return. |
+| Minimized extension window | The API response said `normal` and unfocused; AX then reported minimized. AX accepted a virtual position while the window had no reported Space. No active key/main set request was logged for it before restore; restore produced **both** active set requests and ended A's composition. Despite final Space 42 membership, both restores sampled **on-screen physical-intersecting geometry** during the transition. No marker pixels were detected in 151 and 130 complete physical samples over the respective capture intervals. |
+| Unfocused extension window; Parachute foreground | First nonempty on-screen samples were already on V at `(-1198,112,640,540)`, before the explicit AX position write and before the external AX creation callback in the selected trace. Parachute stayed foreground, Chrome's AX focus stayed on B after creation and parking, and no active key/main set request for the new window was logged. No marker pixels in 91 and 55 complete physical samples. A was not composing: a human click had activated Parachute before dispatch. |
+
+**Inference.** The warning no longer resized A in this launch, and explicit extension window IDs avoided the earlier CDP target routing into A. The minimized route does not preserve A's IME and is not a safe whole-window creation path. The unfocused result warrants testing which state determined the initial display; it does not establish that Parachute foreground alone chooses V.
+
+**Unverified.** No marker in complete samples does not exclude window chrome, a minimized thumbnail, or a transition between samples. The visible positive control detected the same marker in 23 frames. Encoded screencast hashes establish liveness, not visual equivalence. The earlier CDP `Target.createTarget` routes were not repeated with the flag; this run used explicit extension tab and window routing. No marked-text guarantee for Parachute-foreground creation, no physical-Mac or stock-client verification, and no Chrome engine proposal because the native-window gate failed. See [filtered evidence](evidence/silent-debugger.jsonl); raw traces are under `~/.devin-files/parachute-virtual-windows/` and the visually inspected attached screenshots (`silent-attached-confirmed-{1,2}.png`) are in its `debugger.KQlXQI/` subdirectory.
+
 ## Compositor hosting and WindowServer ownership
 
 | Mechanism | Measured or source fact | Does not establish |

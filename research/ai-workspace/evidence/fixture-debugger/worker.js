@@ -8,6 +8,7 @@ async function operate(tab, origin, signal) {
   const target = {tabId: tab.id};
   const send = (method, params = {}) => chrome.debugger.sendCommand(target, method, params);
   let attached = false;
+  let backgroundTab;
   let frames = [];
   const onEvent = (source, method, params) => {
     if (source.tabId !== tab.id || method !== "Page.screencastFrame") return;
@@ -17,6 +18,7 @@ async function operate(tab, origin, signal) {
   chrome.debugger.onEvent.addListener(onEvent);
   const operations = {
     attach: async () => { await chrome.debugger.attach(target, "1.3"); attached = true; },
+    detach: async () => { await chrome.debugger.detach(target); attached = false; },
     click: async () => {
       await mouse("mousePressed", 65, 46, 1);
       await mouse("mouseReleased", 65, 46, 0);
@@ -39,6 +41,35 @@ async function operate(tab, origin, signal) {
     navigate: () => send("Page.navigate", {url:origin + "/trial?role=B&navigated=1"}),
     tab: () => create(false),
     window: () => create(true),
+    extensionTab: async () => {
+      backgroundTab = await chrome.tabs.create({windowId:tab.windowId, active:false, url:origin + "/trial?role=T"});
+      const windows = await chrome.windows.getAll({populate:true});
+      return {requested:tab.windowId, created:backgroundTab.id,
+        windows:windows.map(w => ({id:w.id, focused:w.focused,
+          tabs:w.tabs.map(t=>({id:t.id, active:t.active}))}))};
+    },
+    tabInput: async () => {
+      if (!backgroundTab) throw new Error("No fixture tab created");
+      const child = {tabId:backgroundTab.id};
+      await chrome.debugger.attach(child, "1.3");
+      try {
+        const result = await chrome.debugger.sendCommand(child, "Runtime.evaluate", {
+          expression:`(() => {
+            if (location.href !== ${JSON.stringify(origin + "/trial?role=T")}) return false;
+            const input = document.querySelector("#entry");
+            if (!input) return false;
+            input.focus();
+            return document.activeElement === input;
+          })()`, returnByValue:true
+        });
+        if (!result.result.value) throw new Error("Fixture tab not ready");
+        await chrome.debugger.sendCommand(child, "Input.insertText", {text:"日本語"});
+      } finally {
+        await chrome.debugger.detach(child);
+      }
+    },
+    minimizedWindow: () => createWindow({state:"minimized"}, "M"),
+    unfocusedWindow: () => createWindow({focused:false}, "F"),
     capture: async () => {
       frames = [];
       await send("Page.startScreencast", {format:"png", maxWidth:420, maxHeight:310});
@@ -53,13 +84,20 @@ async function operate(tab, origin, signal) {
   const create = newWindow => send("Target.createTarget", {
     url:origin + "/trial?role=C", newWindow, background:true
   });
+  const createWindow = async (options, role) => {
+    const {id, state, focused, left, top, width, height} = await chrome.windows.create({
+      ...options, url:origin + "/trial?role=" + role
+    });
+    return {id, state, focused, left, top, width, height};
+  };
   try {
     await report(origin, {stage:"ready"});
     for (let i = 0; i < 45 && !signal.aborted; i++) {
       const response = await fetch(origin + "/debugger-next", {signal});
       const op = await response.text();
       if (op === "stop") break;
-      if (!Object.hasOwn(operations, op) || (!attached && op !== "attach")) continue;
+      if (!Object.hasOwn(operations, op)) continue;
+      if (!attached && !["attach", "extensionTab", "tabInput", "minimizedWindow", "unfocusedWindow"].includes(op)) continue;
       try { await report(origin, {op, value:await operations[op]() ?? null}); }
       catch (error) { await report(origin, {op, error:String(error)}); }
     }
