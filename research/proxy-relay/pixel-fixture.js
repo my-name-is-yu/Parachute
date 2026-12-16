@@ -1,7 +1,7 @@
 if (role === "B") {
   const button = element("click");
   for (const child of main.children) {
-    if (child !== button && child.id !== "clock") child.hidden = true;
+    if (child !== button) child.hidden = true;
   }
   const stages = [
     [0.18, 0.23, "#e018a6"],

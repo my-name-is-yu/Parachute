@@ -329,3 +329,26 @@ Setting PID zero **before** posting did not work: HID/session posts with all thr
 Evidence: `.work/agent-warp-{human,pid-zero}-interleaved/` (`sender.log`, `host.log`, `result.json`), `.work/cursor-source-round.log` (GUI and direct-post source classification) and the local `.work/cursor-source-round.m` probe.
 
 The separate flag-off PID regression run in `.work/agent-warp-round-pid-control/` timed out before posting a click (`{"stage":"pixel timeout","step":0}`, status 7). All 19 capture samples found the expected marker but consecutive proxy hashes did not stabilize. This run did not reach the new gate (which is only used for warp routes).
+
+### Flag-off PID regression: fixture clock
+
+The base B fixture updates a visible clock every 83 ms. The plain pixel fixture left the clock visible, unlike the mixed and task fixtures. With video metrics enabled, the sender checks successive hashes of the sampled proxy image, not just the matching button. On the unchanged fixture, step 0 passed after one identical pair, but step 1 timed out with 18/19 marker hits and no identical neighboring hashes (`status: 7`). There were no warp tap startup or delivery records. Hiding only the plain pixel fixture's non-button elements, including the clock, preserved the full-frame stability gate. All three post-fix background PID trials returned `status: 0`, three DOM increments, pixel steps 0–3 and three `ready` stages. A did not blur; marked IME survived in the one trial that established it. The unstable stage on the unchanged fixture was timing-dependent; none of the three post-fix trials failed or needed a retry.
+
+```sh
+python3 run.py .work/pid-clock-hidden-regression pixels --variants regular-generic-video-freshness --routes pid --reps 3 --video-target background
+```
+
+Evidence: `.work/pid-clock-live-repro/` and `.work/pid-clock-hidden-regression/` (`sender.log`, `host.log`, `result.json`, and `stages.jsonl`).
+
+### Browser WebSocket follow-up (normal Chrome 159.0.8154.59, VM)
+
+Used a disposable profile, with the debugging toggle and connection approval operated explicitly by the tester. No extension was installed.
+
+| Trial | Result |
+|---|---|
+| Keep the approved WebSocket open, close the bar manually | A and B viewports went 957 → 901 → 957 CSS px. The same socket returned distinct flattened session IDs for B and C, and concurrent `Runtime.evaluate` calls returned their respective fixture titles after dismissal. |
+| New client process, same running Chrome, first socket already closed | The approval dialog reappeared. The tester canceled it; the handshake did not complete. Earlier evidence also shows a new approval while the first socket is still open. |
+| Restart disposable Chrome with the same profile | The listener came back on port 9222 without toggling again. The connection still prompted; explicit approval allowed attach and detach. |
+| `Target.createTarget` with `background:true,newWindow:false` | The new inactive tab landed in **A**, not B, as verified with `Browser.getWindowForTarget`. Chrome 159's [Target schema](https://github.com/chromium/chromium/blob/159.0.8154.59/third_party/blink/public/devtools_protocol/domains/Target.pdl) has no `windowId` argument for creation; [the Chrome handler](https://github.com/chromium/chromium/blob/159.0.8154.59/chrome/browser/devtools/protocol/target_handler.cc) selects an eligible window in activation order for the chosen profile. Background alone does not satisfy B-only placement. |
+
+Evidence: `.work/ws-round-fixture/` (`multiplex.mjs`, `multiplex.log`, `page.jsonl`, `a-bar.png`, `a-dismissed.png`, `reconnect-prompt.png`, `chrome-restart-prompt.png`, and `chrome-restart-probe.log`). This is a protocol/setup probe, not a proxy executor or a covered-window IME test. No automatic debugger approval or bar dismissal was added. The no-extension catalog, travel and controls paths were not tested.
