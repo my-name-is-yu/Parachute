@@ -527,7 +527,7 @@ static void ComposeJapanese(const Route &sky, CGEventSourceRef source, pid_t pid
                             CGRect box, CGPoint point, void (^whileMarked)() = nil,
                             bool twoStrokes = false, void (^sample)(NSString *) = nil,
                             bool cancel = false, bool hiraganaKey = false, bool observePostDrop = false,
-                            bool kanaTyping = false, bool keepResponder = false) {
+                            bool kanaTyping = false, bool keepResponder = false, NSString *keyboard = nil) {
     TISInputSourceRef previous = TISCopyCurrentKeyboardInputSource();
     if (!previous) {
         Log(@"phase25-ime", @{@"selectionStatus":@(-1)});
@@ -554,20 +554,27 @@ static void ComposeJapanese(const Route &sky, CGEventSourceRef source, pid_t pid
             Send(@"native",sky,source,pid,window,box,type,point,point,point,Now());
             Pump(.08);
         }
+        CGEventSourceRef hid = keyboard ? CGEventSourceCreate(kCGEventSourceStateHIDSystemState) : nullptr;
+        CGEventTapLocation tap = [keyboard containsString:@"-session-"] ? kCGSessionEventTap : kCGHIDEventTap;
+        bool jis = [keyboard containsString:@"-jis-"];
+        CGEventSourceKeyboardType keyboardType = jis ? 42 : 40;
+        if (hid) CGEventSourceSetKeyboardType(hid,keyboardType);
         void (^postKey)(CGKeyCode, CGEventFlags) = ^(CGKeyCode code, CGEventFlags flags) {
             Log(@"phase25-ime-key", @{@"code":@(code), @"front":@(Front()), @"flags":@(flags),
-                @"source":CurrentInputSourceID()});
+                @"source":CurrentInputSourceID(), @"tap":@(tap), @"keyboardType":hid ? @(keyboardType) : NSNull.null});
             for (bool down : {true,false}) {
-                CGEventRef event = CGEventCreateKeyboardEvent(sample ? nullptr : source,code,down);
+                CGEventRef event = CGEventCreateKeyboardEvent(hid ?: (sample ? nullptr : source),code,down);
                 if (event) {
                     if (flags) CGEventSetFlags(event,flags);
-                    CGEventPost(kCGHIDEventTap,event);
+                    if (hid) CGEventSetIntegerValueField(event,kCGKeyboardEventKeyboardType,keyboardType);
+                    CGEventPost(tap,event);
                     CFRelease(event);
                 }
             }
             Pump(.2);
         };
         void (^key)(CGKeyCode) = ^(CGKeyCode code) { postKey(code,0); };
+        if (jis) key(kVK_JIS_Kana);
         if (hiraganaKey) postKey(kVK_ANSI_J,kCGEventFlagMaskControl | kCGEventFlagMaskShift);
         key(kanaTyping ? kVK_ANSI_3 : kVK_ANSI_A);
         if (sample) sample(@"after-a");
@@ -590,6 +597,7 @@ static void ComposeJapanese(const Route &sky, CGEventSourceRef source, pid_t pid
             if (sample || Front() == pid) key(kVK_Return);
             if (sample) sample(@"post-next-return");
         }
+        if (hid) CFRelease(hid);
     }
     OSStatus restore = status ? noErr : TISSelectInputSource(previous);
     OSStatus disable = !enabled && !enableStatus ? TISDisableInputSource(parent) : noErr;
@@ -660,7 +668,8 @@ static void ObservePeerEvent(NSString *kind, NSEvent *event) {
     NSArray<NSURL *> *urls = [sender.draggingPasteboard readObjectsForClasses:@[NSURL.class]
         options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
     BOOL exact = urls.count == 1 && [urls.firstObject.path isEqual:self.path];
-    Log(@"mouse-peer-drop", @{@"exact":@(exact), @"point":XY(sender.draggingLocation)});
+    Log(@"mouse-peer-drop", @{@"exact":@(exact), @"point":XY(sender.draggingLocation),
+        @"pid":@(getpid()), @"active":@(NSApp.isActive), @"key":@(self.window.isKeyWindow)});
     return exact;
 }
 @end
@@ -672,6 +681,7 @@ static int RunMousePeer(NSDictionary *config) {
     CGPoint topLeft = ReadPoint(config[@"point"]), size = ReadPoint(config[@"size"]);
     double top = NSMaxY(NSScreen.screens.firstObject.frame);
     bool capture = [config[@"capture"] boolValue];
+    bool passive = [config[@"passive"] boolValue];
     Class windowClass = capture ? MousePeerWindow.class : NSWindow.class;
     NSWindow *window = [[windowClass alloc] initWithContentRect:NSMakeRect(topLeft.x,top-topLeft.y-size.y,size.x,size.y)
         styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
@@ -680,9 +690,9 @@ static int RunMousePeer(NSDictionary *config) {
     view.capture = capture;
     [view registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     window.contentView = view;
-    [window makeKeyAndOrderFront:nil];
+    if (!passive) [window makeKeyAndOrderFront:nil];
     [window orderFrontRegardless];
-    [NSApp activate];
+    if (!passive) [NSApp activate];
     id monitor = capture ? [NSEvent addLocalMonitorForEventsMatchingMask:
         NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp handler:^NSEvent *(NSEvent *event) {
             ObservePeerEvent(view.captured ? @"mouse-peer-monitor-captured" : @"mouse-peer-monitor",event);
@@ -704,10 +714,10 @@ struct MousePeerProcess {
     ~MousePeerProcess() {
         if (task.running) [task terminate];
     }
-    pid_t start(CGRect box, NSString *path, bool capture) {
+    pid_t start(CGRect box, NSString *path, bool capture, bool passive = false) {
         task = [NSTask new];
         NSDictionary *settings = @{@"point":XY(box.origin), @"size":@[@(box.size.width),@(box.size.height)],
-            @"path":path, @"capture":@(capture)};
+            @"path":path, @"capture":@(capture), @"passive":@(passive)};
         NSData *data = [NSJSONSerialization dataWithJSONObject:settings options:0 error:nil];
         task.executableURL = [NSURL fileURLWithPath:NSProcessInfo.processInfo.arguments.firstObject];
         task.arguments = @[@"--mouse-peer",[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]];
@@ -929,6 +939,14 @@ static bool ReadAXValue(id element, CFStringRef key, AXValueType type, T &output
     id value = element ? ReadAX((__bridge AXUIElementRef)element, key) : nil;
     return value && CFGetTypeID((__bridge CFTypeRef)value) == AXValueGetTypeID() &&
         AXValueGetValue((__bridge AXValueRef)value, type, &output);
+}
+
+static void ObserveCaret(AXObserverRef, AXUIElementRef editor, CFStringRef, void *) {
+    uint64_t observed = Now();
+    CFRange range = {};
+    bool sampled = ReadAXValue((__bridge id)editor,kAXSelectedTextRangeAttribute,kAXValueTypeCFRange,range);
+    Log(@"phase28-caret-notification", @{@"observedNs":@(observed), @"front":@(Front()),
+        @"range":sampled ? @[@(range.location),@(range.length)] : NSNull.null});
 }
 
 static CGRect AXBounds(id element) {
@@ -1155,7 +1173,8 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     bool native = [mode hasSuffix:@"-native"];
     bool overlap = [mode hasSuffix:@"-overlap"];
     bool humanOnly = [mode hasSuffix:@"-human"];
-    bool phase27 = [mode containsString:@"-phase27-"];
+    bool phase28 = [mode containsString:@"-phase28-"];
+    bool phase27 = phase28 || [mode containsString:@"-phase27-"];
     bool phase26 = phase27 || [mode containsString:@"-phase26-"];
     bool phase25 = phase26 || [mode containsString:@"-phase25-"];
     bool timing25 = phase25 && [mode containsString:@"-timing-"];
@@ -1200,6 +1219,10 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     bool scheduled = humanThumb || primed || [mode containsString:@"-after-"];
     NSString *destination = config[@"fileDestination"];
     NSString *path = config[@"proxyFile"];
+    bool passiveDrop = phase28 && [mode containsString:@"-passive-"];
+    NSString *releaseToken = phase28 && [mode containsString:@"-release-"]
+        ? [[mode componentsSeparatedByString:@"-release-"].lastObject componentsSeparatedByString:@"-"].firstObject : nil;
+    int releaseOffset = (int)[[releaseToken substringFromIndex:1] intValue] * ([releaseToken hasPrefix:@"m"] ? -1 : 1);
     NSDictionary *page = config[@"page"];
     CGPoint hover = ReadPoint(page[@"start"]), next = ReadPoint(page[@"recovery"]), target = ReadPoint(page[@"fileDrop"]);
     hover.x += origin.x; hover.y += origin.y;
@@ -1243,7 +1266,21 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
         chromeWID = destWID = WID(row);
         destPID = chromePID;
     }
-    if (![destination isEqual:@"chrome"] && !sameApp) {
+    if (passiveDrop) {
+        destBox = CGRectMake(720,65,495,350);
+        destPID = mouseReceiver.start(destBox,path,false,true);
+        NSDictionary *receiver = nil;
+        for (int i = 0; destPID && i < 30 && !receiver; ++i) {
+            for (NSDictionary *row in CFBridgingRelease(CGWindowListCopyWindowInfo(
+                    kCGWindowListOptionOnScreenOnly,kCGNullWindowID)))
+                if ([row[(__bridge NSString *)kCGWindowOwnerPID] intValue] == destPID &&
+                    CGRectEqualToRect(Bounds(row),destBox)) { receiver = row; break; }
+            if (!receiver) Pump(.08);
+        }
+        if (!receiver) { Log(@"phase28-passive-gate"); return false; }
+        destWID = WID(receiver);
+        target = CGPointMake(CGRectGetMidX(destBox),CGRectGetMidY(destBox));
+    } else if (![destination isEqual:@"chrome"] && !sameApp) {
         bool text = [destination isEqual:@"text"];
         id window = text
             ? DisposableWindow(@"com.apple.TextEdit", config[@"destinationTitle"], destPID,
@@ -1460,6 +1497,17 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
         Log(@"phase26-marked-ax", @{@"phase":stage, @"attrs":attrs});
     };
     if (!phase26 || (!humanEditor && ![mode containsString:@"-owned-"])) sampleMarked = nil;
+    AXObserverRef caretObserver = nullptr;
+    if (releaseToken && humanEditor) {
+        auto status = AXObserverCreate(chromePID,ObserveCaret,&caretObserver);
+        if (!status) {
+            status = AXObserverAddNotification(caretObserver,(__bridge AXUIElementRef)humanEditor,
+                kAXSelectedTextChangedNotification,nullptr);
+            if (!status) CFRunLoopAddSource(CFRunLoopGetMain(),AXObserverGetRunLoopSource(caretObserver),
+                kCFRunLoopCommonModes);
+        }
+        Log(@"phase28-caret-observer", @{@"status":@(status)});
+    }
     void (^drive)(NSInteger, NSInteger) = ^(NSInteger sequence, NSInteger mouseNumber) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
             CGPoint last = ai, home = parked;
@@ -1732,6 +1780,22 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
                             });
                             CFRunLoopWakeUp(CFRunLoopGetMain());
                         } else {
+                            if (releaseToken && step == 10) {
+                                dispatch_group_enter(gestures);
+                                dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW,(125+releaseOffset)*NSEC_PER_MSEC);
+                                dispatch_after(deadline,queue,^{
+                                    uint64_t sent = Now();
+                                    pid_t front = Front();
+                                    Send(@"native",*route,source,chromePID,chromeWID,chromeBox,
+                                        kCGEventLeftMouseDown,next,next,next,sent);
+                                    Log(@"phase28-next-down", @{@"sendNs":@(sent), @"offsetMs":@(releaseOffset),
+                                        @"frontBefore":@(front), @"point":XY(next)});
+                                    usleep(85000);
+                                    Send(@"native",*route,source,chromePID,chromeWID,chromeBox,
+                                        kCGEventLeftMouseUp,next,next,next,Now());
+                                    dispatch_group_leave(gestures);
+                                });
+                            }
                             double f = fmin(1,(step-1)/7.0);
                             feed(number,step,CGPointMake(round(ai.x+12+(target.x-ai.x-12)*f),
                                                       round(ai.y+(target.y-ai.y)*f)),release);
@@ -1747,7 +1811,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
                         Pump(twoStrokes25 ? 3.65 : .22);
                         sampleHuman(@"before-return",0);
                     },twoStrokes25,sampleMarked,[mode containsString:@"-cancel-"],
-                    [mode containsString:@"-kana-"],false,phase27,[mode containsString:@"-owned-"]);
+                    [mode containsString:@"-kana-"],false,phase27,[mode containsString:@"-owned-"],phase28 ? mode : nil);
                 sampleHuman(@"after-ime",0);
             } else dispatch_group_async(gestures,queue,^{
                 CGPoint home = parked;
@@ -1840,12 +1904,13 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
         Log(@"proxy-file-next", @{@"handled":@(view.count == prior+1)});
     }
     bool nextAllowed = finished && (phase26 || Front() == chromePID);
-    if ((humanOnly || overlap) && (!peer || separatePeer)) {
+    if (!releaseToken && (humanOnly || overlap) && (!peer || separatePeer)) {
         if (delegate.sampleFront) delegate.sampleFront(@"before-next");
         Log(@"proxy-file-human-next", @{@"dispatched":@(nextAllowed),
             @"frontPID":@(Front()), @"chromePID":@(chromePID), @"shared":ButtonSample()});
     }
-    if ((humanOnly || overlap) && (!peer || separatePeer) && nextAllowed) {
+    if (releaseToken) sampleHuman(@"next",0);
+    if (!releaseToken && (humanOnly || overlap) && (!peer || separatePeer) && nextAllowed) {
         for (CGEventType type : {kCGEventMouseMoved,kCGEventLeftMouseDown,kCGEventLeftMouseUp}) {
             Send(@"native",sky,source,chromePID,chromeWID,chromeBox,type,next,next,next,Now());
             Pump(.085);
@@ -1862,6 +1927,10 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
         if (button) AXUIElementPerformAction((__bridge AXUIElementRef)button,kAXPressAction);
     }
     if (phase20 || phase21 || finderWindow) CGEventSourceSetUserData(source,0);
+    if (caretObserver) {
+        CFRunLoopRemoveSource(CFRunLoopGetMain(),AXObserverGetRunLoopSource(caretObserver),kCFRunLoopCommonModes);
+        CFRelease(caretObserver);
+    }
     if (activation) [workspace removeObserver:activation];
     bool healthy = finished && (humanOnly || logicalOnly || sameThumb || ordinary25 ||
         (separatePeer ? peerTask.processIdentifier > 0 && !peerTask.running && peerTask.terminationStatus == 0 :

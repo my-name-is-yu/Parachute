@@ -50,4 +50,10 @@
 
 **前面化の要求元（Phase 27）：** Chromium スナップショットで到達したコピー受理コールバック 2/2 は、コールバック内で Chromium 自身から `activateIgnoringOtherApps:` を呼んだ。前面 PID の通知は呼び出し開始から 12–13 ms 後、受け手の AppKit の key 通知はさらに後。拒否対照 3/3 に同じ呼び出しはなかった。独立した WindowServer 側の要求の有無と、未改造 Chrome への受理済みドロップの前面化防止は未確認。
 
+**通常の座標操作（Phase 28）：** 既測の B1 では、A の選択終了と次のクリックは Chrome・TextEdit 各 12/12。Chrome の DOM ボタン状態は 131/131 正しかった。一方、B の論理ボタン保持中に共有状態が全て「解放」と読めたサンプルは Chrome で 3/120、TextEdit で 4/120。B の座標だけでなく、押下・解放・キャプチャとクリック／ホバーの履歴も A から分ける。任意のアプリ・物理入力やダブルクリックまで確認した結果ではない。
+
+**IME（Phase 28）：** HID system state とキーボード種別を指定。所有 NSTextView で正確な marked 更新・確定・次文字まで確認できたのは HID/ANSI 0/3、HID/JIS 1/3、session/ANSI 1/3、session/JIS 2/3。合成入力で変換に入る事例はあるが、3/3 の単独対照を満たさないため未判定。未改造アプリおよび B1/B2 との比較は実機の単独対照を通過するまで保留（[手順](REAL-MAC-CHECKLIST.md#japanese-ime-physical-baseline-gate)）。
+
+**OS DnD は別枠（Phase 28）：** Chrome へのコピーと A の次の押下の TextEdit PID tap 到達は各 21/21。A の caret 移動は B 解放基準で −100 / −30 / 0 / +10 / +30 / +60 / +150 ms の順に 0 / 0 / 1 / 2 / 0 / 0 / 0（各 3 回）。成功は押下到達 → Chrome 前面化 → caret 通知、前面化後に到達した 10 回は TextEdit を前面に戻したが caret は 0/10。別 PID の非アクティブな所有 AppKit 受け手では正確なコピー・A の前面維持・次の caret 移動が各 3/3。別 PID へのコピーが必ず前面化を伴うわけではなく、Chrome へのコピーを同じ方法で保護できることも未確認。
+
 **未解決：** 他の OS ビルド・配布署名、Finder と二重 OS ドラッグの再現性、実機のトラックパッド／マウス、Retina とディスプレイ境界、一般の IME と tooltip の連続性、stock Skydive との共存。実機では純正 Skydive を観察するだけで、停止経路には触れない。[比較・再現](COMPARISON.md) · [設計](ARCHITECTURE.md) · [実機チェックリスト](REAL-MAC-CHECKLIST.md)

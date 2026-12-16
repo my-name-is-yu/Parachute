@@ -26,7 +26,9 @@ static void Emit(NSString *kind, NSDictionary *fields) {
 @implementation TextSurface
 - (void)keyDown:(NSEvent *)event {
     if (self.checkIME) Emit(@"appkit-key", @{@"code":@(event.keyCode),
-        @"source":self.inputContext.selectedKeyboardInputSource ?: @""});
+        @"source":self.inputContext.selectedKeyboardInputSource ?: @"",
+        @"keyboardType":@(event.CGEvent ? CGEventGetIntegerValueField(event.CGEvent,kCGKeyboardEventKeyboardType) : -1),
+        @"keyWindow":@(self.window.isKeyWindow), @"firstResponder":@(self.window.firstResponder == self)});
     [super keyDown:event];
 }
 - (void)setMarkedText:(id)text selectedRange:(NSRange)selection replacementRange:(NSRange)replacement {

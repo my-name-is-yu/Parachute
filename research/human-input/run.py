@@ -114,6 +114,16 @@ PHASE27_SHARED_MODES = tuple(f"compare-proxy-file-text-phase27-input-timing-text
 PHASE27_MODES = tuple(f"compare-proxy-file-chrome-phase27-input-timing-text-human-compose-two-{arm}"
                       for arm in ("solo-selection-human", "local-selection-overlap", "os-selection-overlap"))
 COMPARISON_MODES += (*PHASE27_MODES, *PHASE27_DROP_MODES, *PHASE27_SHARED_MODES, PHASE27_REFERENCE)
+PHASE28_IME = tuple(
+    f"compare-proxy-file-chrome-phase28-input-timing-compose-two-owned-{tap}-{layout}-selection-human"
+    for tap in ("hid", "session") for layout in ("ansi", "jis")
+)
+PHASE28_DROP = "compare-proxy-file-chrome-phase28-input-timing-text-human-os-early-passive-ax-selection-overlap"
+PHASE28_RELEASE = tuple(
+    f"compare-proxy-file-chrome-phase28-input-timing-text-human-os-early-release-{offset}-selection-overlap"
+    for offset in ("m100", "m30", "p0", "p10", "p30", "p60", "p150")
+)
+COMPARISON_MODES += (*PHASE28_IME, PHASE28_DROP, *PHASE28_RELEASE)
 COMPARISON_MODES += (
     "compare-proxy-file-text-phase22-input-separate-peer-solo",
     "compare-proxy-file-text-phase22-input-separate-peer-primed-selection-overlap",
@@ -797,7 +807,8 @@ def main():
     if args.source_state is not None and not all(mode in ("sky", "sky-dual", "sky-hover-dual") for mode in args.modes):
         parser.error("--source-state requires SkyLight control modes")
     fixture_modes = {"shim-click-hit", "shim-hover-hit", "shim-click", "shim-hover", "shim-click-post", "shim-hover-post"}
-    reference_ime = {PHASE27_REFERENCE, "compare-proxy-file-chrome-phase26-input-timing-compose-two-owned-selection-human"}
+    reference_ime = {PHASE27_REFERENCE, *PHASE28_IME,
+                     "compare-proxy-file-chrome-phase26-input-timing-compose-two-owned-selection-human"}
     if bool(reference_ime.intersection(args.modes)) != (args.text_widget == "ime"):
         parser.error("The IME reference requires the owned IME text widget")
     if args.text_widget == "ime":

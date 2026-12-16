@@ -756,6 +756,66 @@ python3 -B drag_lldb.py --method session-start --runs 3 --modes "$m-selection-ov
   --output .work/phase27/reproduce-proxy.jsonl
 ```
 
+## Phase 28: input history and release timing
+
+### Ordinary B: keep the logical button separate from shared state
+
+Reuse the Phase 25 synthetic timing cells: A starts about −100, +35, +70 or +205 ms from B's onset, three repetitions each, with A solo as control. B processes its own down/move/up directly in the owned view and does not start CoreDrag. A's initial press and final selection succeeded in Chrome and the final selection succeeded in TextEdit **12/12** per app; Chrome matched the full trajectory **11/12**, TextEdit's first sampled caret **11/12**, and the subsequent human click succeeded **12/12** per app. The Phase 26 six-run solo controls did not reproduce either intermediate discrepancy, but the TextEdit discrepancy preceded arrival of a delayed down, and the Chrome intermediate events were almost simultaneous.
+
+| Metric, re-read from Phase 25 | Chrome | TextEdit |
+|---|---:|---:|
+| A global button samples agree with the last A event posted, B1 | 132/132 | 130/132 |
+| Same, A solo | 33/33 | 33/33 |
+| B logically held, but all four shared reads report released | 3/120 | 4/120 |
+| Chrome DOM button mask between first in-page down and up | 131/131 (solo 33/33) | Not exposed |
+
+Shared reads are `NSEvent.pressedMouseButtons`, combined-session and HID-system `CGEventSourceButtonState`, and `SLEventSourceButtonState` combined. The seven false releases for B are all in late-A trials; six precede A's down post and the seventh precedes its late arrival. Conversely, they can report A's hold while B is using its private button state. TextEdit's two A-side disagreements were in the same late run: the probes sampled just before the corresponding down and up reached the PID tap. These are reads from the proxy, not hooks in unmodified TextEdit. Matching trajectory does not make a shared button read valid for B.
+
+**Implementation boundary:** Maintain per-actor logical down/up, button ownership and capture owner through release; derive B's next move and release from B's stored location and capture target, not the shared cursor or button query. Maintain per-actor click sequence/count and hover/last-hit tracking through the last consumer of each; the fixture fixes click count and does not establish concurrent native double-click, arbitrary capture, or system tooltip behavior. Preserve A's native last position, tracking and focus rather than overwriting them for B. The B1 measurements protect arrival, accepted selection, release and the tested next click for the tested timing range. They do not prove arbitrary start time across all applications or physical inputs, and do not cover IME.
+
+### Owned IME gate
+
+All four cells used a HID-system-state event source, explicit keyboard type field, and Japanese Kana selected before posting. ANSI used type `40` and keys `3 E Return 4 Return`; JIS used type `42` and first sent `kVK_JIS_Kana` (the shared letter/digit positions have the same virtual keycodes). All **60/60** reported composing-key downs reached the owning view with the expected type, Kana source, key window and first responder. The JIS mode key is not included in that recipient key-down count; on failed JIS runs the view separately recorded a leading space insertion.
+
+| Posting tap | ANSI full marked → commit → next character | JIS full marked → commit → next character |
+|---|---:|---:|
+| HID | 0/3 | 1/3 |
+| Session | 1/3 | 2/3 |
+
+The four successful runs recorded three marked updates and committed `あい`, then `あいう`. This disproves a blanket claim that synthesized keys cannot reach the IME; no route met the **3/3** gate. JIS also sends an extra Kana mode key, so this comparison does not isolate the keyboard type's effect from that key. Stock solo and the B1/B2 IME matrix were not rerun. IME remains undetermined; see the [physical baseline procedure](REAL-MAC-CHECKLIST.md#japanese-ime-physical-baseline-gate). Raw: `.work/phase28/ime.jsonl`; modes `PHASE28_IME`, `--target text --text-widget ime --runs 3`.
+
+### Native DnD: accepted-copy release race
+
+A begins the same early TextEdit selection and B takes the same route to the Chrome file well. The only scheduled change is the time of A's next press (and corresponding release 85 ms later). Time zero is the proxy's logged B release feed, not the completion callback. No A input is held and there is no focus repair. Match the second down by tagged TextEdit PID tap and click location, then compare workspace foreground notifications and AX selection-change notifications/readback. Stock TextEdit's private `mouseDown:` is not instrumented: the caret is positive evidence of an in-app action, but an unchanged selection cannot tell us which private handler ran.
+
+| Scheduled A down (ms) | Observed at TextEdit PID tap (ms from B feed) | Exact Chrome copy | Tap before Chrome foreground notification | TextEdit reactivates after next down | A caret `[4,0]` |
+|---:|---:|---:|---:|---:|---:|
+| −100 | −100.5 to −93.7 | 3/3 | 3/3 | 0/3 | 0/3 |
+| −30 | −31.2 to −20.1 | 3/3 | 3/3 | 0/3 | 0/3 |
+| 0 | +1.9 to +6.7 | 3/3 | 3/3 | 0/3 | 1/3 |
+| +10 | +8.7 to +25.1 | 3/3 | 2/3 | 1/3 | 2/3 |
+| +30 | +32.5 to +44.3 | 3/3 | 0/3 | 3/3 | 0/3 |
+| +60 | +59.9 to +71.4 | 3/3 | 0/3 | 3/3 | 0/3 |
+| +150 | +153.3 to +164.7 | 3/3 | 0/3 | 3/3 | 0/3 |
+
+Chrome copied and became foreground **21/21**, with foreground notification **3.8–22.7 ms** after the release feed. A's next down reached the TextEdit PID tap **21/21**. All three caret successes had the order **release feed → TextEdit PID tap → Chrome foreground notification → AX reports caret**, with caret notifications **98–110 ms** after the feed while Chrome was still frontmost. Eight other downs that reached the tap before Chrome's foreground notification did not move the caret, including all six pre-release downs. All **10/10** downs that arrived after Chrome's foreground notification yielded TextEdit reactivation but **0/10** caret moves. Consequently neither PID arrival, foreground at the first sample, nor reactivation guarantees acceptance or action. Do not use the measured race as a timing workaround.
+
+**Different-PID passive destination:** The owned AppKit receiver registered for file URLs and returned copy on an exact URL match without becoming key or calling activation at setup or acceptance. It accepted the exact path **3/3** while internally inactive and non-key; TextEdit stayed foreground at every sample and its next down reached the PID tap and moved the caret **3/3**. This rules out a requirement to activate on every cross-PID native copy. It is a destination control at the normal follow-up time, not proof that stock Chrome can accept without activation or that every timing works against the passive receiver. No stock non-Chromium destination was added. Reused Phase 27 controls: a second TextEdit document accepted **3/3** with caret preserved **3/3**; cross-PID Chrome plus post-hoc re-front had exact drops **3/3** and caret **0/3**.
+
+Raw timeline and controls: `.work/phase28/release.jsonl`.
+
+Reproduce:
+
+```sh
+p=compare-proxy-file-chrome-phase28-input-timing-text-human-os-early
+python3 -B run.py --runs 3 --modes \
+  "$p-release-m100-selection-overlap" "$p-release-m30-selection-overlap" \
+  "$p-release-p0-selection-overlap" "$p-release-p10-selection-overlap" \
+  "$p-release-p30-selection-overlap" "$p-release-p60-selection-overlap" \
+  "$p-release-p150-selection-overlap" "$p-passive-ax-selection-overlap" \
+  --output .work/phase28/reproduce-release.jsonl
+```
+
 ## Still open
 
 - Finder's in-app drag events, TextEdit's incoming-drop callbacks, TextEdit hover, selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. Native thumb tests and Chrome's explicit DOM pointer capture are distinct tests, not proof of arbitrary OS capture.
