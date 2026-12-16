@@ -673,6 +673,39 @@ In the TextEdit two-stroke IME comparison, the exact final AX suffix あいう a
 - **OS inter-app DnD:** The no-warp source driver preserves a B logical button, but creating the OS session can still cause A's private key loss before B motion. In both stock apps the late initial action failed despite many exact B drops. Do not put ordinary B actions onto this path. Keep OS DnD an explicit separate operation; deferral serializes the OS work, and delayed re-key restores state after loss. Neither is a solution for a human who may press at any instant. The exact sender and continuous OS DnD avoidance remain open.
 - **Reproduce the extensions:** Run `python3 -B run.py --runs 3 --modes <modes> --output <fresh.jsonl>` serially from this directory. Use `PHASE25_FOLLOWUP_MODES` in `run.py`: `compose-two` with A in Chrome (`two-chrome.jsonl`) or TextEdit (`two-text.jsonl`), and the nine `text-human` non-compose cells (`timing-text.jsonl`). Raw outputs are in `.work/phase25/`; compare `phase25-ime-key` against fixture `ime` receipt and B release, and `phase25-text-human` against the TextEdit solo caret/range and text.
 
+## Phase 26: stock TextEdit follow-up and ordinary-B variance
+
+| Metric | Solo (Phase 26) | Ordinary B (Phase 25 timing cells) |
+|---|---:|---:|
+| Chrome full matched trajectory | 6/6 | 11/12 |
+| Chrome exact selection on release | 6/6 | 12/12 |
+| TextEdit first sampled caret at offset 4 | 6/6 | 11/12 |
+| TextEdit exact selection on release | 6/6 | 12/12 |
+
+The missing Chrome point was step 6 (screen x=654) in local-inside trial 1. It reached the Chrome PID tap, but steps 6 and 7 appeared there only 0.17 ms apart after a delay; only step 7 matched the page stream. That is consistent with coalescing downstream of the tap, not proof of which layer coalesced it. In TextEdit local-late trial 3, the first AX caret read was at +62 ms and the down reached the PID tap at +166 ms, versus +0.1–22 ms in the six solo trials. The read therefore preceded event delivery; the next AX sample and the release showed the expected selection progression. Neither outlier caused an endpoint failure. Neither was reproduced in six solo trials, but 0/6 versus 1/12 is too little evidence to attribute the delay or coalescing to B.
+
+To reproduce the six-run comparison, run `python3 -B run.py --runs 6 --modes compare-proxy-file-text-phase26-input-timing-solo-selection-human compare-proxy-file-chrome-phase25-input-timing-text-human-solo-selection-human --output .work/phase26/variance-fresh.jsonl`. The original runs are in `.work/phase26/variance.jsonl`, with overlap traces in `.work/phase25/timing-stock.jsonl` and `.work/phase25/timing-text.jsonl`.
+
+### Chrome drop and the next TextEdit action
+
+| OS drop condition | Trusted exact Chrome drop | Chrome activation at release | Next TextEdit click reaches PID tap | Next AX caret collapses to offset 4 | TextEdit receives literal `a\n` |
+|---|---:|---:|---:|---:|---:|
+| Copy | 3/3 | 3/3 | 3/3 | 0/3 | 3/3 |
+| Copy, cancel/fail return animation disabled | 3/3 | 3/3 | 3/3 | 0/3 | 3/3 |
+| Same route, source advertises no operation | 0/3 | 0/3 | 3/3 | 3/3 | 3/3 |
+
+TextEdit was frontmost before and at `willBegin` and at every sampled motion/release feed. With copy enabled, Chrome activation was reported 4–69 ms after B's release feed and 14–64 ms **before** the source ended log; Chrome was still foreground just before A's next click. Chrome was ordered above TextEdit by the pre-next sample; one normal-copy trial was still ordered the other way at the ended sample despite Chrome already being frontmost. The next native down reached TextEdit's PID tap at the intended point (the HID route does not force a destination window). TextEdit reactivated 181–219 ms after the pre-next log in the copy arms, but the AX selection remained `[4,11]`, not the intended caret `[4,0]`. The subsequent click near the document end and keyboard posts produced literal `a\n` in all nine trials, not a Japanese IME pass.
+
+Advertising no operation kept TextEdit foreground through the same route, but lost the drop. This and the release timing tie the switch to the accepted-copy path in this fixture, not to drag start, motion, or the cancel/fail animation. They do not identify whether CoreDrag or Chrome requests activation. An earlier negative control aimed at non-fixture Chrome content: despite no exact fixture drop, the source reported copy and Chrome activated 3/3, so it was not a rejected drop. No successful non-activating copy or continuous-focus workaround was demonstrated. This phase did not measure private key state.
+
+Reproduce with the three non-compose `-os-early-` TextEdit A modes in `PHASE26_MODES`, `--runs 3`; logs: `.work/phase26/final-front.jsonl` and exploratory `front.jsonl`. Compare `proxy-file-input`, `phase26-front`, `phase26-activation`, `proxy-drag-ended`, tap 2 and `phase25-text-human`.
+
+### Stock TextEdit IME baseline remains blocked
+
+All 60 solo AX queries per attribute returned `-25205` (unsupported): `AXMarkedTextRange`, `AXMarkedTextMarkerRange`, and `AXSelectedTextMarkerRange`. The complete `あいう` **AX suffix** occurred in 1/3 private-source and 1/3 default-source solo trials; the other trials produced literal Latin text and newlines. The additional Control–Shift–J shortcut produced no appended text in 3/3. Escape/retype was not a valid marked-text witness: it failed to remove the first glyph even in the trial that received Japanese. None of these AX values establishes a commit boundary. The owned `NSTextView` logs its `setMarkedText`, `insertText`, and `unmarkText` callbacks, but both reference attempts stopped at the on-screen-window setup gate (missing window, status 3 in all six attempts); no callbacks were captured. Without a 3/3 verified solo baseline, the stock TextEdit two-stroke B1/B2 IME comparison was not run.
+
+The TextEdit solo modes are the `compose-two*-solo` and `compose-cancel-solo` arms in `PHASE26_MODES`; raw logs: `.work/phase26/ime-solo.jsonl`, `ime-solo-native-source.jsonl`, and `final-kana.jsonl`. The default-source version is the current harness. The reference mode is `compare-proxy-file-chrome-phase26-input-timing-compose-two-owned-selection-human` with `--target text --text-widget ime --runs 3`; failed attempts are `owned-ime.jsonl` and `final-owned.jsonl`.
+
 ## Still open
 
 - Finder's in-app drag events, TextEdit's incoming-drop callbacks, TextEdit hover, selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. Native thumb tests and Chrome's explicit DOM pointer capture are distinct tests, not proof of arbitrary OS capture.

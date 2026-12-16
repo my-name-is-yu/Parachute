@@ -141,24 +141,28 @@ static BOOL OnDisplay(NSWindow *window, CGDirectDisplayID did) {
 
 @interface ProxyDrag : NSObject <NSDraggingSource, NSFilePromiseProviderDelegate>
 @property BOOL ended;
+@property BOOL reject;
+@property (copy) void (^sampleFront)(NSString *);
 @property NSDragOperation operation;
 @property (copy) NSString *promisePath;
 @property (copy) void (^onEnd)(void);
 @end
 @implementation ProxyDrag
 - (void)draggingSession:(NSDraggingSession *)session willBeginAtPoint:(NSPoint)point {
+    if (self.sampleFront) self.sampleFront(@"will-begin");
     Log(@"proxy-drag-will-begin", @{@"pid":@(getpid()), @"point":XY(point)});
 }
 - (void)draggingSession:(NSDraggingSession *)session movedToPoint:(NSPoint)point {
     Log(@"proxy-drag-moved", @{@"pid":@(getpid()), @"point":XY(point)});
 }
 - (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
-    return NSDragOperationCopy;
+    return self.reject ? NSDragOperationNone : NSDragOperationCopy;
 }
 - (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)point operation:(NSDragOperation)operation {
     self.ended = YES;
     self.operation = operation;
     if (self.onEnd) self.onEnd();
+    if (self.sampleFront) self.sampleFront(@"ended");
     Log(@"proxy-drag-ended", @{@"pid":@(getpid()), @"point":XY(point), @"operation":@(operation)});
 }
 - (NSString *)filePromiseProvider:(NSFilePromiseProvider *)provider fileNameForType:(NSString *)type {
@@ -513,11 +517,18 @@ static TISInputSourceRef CopyInputSource(NSString *identifier) {
 
 static void ComposeJapanese(const Route &sky, CGEventSourceRef source, pid_t pid, CGWindowID window,
                             CGRect box, CGPoint point, void (^whileMarked)() = nil,
-                            bool twoStrokes = false) {
+                            bool twoStrokes = false, void (^sample)(NSString *) = nil,
+                            bool cancel = false, bool hiraganaKey = false, bool observePostDrop = false) {
     TISInputSourceRef previous = TISCopyCurrentKeyboardInputSource();
     if (!previous) {
         Log(@"phase25-ime", @{@"selectionStatus":@(-1)});
         return;
+    }
+    if (sample && (observePostDrop || Front() == pid)) {
+        for (CGEventType type : {kCGEventMouseMoved,kCGEventLeftMouseDown,kCGEventLeftMouseUp}) {
+            Send(@"native",sky,source,pid,window,box,type,point,point,point,Now());
+            Pump(.08);
+        }
     }
     NSString *parentID = @"com.apple.inputmethod.Kotoeri.RomajiTyping";
     TISInputSourceRef parent = CopyInputSource(parentID);
@@ -525,36 +536,50 @@ static void ComposeJapanese(const Route &sky, CGEventSourceRef source, pid_t pid
     OSStatus enableStatus = parent ? (enabled ? noErr : TISEnableInputSource(parent)) : paramErr;
     TISInputSourceRef japanese = enableStatus ? nullptr : CopyInputSource([parentID stringByAppendingString:@".Japanese"]);
     OSStatus status = japanese ? TISSelectInputSource(japanese) : paramErr;
-    Pump(.22);
+    Pump(sample ? .55 : .22);
     TISInputSourceRef current = TISCopyCurrentKeyboardInputSource();
     NSString *active = current ? (__bridge NSString *)TISGetInputSourceProperty(current,kTISPropertyInputSourceID) : nil;
     Log(@"phase25-ime", @{@"enableStatus":@(enableStatus), @"selectionStatus":@(status),
         @"front":@(Front()), @"source":active ?: @""});
-    if (!status && Front() == pid) {
-        for (CGEventType type : {kCGEventMouseMoved,kCGEventLeftMouseDown,kCGEventLeftMouseUp}) {
+    if (!status && (observePostDrop || Front() == pid)) {
+        if (!sample) for (CGEventType type : {kCGEventMouseMoved,kCGEventLeftMouseDown,kCGEventLeftMouseUp}) {
             Send(@"native",sky,source,pid,window,box,type,point,point,point,Now());
             Pump(.08);
         }
-        void (^key)(CGKeyCode) = ^(CGKeyCode code) {
-            Log(@"phase25-ime-key", @{@"code":@(code), @"front":@(Front())});
+        void (^postKey)(CGKeyCode, CGEventFlags) = ^(CGKeyCode code, CGEventFlags flags) {
+            Log(@"phase25-ime-key", @{@"code":@(code), @"front":@(Front()), @"flags":@(flags)});
             for (bool down : {true,false}) {
-                CGEventRef event = CGEventCreateKeyboardEvent(source,code,down);
+                CGEventRef event = CGEventCreateKeyboardEvent(sample ? nullptr : source,code,down);
                 if (event) {
+                    if (flags) CGEventSetFlags(event,flags);
                     CGEventPost(kCGHIDEventTap,event);
                     CFRelease(event);
                 }
             }
             Pump(.2);
         };
+        void (^key)(CGKeyCode) = ^(CGKeyCode code) { postKey(code,0); };
+        if (hiraganaKey) postKey(kVK_ANSI_J,kCGEventFlagMaskControl | kCGEventFlagMaskShift);
         key(kVK_ANSI_A);
+        if (sample) sample(@"after-a");
+        if (cancel) {
+            key(kVK_Escape);
+            sample(@"after-escape");
+            key(kVK_ANSI_A);
+            sample(@"after-retype");
+        }
         if (whileMarked) {
             whileMarked();
-            if (Front() == pid) key(kVK_ANSI_I);
+            if (sample || Front() == pid) key(kVK_ANSI_I);
         }
-        if (Front() == pid) key(kVK_Return);
-        if (twoStrokes && Front() == pid) {
+        if (sample) sample(@"pre-return");
+        if (sample || Front() == pid) key(kVK_Return);
+        if (sample) sample(@"post-return");
+        if (twoStrokes && (sample || Front() == pid)) {
             key(kVK_ANSI_U);
-            if (Front() == pid) key(kVK_Return);
+            if (sample) sample(@"after-u");
+            if (sample || Front() == pid) key(kVK_Return);
+            if (sample) sample(@"post-next-return");
         }
     }
     if (current) CFRelease(current);
@@ -1110,7 +1135,8 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     bool native = [mode hasSuffix:@"-native"];
     bool overlap = [mode hasSuffix:@"-overlap"];
     bool humanOnly = [mode hasSuffix:@"-human"];
-    bool phase25 = [mode containsString:@"-phase25-"];
+    bool phase26 = [mode containsString:@"-phase26-"];
+    bool phase25 = phase26 || [mode containsString:@"-phase25-"];
     bool timing25 = phase25 && [mode containsString:@"-timing-"];
     bool imeContinuity25 = timing25 && [mode containsString:@"-compose-"];
     bool twoStrokes25 = imeContinuity25 && [mode containsString:@"-two-"];
@@ -1295,6 +1321,17 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     }
     ProxyDrag *delegate = [ProxyDrag new];
     dispatch_semaphore_t started25 = dispatch_semaphore_create(0);
+    delegate.reject = phase26 && [mode containsString:@"-reject-"];
+    if (phase26) delegate.sampleFront = ^(NSString *stage) {
+        NSMutableArray *order = [NSMutableArray array];
+        for (NSDictionary *row in CFBridgingRelease(CGWindowListCopyWindowInfo(
+                kCGWindowListOptionOnScreenOnly,kCGNullWindowID))) {
+            CGWindowID wid = WID(row);
+            if (wid == chromeWID || wid == destWID) [order addObject:@(wid)];
+        }
+        Log(@"phase26-front", @{@"phase":stage, @"front":@(Front()), @"humanPID":@(chromePID),
+            @"destinationPID":@(destPID), @"humanWindow":@(chromeWID), @"destinationWindow":@(destWID), @"order":order});
+    };
     FinderFileTrace finderTrace{};
     if (finderWindow && phase21) finderTrace.start(path);
     DragEventTrace eventTrace;
@@ -1303,9 +1340,16 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
         eventTrace.start(finderWindow ? destPID : chromePID);
     }
     if (promise) delegate.promisePath = path;
+    NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+    id activation = phase26 ? [workspace addObserverForName:NSWorkspaceDidActivateApplicationNotification
+        object:nil queue:nil usingBlock:^(NSNotification *note) {
+            NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+            Log(@"phase26-activation", @{@"pid":@(app.processIdentifier), @"bundle":app.bundleIdentifier ?: @""});
+        }] : nil;
     CoreDragMotion coreMotion;
     if ((core || input) && (!coreMotion.load() || (input && !coreMotion.input))) {
         Log(@"proxy-file-core-gate");
+        if (activation) [workspace removeObserver:activation];
         return false;
     }
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -1345,7 +1389,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
             int status = drag ? coreMotion.input(drag,&LogicalDragInput::Sample,&logicalDrag) : -1;
             Log(@"proxy-file-input", @{@"step":@(step), @"active":@(drag != nullptr), @"status":@(status),
                 @"point":XY(p), @"samples":@(logicalDrag.samples), @"buttonReads":@(logicalDrag.buttonReads),
-                @"pointReads":@(logicalDrag.pointReads), @"release":@(release)});
+                @"pointReads":@(logicalDrag.pointReads), @"release":@(release), @"front":@(Front())});
             NSEvent *event = DragMouse(release ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDragged,
                 NSMakePoint(120+p.x-ai.x,80-p.y+ai.y),panelWID,mouseNumber);
             CGEventRef cg = event.CGEvent;
@@ -1367,6 +1411,23 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
             @"selection":ReadAX(ax,kAXSelectedTextAttribute) ?: NSNull.null,
             @"value":ReadAX(ax,kAXValueAttribute) ?: NSNull.null, @"front":@(Front() == chromePID)});
     };
+    void (^sampleMarked)(NSString *) = ^(NSString *stage) {
+        if (!humanEditor) return;
+        sampleHuman(stage,0);
+        auto ax = (__bridge AXUIElementRef)humanEditor;
+        NSMutableDictionary *attrs = [NSMutableDictionary dictionary];
+        for (NSString *name in @[@"AXMarkedTextRange",@"AXMarkedTextMarkerRange",@"AXSelectedTextMarkerRange"]) {
+            CFTypeRef value = nullptr;
+            AXError error = AXUIElementCopyAttributeValue(ax,(__bridge CFStringRef)name,&value);
+            CFRange range = {};
+            attrs[name] = !error && value && CFGetTypeID(value) == AXValueGetTypeID() &&
+                AXValueGetValue((AXValueRef)value,kAXValueTypeCFRange,&range)
+                ? @[@(range.location),@(range.length)] : @[@(error),@(value != nullptr)];
+            if (value) CFRelease(value);
+        }
+        Log(@"phase26-marked-ax", @{@"phase":stage, @"attrs":attrs});
+    };
+    if (!phase26 || (!humanEditor && ![mode containsString:@"-owned-"])) sampleMarked = nil;
     void (^drive)(NSInteger, NSInteger) = ^(NSInteger sequence, NSInteger mouseNumber) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
             CGPoint last = ai, home = parked;
@@ -1548,7 +1609,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     } else if (peerOnly) {
         launchPeer();
         dispatch_semaphore_signal(done);
-    } else if ((humanOnly && !imeContinuity25 && !textHuman25) || semantic || sameThumb || logicalOnly) {
+    } else if ((humanOnly && !imeContinuity25 && !textHuman25 && !phase26) || semantic || sameThumb || logicalOnly) {
         drive(0,0);
     } else {
         __weak FileDragSource *dragView = view;
@@ -1567,6 +1628,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
                 : [NSURL fileURLWithPath:path];
             NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:payload];
             [item setDraggingFrame:NSMakeRect(120,80,24,24) contents:NSCursor.arrowCursor.image];
+            if (delegate.sampleFront) delegate.sampleFront(@"before-start");
             NSDraggingSession *session = [dragView beginDraggingSessionWithItems:@[item] event:event source:delegate];
             if (phase24NoAnimation) session.animatesToStartingPositionsOnCancelOrFail = NO;
             if (phase24Formation) session.draggingFormation = NSDraggingFormationStack;
@@ -1652,7 +1714,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
                         dispatch_semaphore_signal(marked);
                         Pump(twoStrokes25 ? 3.65 : .22);
                         sampleHuman(@"before-return",0);
-                    },twoStrokes25);
+                    },twoStrokes25,sampleMarked,[mode containsString:@"-cancel-"],[mode containsString:@"-kana-"]);
                 sampleHuman(@"after-ime",0);
             } else dispatch_group_async(gestures,queue,^{
                 CGPoint home = parked;
@@ -1738,18 +1800,20 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
         [view mouseUp:DragMouse(NSEventTypeLeftMouseUp,NSMakePoint(120,80),panelWID,412)];
         Log(@"proxy-file-next", @{@"handled":@(view.count == prior+1)});
     }
+    bool nextAllowed = finished && (phase26 || Front() == chromePID);
     if ((humanOnly || overlap) && (!peer || separatePeer)) {
-        Log(@"proxy-file-human-next", @{@"dispatched":@(finished && Front() == chromePID),
+        if (delegate.sampleFront) delegate.sampleFront(@"before-next");
+        Log(@"proxy-file-human-next", @{@"dispatched":@(nextAllowed),
             @"frontPID":@(Front()), @"chromePID":@(chromePID), @"shared":ButtonSample()});
     }
-    if ((humanOnly || overlap) && (!peer || separatePeer) && finished && Front() == chromePID) {
+    if ((humanOnly || overlap) && (!peer || separatePeer) && nextAllowed) {
         for (CGEventType type : {kCGEventMouseMoved,kCGEventLeftMouseDown,kCGEventLeftMouseUp}) {
             Send(@"native",sky,source,chromePID,chromeWID,chromeBox,type,next,next,next,Now());
             Pump(.085);
         }
         sampleHuman(@"next",0);
         if (timing25 && !imeContinuity25 && CGRectContainsPoint(chromeBox,imePoint)) {
-            ComposeJapanese(sky,source,chromePID,chromeWID,chromeBox,imePoint);
+            ComposeJapanese(sky,source,chromePID,chromeWID,chromeBox,imePoint,nil,false,sampleMarked,false,false,phase26);
             sampleHuman(@"after-ime",0);
         }
     }
@@ -1758,6 +1822,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
         if (button) AXUIElementPerformAction((__bridge AXUIElementRef)button,kAXPressAction);
     }
     if (phase20 || phase21 || finderWindow) CGEventSourceSetUserData(source,0);
+    if (activation) [workspace removeObserver:activation];
     bool healthy = finished && (humanOnly || logicalOnly || sameThumb || ordinary25 ||
         (separatePeer ? peerTask.processIdentifier > 0 && !peerTask.running && peerTask.terminationStatus == 0 :
             peerOnly || delegate.ended) ||

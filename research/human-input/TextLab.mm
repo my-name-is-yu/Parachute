@@ -21,8 +21,23 @@ static void Emit(NSString *kind, NSDictionary *fields) {
 
 @interface TextSurface : NSTextView
 @property BOOL checkFilter;
+@property BOOL checkIME;
 @end
 @implementation TextSurface
+- (void)setMarkedText:(id)text selectedRange:(NSRange)selection replacementRange:(NSRange)replacement {
+    [super setMarkedText:text selectedRange:selection replacementRange:replacement];
+    NSRange marked = self.markedRange;
+    if (self.checkIME) Emit(@"appkit-marked", @{@"value":self.string, @"hasMarked":@(self.hasMarkedText),
+        @"range":@[@(marked.location),@(marked.length)]});
+}
+- (void)insertText:(id)text replacementRange:(NSRange)replacement {
+    [super insertText:text replacementRange:replacement];
+    if (self.checkIME) Emit(@"appkit-insert", @{@"value":self.string, @"hasMarked":@(self.hasMarkedText)});
+}
+- (void)unmarkText {
+    [super unmarkText];
+    if (self.checkIME) Emit(@"appkit-unmark", @{@"value":self.string, @"hasMarked":@(self.hasMarkedText)});
+}
 - (void)record:(NSString *)kind event:(NSEvent *)event {
     NSRange range = self.selectedRange;
     NSString *selected = range.location != NSNotFound ? [self.string substringWithRange:range] : @"";
@@ -76,16 +91,18 @@ int main(int argc, char *argv[]) {
     @autoreleasepool {
         if (argc != 3 || !(logFile = fopen(argv[1], "w"))) return 2;
         NSString *widget = @(argv[2]);
+        BOOL ime = [widget isEqual:@"ime"];
         NSApplication *app = NSApplication.sharedApplication;
         app.activationPolicy = NSApplicationActivationPolicyRegular;
         [app finishLaunching];
-        NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(210, 460, 920, 495)
+        NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(210, ime ? 100 : 460, 920, 495)
             styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
         window.title = @"Parachute NSTextView fixture";
         window.acceptsMouseMovedEvents = YES;
         TextSurface *text = [[TextSurface alloc] initWithFrame:window.contentView.bounds];
         text.checkFilter = [widget isEqual:@"filter"];
-        text.editable = NO;
+        text.checkIME = ime;
+        text.editable = text.checkIME;
         text.selectable = YES;
         text.string = @"前置き｜青い空に白い雲が流れる｜後書き";
         text.font = [NSFont systemFontOfSize:32];
@@ -153,6 +170,7 @@ int main(int argc, char *argv[]) {
             end = XY(NSMakePoint(NSMaxX(last) - 2 - NSMinX(content), NSMaxY(content) - NSMidY(last)));
         }
         Emit(@"ready", @{@"start":start, @"end":end, @"marker":@[@54, @64], @"recovery":@[@140, @260],
+            @"ime":@[@560,start[1]], @"fileDrop":@[@560,@220],
             @"viewport":XY(NSMakePoint(content.size.width, content.size.height)),
             @"outer":XY(NSMakePoint(window.frame.size.width, window.frame.size.height))});
         NSTimer *timer = [NSTimer timerWithTimeInterval:.08 repeats:YES block:^(NSTimer *unused) {

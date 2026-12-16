@@ -96,6 +96,16 @@ PHASE25_FOLLOWUP_MODES = tuple(
     for source in ("local", "os") for when in ("early", "inside", "after", "late")
 )
 COMPARISON_MODES += PHASE25_FOLLOWUP_MODES
+PHASE26_MODES = tuple(f"compare-proxy-file-chrome-phase26-input-timing-text-human-{arm}" for arm in (
+    "compose-two-solo-selection-human", "compose-two-local-selection-overlap",
+    "compose-two-os-selection-overlap", "compose-cancel-solo-selection-human",
+    "compose-two-kana-solo-selection-human", "compose-two-kana-local-selection-overlap",
+    "compose-two-kana-os-selection-overlap",
+    "os-early-selection-overlap", "os-early-no-animation-selection-overlap",
+    "os-early-reject-selection-overlap",
+)) + ("compare-proxy-file-text-phase26-input-timing-solo-selection-human",
+      "compare-proxy-file-chrome-phase26-input-timing-compose-two-owned-selection-human")
+COMPARISON_MODES += PHASE26_MODES
 COMPARISON_MODES += (
     "compare-proxy-file-text-phase22-input-separate-peer-solo",
     "compare-proxy-file-text-phase22-input-separate-peer-primed-selection-overlap",
@@ -750,15 +760,15 @@ def main():
     parser.add_argument("--shim-screen-y-offset", type=int, default=0, metavar="POINTS")
     parser.add_argument("--source-state", type=int, choices=(-1, 0, 1), help="CGEventSource state ID for SkyLight controls")
     parser.add_argument("--target", choices=("chromium", *LAB_TARGETS), default="chromium")
-    parser.add_argument("--text-widget", choices=("text", "slider", "split", "table", "filter"), default="text")
+    parser.add_argument("--text-widget", choices=("text", "slider", "split", "table", "filter", "ime"), default="text")
     parser.add_argument("--stream-policy", choices=("drop", "restore", "tap", "disassociate", "zero-suppression"), default="restore")
     args = parser.parse_args()
     if args.text_widget != "text" and args.target != "text":
         parser.error("--text-widget requires --target text")
     if args.text_widget == "filter" and args.modes != ["shim-click-post"]:
         parser.error("The foreign-up control requires --modes shim-click-post")
-    if args.output.exists() or not args.output.parent.is_dir() or not 1 <= args.runs <= 5:
-        parser.error("use a fresh output path in an existing directory and 1–5 repetitions")
+    if args.output.exists() or not args.output.parent.is_dir() or not 1 <= args.runs <= 6:
+        parser.error("use a fresh output path in an existing directory and 1–6 repetitions")
     if (args.lab_no_sandbox or args.shim_screen_y_offset) and not all(
             mode.startswith("shim-") for mode in args.modes):
         parser.error("Disposable browser options are only for shim modes")
@@ -773,6 +783,11 @@ def main():
     if args.source_state is not None and not all(mode in ("sky", "sky-dual", "sky-hover-dual") for mode in args.modes):
         parser.error("--source-state requires SkyLight control modes")
     fixture_modes = {"shim-click-hit", "shim-hover-hit", "shim-click", "shim-hover", "shim-click-post", "shim-hover-post"}
+    reference_ime = "compare-proxy-file-chrome-phase26-input-timing-compose-two-owned-selection-human"
+    if (reference_ime in args.modes) != (args.text_widget == "ime"):
+        parser.error("The Phase 26 IME reference requires the owned IME text widget")
+    if args.text_widget == "ime":
+        fixture_modes.add(reference_ime)
     firefox_controls = {"native", "shim-click-key-hit", "shim-hover-key-hit"}
     if args.target != "firefox" and firefox_controls.intersection(args.modes) - {"native"}:
         parser.error("Key-equivalent probes require --target firefox")
@@ -801,7 +816,7 @@ def main():
                         "-framework", "AppKit", "-framework", "ApplicationServices", "-o",
                         str(trace_dylib)], check=True)
         subprocess.run(["codesign", "-f", "-s", "-", str(trace_dylib)], check=True)
-    if any(mode.startswith("shim-") for mode in args.modes):
+    if args.text_widget == "ime" or any(mode.startswith("shim-") for mode in args.modes):
         if args.target == "text":
             build_binary(HERE / "TextLab.mm", TEXT_LAB, ["AppKit"])
         lab = LAB_TARGETS.get(args.target, chromium_snapshot or CHROME_LAB)
