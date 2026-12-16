@@ -4,6 +4,7 @@ from pathlib import Path
 from queue import Empty, Queue
 import sys
 from threading import Thread
+from urllib.parse import urlsplit
 import time
 
 
@@ -83,6 +84,15 @@ else {
   };
   addEventListener("scroll", () => emit("scroll",{y:scrollY}), {passive:true});
 }
+if (role === "A" && location.search.includes("race")) {
+  const anchor = document.createElement("a");
+  anchor.href = "/human-download";
+  anchor.download = "parachute-human-fixture.txt";
+  anchor.textContent = "Human download";
+  anchor.style = "position:absolute;top:245px;left:12px";
+  anchor.onclick = () => emit("human-download");
+  document.body.append(anchor);
+}
 emit("load",{url:location.href,bounds:[screenX,screenY,outerWidth,outerHeight]});
 </script>"""
 
@@ -129,6 +139,19 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(HTML, "text/html")
         elif self.path == "/fixture-download":
             self.reply("Parachute synthetic download")
+        elif urlsplit(self.path).path == "/ai-download":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Disposition", 'attachment; filename="parachute-ai-fixture.txt"')
+            self.send_header("Content-Length", "8193")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(b"A" * 8192)
+            self.wfile.flush()
+            time.sleep(12)
+            self.wfile.write(b"I")
+        elif self.path == "/human-download":
+            self.reply("Parachute synthetic human download")
         elif self.path == "/workspace-frame":
             self.reply(WORKSPACE_FRAME, "text/html")
         elif self.path == "/workspace-target":

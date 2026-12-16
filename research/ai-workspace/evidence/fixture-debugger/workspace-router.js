@@ -11,8 +11,8 @@ function isWorkspaceWindow(id) {
   return workspaces.has(id);
 }
 
-function registerWorkspace(id, origin) {
-  if (!workspaces.has(id)) workspaces.set(id, {origin, ports:new Set(), children:new Map()});
+function registerWorkspace(id, origin, allowed = value => isWorkspaceURL(value, origin)) {
+  if (!workspaces.has(id)) workspaces.set(id, {allowed, ports:new Set(), children:new Map()});
   return id;
 }
 
@@ -29,11 +29,11 @@ chrome.runtime.onConnect.addListener(port => {
   const source = sender.tab;
   const workspace = workspaces.get(source?.windowId);
   if (!workspace ||
-      !(isWorkspaceURL(sender.url, workspace.origin) || isWorkspaceURL(sender.origin, workspace.origin))) {
+      !(workspace.allowed(sender.url) || workspace.allowed(sender.origin))) {
     port.disconnect();
     return;
   }
-  const {origin, ports, children} = workspace;
+  const {allowed, ports, children} = workspace;
   const owned = new Map();
   let connected = true;
   let queue = Promise.resolve();
@@ -51,7 +51,7 @@ chrome.runtime.onConnect.addListener(port => {
           (await chrome.tabs.get(source.id)).windowId !== source.windowId) return;
       if (op === "open") {
         if (owned.has(id) || children.size >= 20 ||
-            !(url === "about:blank" || isWorkspaceURL(url, origin))) {
+            !(url === "about:blank" || allowed(url))) {
           port.postMessage({op:"closed", id});
           return;
         }
@@ -68,7 +68,7 @@ chrome.runtime.onConnect.addListener(port => {
       const child = await chrome.tabs.get(owned.get(id));
       if (child.windowId !== source.windowId) return;
       if (op === "close") return chrome.tabs.remove(child.id);
-      if (op === "navigate" && isWorkspaceURL(url, origin)) return chrome.tabs.update(child.id, {url});
+      if (op === "navigate" && allowed(url)) return chrome.tabs.update(child.id, {url});
       if (op === "message") {
         const {targetOrigin, data} = message;
         for (const target of ports) {

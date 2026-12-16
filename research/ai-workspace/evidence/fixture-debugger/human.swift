@@ -1,15 +1,17 @@
 import CoreGraphics
 import Foundation
 
-guard CommandLine.arguments.count == 2,
+guard (2...3).contains(CommandLine.arguments.count),
       let count = Int(CommandLine.arguments[1]), (1...50).contains(count) else {
     exit(2)
 }
+let hold = CommandLine.arguments.dropFirst(2).first.flatMap(UInt32.init) ?? 35
+guard (10...500).contains(hold) else { exit(2) }
 let source = CGEventSource(stateID: .hidSystemState)
 
 func key(_ code: CGKeyCode) {
     CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true)?.post(tap: .cghidEventTap)
-    usleep(35_000)
+    usleep(hold * 1000)
     CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)?.post(tap: .cghidEventTap)
 }
 

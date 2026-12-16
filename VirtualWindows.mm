@@ -1,4 +1,5 @@
 #import "VirtualWindows.h"
+#import "ChromeRelay.h"
 #import <ApplicationServices/ApplicationServices.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include <dlfcn.h>
@@ -171,6 +172,8 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     NSPopUpButton *_choices;
     WindowCreation *_creation;
     BOOL _observingDisplays;
+    ChromeRelay *_chromeRelay;
+    ParkedWindow *_chromeTarget;
 }
 
 - (instancetype)initWithDisplayFactory:(NSObject *(^)(CGDirectDisplayID *))factory
@@ -219,6 +222,10 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 }
 
 - (void)removeParkedWindow:(ParkedWindow *)record {
+    if (_chromeTarget == record) {
+        _chromeTarget = nil;
+        [_chromeRelay targetChanged];
+    }
     [record.panel orderOut:nil];
     [_parked removeObjectForKey:@(record.identifier)];
     for (ParkedWindow *other in _parked.allValues)
@@ -380,9 +387,99 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
         if (record.contained && [self supportsBrowserTabs:record])
             [self add:record.spareTabReference ? @"Prepare Spare Tab Again" : @"Enable Tab Opening…"
                 action:@selector(enableBrowserTabs:) to:controls object:record];
+        if (_chromeRelay && record.contained && [self supportsBrowserTabs:record])
+            [self add:_chromeTarget == record ? @"Disconnect Chrome Relay" : @"Register for Chrome Relay"
+                action:@selector(selectChromeTarget:) to:controls object:record];
         [self add:@"Restore Window" action:@selector(restore:) to:controls object:record];
         NSString *title = record.contained ? record.title : [record.title stringByAppendingString:@" — placement changed"];
         [self add:title action:NULL to:menu object:nil].submenu = controls;
+    }
+    [menu addItem:NSMenuItem.separatorItem];
+    if (_chromeRelay) {
+        [self add:@"Copy Chrome Relay Pairing" action:@selector(copyChromePairing:) to:menu object:nil];
+        [self add:@"Stop Chrome Relay" action:@selector(stopChromeRelay:) to:menu object:nil];
+    } else {
+        [self add:@"Advanced: Set Up Chrome Relay…" action:@selector(setUpChromeRelay:) to:menu object:nil];
+    }
+}
+
+- (void)selectChromeTarget:(NSMenuItem *)item {
+    ParkedWindow *record = item.representedObject;
+    _chromeTarget = _chromeTarget == record ? nil : record;
+    [_chromeRelay targetChanged];
+}
+
+- (NSDictionary *)chromeTarget {
+    ParkedWindow *record = _chromeTarget;
+    if (!record || !record.contained || _parked[@(record.identifier)] != record) return nil;
+    NSDictionary *info = windowInfo(record.identifier);
+    CGRect frame = serverFrame(info);
+    if (![self isolated:NO] || [info[(id)kCGWindowOwnerPID] intValue] != record.pid ||
+        CGRectIsEmpty(frame) || !CGRectContainsRect(CGDisplayBounds(_displayID), frame)) return nil;
+    return @{@"window":@(record.identifier), @"bounds":@[@(frame.origin.x), @(frame.origin.y),
+        @(frame.size.width), @(frame.size.height)]};
+}
+
+- (void)copyChromePairing:(id)sender {
+    NSString *pairing = _chromeRelay.pairing;
+    if (!pairing) { _status = @"Chrome Relay listener is not ready"; return; }
+    [NSPasteboard.generalPasteboard clearContents];
+    [NSPasteboard.generalPasteboard setString:pairing forType:NSPasteboardTypeString];
+    _status = @"Paste the pairing in the extension options or a trusted proxy";
+}
+
+- (void)stopChromeRelay:(id)sender {
+    [_chromeRelay stop];
+    _chromeRelay = nil;
+    _chromeTarget = nil;
+    _status = nil;
+}
+
+- (void)launchChromeForRelay:(NSURL *)chrome attempts:(NSUInteger)attempts {
+    if (!_chromeRelay) return;
+    if ([NSRunningApplication runningApplicationsWithBundleIdentifier:ChromeBundle].count) {
+        if (!attempts) {
+            _status = @"Chrome did not quit; no relaunch performed";
+            return;
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            [self launchChromeForRelay:chrome attempts:attempts-1];
+        });
+        return;
+    }
+    NSWorkspaceOpenConfiguration *configuration = NSWorkspaceOpenConfiguration.configuration;
+    configuration.arguments = @[@"--restore-last-session", @"--silent-debugger-extension-api", @"chrome://extensions/"];
+    [NSWorkspace.sharedWorkspace openApplicationAtURL:chrome configuration:configuration
+        completionHandler:^(NSRunningApplication *, NSError *error) {
+            if (error) dispatch_async(dispatch_get_main_queue(), ^{ self->_status = @"Chrome relaunch failed"; });
+        }];
+}
+
+- (void)setUpChromeRelay:(id)sender {
+    NSURL *extension = [NSBundle.mainBundle URLForResource:@"ChromeEngine" withExtension:nil];
+    NSURL *chrome = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:ChromeBundle];
+    if (!extension || !chrome) { _status = @"Chrome or the bundled extension was not found"; return; }
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Enable experimental Chrome Relay?";
+    alert.informativeText = @"Use a test profile with no sensitive tabs. Relaunch quits Chrome normally, restores the previous session, and disables debugger warnings for extensions in that Chrome process. Finder reveals the bundled ChromeEngine folder. In chrome://extensions, enable Developer mode and Load unpacked; select that folder. Then copy the pairing from Parachute, paste it in the extension options, and register a parked Chrome window from its submenu.";
+    [alert addButtonWithTitle:@"Enable & Relaunch Chrome"];
+    [alert addButtonWithTitle:@"Enable (Chrome Already Configured)"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [NSApp activateIgnoringOtherApps:YES];
+    NSModalResponse response = [alert runModal];
+    if (response != NSAlertFirstButtonReturn && response != NSAlertSecondButtonReturn) return;
+    if (response == NSAlertFirstButtonReturn && _parked.count) {
+        _status = @"Restore parked windows before relaunching Chrome";
+        return;
+    }
+    __weak VirtualWindows *weakSelf = self;
+    _chromeRelay = [[ChromeRelay alloc] initWithTarget:^NSDictionary *{ return [weakSelf chromeTarget]; }];
+    if (!_chromeRelay) { _status = @"Could not start Chrome Relay"; return; }
+    [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[extension]];
+    if (response == NSAlertFirstButtonReturn) {
+        for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:ChromeBundle])
+            [app terminate];
+        [self launchChromeForRelay:chrome attempts:60];
     }
 }
 
@@ -795,6 +892,10 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 - (BOOL)restoreWindow:(ParkedWindow *)record {
     NSNumber *key = @(record.identifier);
     if (_parked[key] != record) return YES;
+    if (_chromeTarget == record) {
+        _chromeTarget = nil;
+        [_chromeRelay targetChanged];
+    }
     NSDictionary *info = windowInfo(record.identifier);
     AXUIElementRef window = (__bridge AXUIElementRef)record.element;
     CGRect actual;
@@ -843,7 +944,10 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 }
 
 - (void)quit:(id)sender {
-    if ([self restoreAll]) [NSApp stop:sender];
+    if ([self restoreAll]) {
+        [self stopChromeRelay:nil];
+        [NSApp stop:sender];
+    }
     else _status = @"Restore parked windows before quitting";
 }
 

@@ -19,6 +19,14 @@ async function operate(tab, origin, signal) {
   let interceptedTab;
   let routeMode;
   let downloadUiDisabled = false;
+  const aiDownloads = new Set();
+  const pendingDownloads = new Map();
+  let downloadUpdates = Promise.resolve();
+  const updateDownloads = work => {
+    const update = downloadUpdates.then(work);
+    downloadUpdates = update.catch(console.error);
+    return update;
+  };
   const spawnURL = origin + "/trial?role=N";
   const downloadURL = origin + "/fixture-download";
   const windowBounds = {left:-1170, top:135, width:640, height:540};
@@ -229,6 +237,22 @@ async function operate(tab, origin, signal) {
       await chrome.downloads.setUiOptions({enabled:true});
       downloadUiDisabled = false;
     },
+    raceDownload: async () => {
+      const current = await chrome.tabs.get(tab.id);
+      if (current.windowId !== tab.windowId || !isWorkspaceWindow(tab.windowId))
+        throw new Error("No registered AI tab");
+      const url = origin + "/ai-download?" + crypto.randomUUID();
+      let complete;
+      pendingDownloads.set(url, new Promise(resolve => { complete = resolve; }));
+      try {
+        const id = await chrome.downloads.download({url, saveAs:false});
+        complete(id);
+        return {id, tab:tab.id, window:tab.windowId};
+      } finally {
+        complete(null);
+        setTimeout(() => pendingDownloads.delete(url), 6000);
+      }
+    },
     browserDownload: async () => {
       const targets = await chrome.debugger.getTargets();
       const browser = {targetId:targets.find(item => item.type === "browser")?.id ?? "browser"};
@@ -257,6 +281,42 @@ async function operate(tab, origin, signal) {
       return {frames:frames.length, distinct:new Set(frames).size};
     }
   };
+  const finishDownload = async id => {
+    if (aiDownloads.delete(id) && aiDownloads.size === 0)
+      await operations.enableDownloadUi();
+  };
+  const downloadCreated = item => {
+    if (!item.url.startsWith(origin + "/")) return;
+    const path = new URL(item.url).pathname;
+    if (!["/ai-download", "/human-download"].includes(path)) return;
+    updateDownloads(async () => {
+      const ownExtension = item.byExtensionId === chrome.runtime.id;
+      const attributed = (await pendingDownloads.get(item.url)) === item.id;
+      if (attributed) {
+        pendingDownloads.delete(item.url);
+        const [live] = await chrome.downloads.search({id:item.id});
+        if (live?.state === "in_progress") {
+          if (!downloadUiDisabled) await operations.disableDownloadUi();
+          aiDownloads.add(item.id);
+          await report(origin, {event:"downloadUiSuppressed", id:item.id, tab:tab.id, window:tab.windowId});
+        }
+      }
+      await report(origin, {event:"downloadCreated", path, id:item.id, state:item.state, ownExtension,
+        hasTab:Object.hasOwn(item, "tabId"), hasWindow:Object.hasOwn(item, "windowId"),
+        attributed, hidden:downloadUiDisabled});
+    }).catch(console.error);
+  };
+  const downloadChanged = delta => {
+    if (!["complete", "interrupted"].includes(delta.state?.current)) return;
+    updateDownloads(async () => {
+      if (!aiDownloads.has(delta.id)) return;
+      await finishDownload(delta.id);
+      if (!downloadUiDisabled)
+        await report(origin, {event:"downloadUiRestored", id:delta.id, state:delta.state.current});
+    }).catch(console.error);
+  };
+  chrome.downloads.onCreated.addListener(downloadCreated);
+  chrome.downloads.onChanged.addListener(downloadChanged);
   const mouse = (type, x, y, buttons) => send("Input.dispatchMouseEvent", {
     type, x, y, button:type === "mouseMoved" ? "none" : "left", buttons, clickCount:1
   });
@@ -364,6 +424,9 @@ async function operate(tab, origin, signal) {
     chrome.debugger.onEvent.removeListener(onEvent);
     chrome.tabs.onCreated.removeListener(onTab);
     chrome.windows.onCreated.removeListener(onWindow);
+    chrome.downloads.onCreated.removeListener(downloadCreated);
+    chrome.downloads.onChanged.removeListener(downloadChanged);
+    await downloadUpdates;
     if (downloadUiDisabled) await chrome.downloads.setUiOptions({enabled:true}).catch(console.error);
     if (attached) {
       await removeHooks().catch(() => {});

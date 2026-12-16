@@ -4,6 +4,32 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_installed_relay_download_race_and_timing(self):
+        relay, race, timing = (json.loads(line) for line in Path(__file__).with_name(
+            "chrome-engine-installed.jsonl").read_text().splitlines())
+        self.assertLess(relay["gateNs"], relay["lastRelayPageEventNs"])
+        self.assertLess(relay["lastRelayPageEventNs"], relay["intentionalReturnNs"])
+        self.assertLess(relay["intentionalReturnNs"], relay["compositionEndNs"])
+        self.assertEqual(relay["humanStopsDuringRelay"], [])
+        self.assertEqual(relay["humanCommit"], "か")
+        self.assertEqual(relay["humanViewport"], [640, 453])
+        self.assertEqual((relay["unauthorizedStatus"], relay["wrongWindowStatus"]), (401, 400))
+        self.assertTrue(relay["allCommandsAcknowledged"] and relay["navigated"])
+        self.assertEqual((relay["counter"], relay["value"], relay["scrollY"]), (1, "代理入力", 95))
+        self.assertEqual(relay["dragButtons"], [1, 1, 1, 0])
+        self.assertFalse(race["hasTabId"] or race["hasWindowId"] or race["humanAttributed"])
+        self.assertTrue(race["aiAttributedByReturnedId"])
+        for human in race["humanCreatedNs"]:
+            self.assertLess(race["suppressedNs"], human)
+            self.assertLess(human, race["restoredNs"])
+        self.assertLess(race["restoredNs"], race["controlNs"])
+        self.assertFalse(race["humanBubbleSampledDuringRace"])
+        self.assertTrue(race["humanBubbleSampledAfterRestoration"])
+        self.assertEqual(timing["relayDispatches"], 0)
+        self.assertEqual(timing["holdMs"], [35, 125, 125, 35])
+        self.assertEqual(timing["commits"], [9] * 4)
+        self.assertEqual(timing["substitutions"], [0, 1, 0, 0])
+
     def test_registered_workspace_and_profile_download_ui(self):
         rows = [json.loads(line) for line in Path(__file__).with_name(
             "chrome-workspace-relay.jsonl").read_text().splitlines()]
