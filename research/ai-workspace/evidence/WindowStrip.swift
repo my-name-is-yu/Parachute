@@ -41,6 +41,10 @@ private func emit(_ data: [String: Any]) {
         record(event, ["frame": [frame.minX, frame.minY, frame.width, frame.height]])
         guard repark, frame.origin != target, attempts < 2 else { return }
         attempts += 1
+        writePosition()
+    }
+
+    func writePosition() {
         var point = target
         guard let position = AXValueCreate(.cgPoint, &point) else { return }
         let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
@@ -60,7 +64,8 @@ private func displayChanged(_ display: CGDirectDisplayID, _ flags: CGDisplayChan
 }
 
 @MainActor private func rescue(_ args: [String]) throws {
-    guard args.count == 6, let pid = Int32(args[1]), let wid = UInt32(args[2]),
+    let command = args.count == 7 && args[5] == "observe" ? args[6] : nil
+    guard args.count == 6 || command != nil, let pid = Int32(args[1]), let wid = UInt32(args[2]),
           let x = Double(args[3]), let y = Double(args[4]), x.isFinite, y.isFinite,
           ["observe", "repark"].contains(args[5]), AXIsProcessTrusted() else { exit(2) }
     let app = AXUIElementCreateApplication(pid)
@@ -95,7 +100,15 @@ private func displayChanged(_ display: CGDirectDisplayID, _ flags: CGDisplayChan
         workspace.removeObserver(space)
     }
     let sampler = Timer(timeInterval: 0.1, repeats: true) { _ in
-        MainActor.assumeIsolated { trace.sample("sample", repark: true) }
+        MainActor.assumeIsolated {
+            if let command, FileManager.default.fileExists(atPath: command),
+               (try? FileManager.default.removeItem(atPath: command)) != nil {
+                trace.writePosition()
+                trace.sample("after-explicit-repark", repark: false)
+            } else {
+                trace.sample("sample", repark: true)
+            }
+        }
     }
     RunLoop.main.add(sampler, forMode: .common)
     defer { sampler.invalidate() }
