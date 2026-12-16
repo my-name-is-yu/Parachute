@@ -1,0 +1,21 @@
+{"content": [-892, 103, 867, 587], "display": 209, "frame": [-892, 71, 867, 619], "key": false, "kind": "lab-ready", "policy": 0, "t": 3885644121019458, "visible": true, "wid": 241517}
+{"error": 0, "height": 812, "kind": "video-start", "onScreen": true, "origin": 241435, "t": 3885644343152333, "width": 1200}
+{"global": [-802, 255], "kind": "lab-app-input", "local": [90, 435], "t": 3885653890927958, "type": 1, "window": 241517}
+{"clickCount": 1, "kind": "surface-input", "t": 3885653891042083, "type": 1}
+{"inWindow": 0, "kind": "generic-hit", "role": "", "status": -25201, "t": 3885653901388875}
+{"inWindow": 0, "kind": "generic-hit", "role": "AXStaticText", "status": 0, "t": 3885653903181833}
+{"global": [-757, 255], "kind": "lab-app-input", "local": [135, 435], "t": 3885653932976125, "type": 6, "window": 241517}
+{"clickCount": 0, "kind": "surface-input", "t": 3885653933029000, "type": 6}
+{"global": [-757, 255], "kind": "lab-app-input", "local": [135, 435], "t": 3885653940835375, "type": 2, "window": 241517}
+{"clickCount": 0, "kind": "surface-input", "t": 3885653940884666, "type": 2}
+{"focusChanged": false, "kind": "generic-relay", "operation": "AXIncrement", "role": "AXSlider", "status": 0, "t": 3885653951960416}
+{"bounds": [22, 55, 1200, 812], "clicks": 0, "eventTarget": "seat", "focused": false, "kind": "input", "received": 3885653953337500, "role": "B", "scroll": 0, "seat": "51", "seq": 7, "trusted": true}
+{"bounds": [22, 55, 1200, 812], "clicks": 0, "eventTarget": "seat", "focused": false, "kind": "change", "received": 3885653953476333, "role": "B", "scroll": 0, "seat": "51", "seq": 8, "trusted": true}
+{"global": [-851, 241], "kind": "lab-app-input", "local": [41, 449], "t": 3885654257550500, "type": 22, "window": 241517}
+{"clickCount": 0, "kind": "surface-input", "t": 3885654257751875, "type": 22}
+{"inWindow": 0, "kind": "generic-hit", "role": "", "status": -25201, "t": 3885654266195583}
+{"inWindow": 0, "kind": "generic-hit", "role": "AXGroup", "status": 0, "t": 3885654267369958}
+{"kind": "generic-hit-fallback", "role": "AXButton", "t": 3885654285604416}
+{"kind": "generic-unsupported", "operation": "scroll", "reason": "no supported operation", "role": "AXButton", "t": 3885654290277166}
+{"bounds": [44, 77, 1200, 812], "clicks": 0, "eventTarget": "human", "focused": false, "kind": "focusout", "received": 3885663307760958, "role": "A", "scroll": 0, "seq": 5, "trusted": true}
+{"bounds": [44, 77, 1200, 812], "clicks": 0, "eventTarget": null, "focused": false, "kind": "blur", "received": 3885663308038250, "role": "A", "scroll": 0, "seq": 6, "trusted": true}

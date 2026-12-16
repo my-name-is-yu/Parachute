@@ -1,0 +1,46 @@
+{"content": [-788, 103, 763, 587], "display": 203, "frame": [-788, 71, 763, 619], "key": false, "kind": "lab-ready", "policy": 0, "t": 3885270708482166, "visible": true, "wid": 240947}
+{"error": 0, "height": 600, "kind": "video-start", "onScreen": true, "origin": 240863, "t": 3885270864863541, "width": 780}
+{"bounds": [625, 90, 780, 600], "clicks": 0, "eventTarget": null, "focused": false, "kind": "blur", "received": 3885271083024708, "role": "B", "scroll": 0, "seq": 3, "trusted": true}
+{"bounds": [625, 90, 780, 600], "clicks": 0, "eventTarget": null, "focused": false, "kind": "visibilitychange", "received": 3885296206125666, "role": "B", "scroll": 0, "seq": 5, "trusted": true}
+{"bounds": [625, 90, 780, 600], "clicks": 0, "eventTarget": null, "focused": false, "kind": "visibilitychange", "received": 3885297918392458, "role": "B", "scroll": 0, "seq": 6, "trusted": true}
+{"bounds": [625, 90, 780, 600], "clicks": 0, "eventTarget": null, "focused": false, "kind": "visibilitychange", "received": 3885301223274416, "role": "B", "scroll": 0, "seq": 7, "trusted": true}
+{"global": [-600.677978515625, 289.6240539550781], "kind": "lab-app-input", "local": [187.322021484375, 400.3759460449219], "t": 3885320768031208, "type": 1, "window": 240947}
+{"clickCount": 1, "kind": "surface-input", "t": 3885320768715416, "type": 1}
+{"inWindow": 0, "kind": "generic-hit", "role": "", "status": -25201, "t": 3885320769800750}
+{"inWindow": 1, "kind": "generic-hit", "role": "AXWebArea", "status": 0, "t": 3885320771174458}
+{"kind": "generic-hit-fallback", "role": "AXButton", "t": 3885320791744291}
+{"global": [-600.677978515625, 289.6240539550781], "kind": "lab-app-input", "local": [187.322021484375, 400.3759460449219], "t": 3885320801016291, "type": 2, "window": 240947}
+{"clickCount": 0, "kind": "surface-input", "t": 3885320801218875, "type": 2}
+{"inWindow": 0, "kind": "generic-hit", "role": "", "status": -25201, "t": 3885320801962875}
+{"inWindow": 1, "kind": "generic-hit", "role": "AXWebArea", "status": 0, "t": 3885320802832083}
+{"kind": "generic-hit-fallback", "role": "AXButton", "t": 3885320814151958}
+{"focusChanged": false, "kind": "generic-relay", "operation": "AXPress", "role": "AXButton", "status": 0, "t": 3885320820909000}
+{"bounds": [625, 90, 780, 600], "clicks": 1, "eventTarget": null, "focused": false, "kind": "count", "received": 3885320824301166, "role": "B", "scroll": 0, "seq": 8, "trusted": true}
+{"bounds": [625, 90, 780, 600], "clicks": 1, "eventTarget": null, "focused": false, "kind": "click", "received": 3885320825129791, "role": "B", "scroll": 0, "seq": 9, "trusted": true}
+{"bounds": [625, 90, 780, 600], "clicks": 1, "eventTarget": null, "focused": false, "kind": "visibilitychange", "received": 3885342318460958, "role": "B", "scroll": 0, "seq": 11, "trusted": true}
+{"global": [-242.7118682861328, 360], "kind": "lab-app-input", "local": [545.2881469726562, 330], "t": 3885374125658833, "type": 1, "window": 240947}
+{"clickCount": 1, "kind": "surface-input", "t": 3885374126228583, "type": 1}
+{"inWindow": 0, "kind": "generic-hit", "role": "", "status": -25201, "t": 3885374133336375}
+{"inWindow": 1, "kind": "generic-hit", "role": "AXWebArea", "status": 0, "t": 3885374134208583}
+{"kind": "generic-hit-fallback", "role": "AXLink", "t": 3885374145912166}
+{"global": [-242.7118682861328, 360], "kind": "lab-app-input", "local": [545.2881469726562, 330], "t": 3885374158981708, "type": 2, "window": 240947}
+{"clickCount": 0, "kind": "surface-input", "t": 3885374159108166, "type": 2}
+{"inWindow": 0, "kind": "generic-hit", "role": "", "status": -25201, "t": 3885374167224750}
+{"inWindow": 1, "kind": "generic-hit", "role": "AXStaticText", "status": 0, "t": 3885374168441166}
+{"kind": "generic-hit-fallback", "role": "AXLink", "t": 3885374177173416}
+{"focusChanged": false, "kind": "generic-relay", "operation": "AXPress", "role": "AXLink", "status": 0, "t": 3885374190325458}
+{"bounds": [625, 90, 780, 600], "clicks": 2, "eventTarget": null, "focused": false, "kind": "count", "received": 3885374192350583, "role": "B", "scroll": 0, "seq": 12, "trusted": true}
+{"bounds": [625, 90, 780, 600], "clicks": 2, "eventTarget": null, "focused": false, "kind": "click", "received": 3885374194238791, "role": "B", "scroll": 0, "seq": 13, "trusted": true}
+{"global": [-528.8135375976562, 541.3533935546875], "kind": "lab-app-input", "local": [259.18646240234375, 148.6466064453125], "t": 3885376609166000, "type": 1, "window": 240947}
+{"clickCount": 1, "kind": "surface-input", "t": 3885376609306208, "type": 1}
+{"inWindow": 0, "kind": "generic-hit", "role": "", "status": -25201, "t": 3885376617026791}
+{"inWindow": 1, "kind": "generic-hit", "role": "AXWebArea", "status": 0, "t": 3885376618531541}
+{"kind": "generic-hit-fallback", "role": "AXButton", "t": 3885376629658791}
+{"global": [-528.8135375976562, 541.3533935546875], "kind": "lab-app-input", "local": [259.18646240234375, 148.6466064453125], "t": 3885376639804333, "type": 2, "window": 240947}
+{"clickCount": 0, "kind": "surface-input", "t": 3885376639931791, "type": 2}
+{"inWindow": 0, "kind": "generic-hit", "role": "", "status": -25201, "t": 3885376640513875}
+{"inWindow": 1, "kind": "generic-hit", "role": "AXStaticText", "status": 0, "t": 3885376641532083}
+{"kind": "generic-hit-fallback", "role": "AXButton", "t": 3885376649241541}
+{"focusChanged": false, "kind": "generic-relay", "operation": "AXPress", "role": "AXButton", "status": 0, "t": 3885376652144958}
+{"bounds": [625, 90, 780, 600], "clicks": 3, "eventTarget": null, "focused": false, "kind": "count", "received": 3885376653330458, "role": "B", "scroll": 0, "seq": 15, "trusted": true}
+{"bounds": [625, 90, 780, 600], "clicks": 3, "eventTarget": null, "focused": false, "kind": "click", "received": 3885376653682791, "role": "B", "scroll": 0, "seq": 16, "trusted": true}

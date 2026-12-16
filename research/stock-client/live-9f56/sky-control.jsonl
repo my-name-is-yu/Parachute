@@ -1,0 +1,27 @@
+{"accessory":false,"active":false,"contained":false,"editing":false,"event":"start","fieldResponder":false,"key":false,"marked":false,"ms":49,"os":"Version 27.0.1 (Build 26A434)","phase":"","screens":1,"space":true,"target":"window","uptimeMs":3885269553,"visible":false}
+{"active":false,"contained":false,"editing":false,"event":"frame","fieldResponder":false,"key":false,"marked":false,"ms":52,"phase":"","space":true,"target":"mirror","tiles":["Rain","Star","Sun","Moon"],"visible":false}
+{"active":false,"contained":false,"editing":true,"event":"ready","fieldResponder":true,"key":false,"lab":false,"marked":false,"ms":87,"phase":"","space":true,"target":"","visible":false}
+{"active":false,"contained":false,"editing":true,"event":"phase","fieldResponder":true,"key":false,"marked":false,"ms":146,"phase":"human","space":true,"target":"","visible":false}
+{"active":false,"contained":false,"editing":true,"event":"state","fieldResponder":true,"key":false,"marked":false,"ms":148,"phase":"human","space":true,"target":"","visible":false}
+{"active":false,"contained":false,"editing":true,"event":"NSWindowDidChangeOcclusionStateNotification","fieldResponder":true,"key":false,"marked":false,"ms":176,"phase":"human","space":true,"target":"","visible":true}
+{"active":false,"contained":false,"editing":true,"event":"NSWindowDidChangeScreenNotification","fieldResponder":true,"key":false,"marked":false,"ms":647,"phase":"human","space":true,"target":"","visible":true}
+{"active":false,"contained":false,"editing":true,"event":"NSWindowDidChangeScreenNotification","fieldResponder":true,"key":false,"marked":false,"ms":812,"phase":"human","space":true,"target":"","visible":true}
+{"active":true,"contained":false,"editing":true,"event":"NSWindowDidBecomeKeyNotification","fieldResponder":true,"key":true,"marked":false,"ms":30636,"phase":"human","space":true,"target":"","visible":true}
+{"active":true,"contained":false,"editing":true,"event":"NSApplicationDidBecomeActiveNotification","fieldResponder":true,"key":true,"marked":false,"ms":30639,"phase":"human","space":true,"target":"","visible":true}
+{"active":true,"contained":false,"editing":true,"event":"state","fieldResponder":true,"key":true,"marked":false,"ms":30661,"phase":"human","space":true,"target":"","visible":true}
+{"active":true,"contained":false,"editing":true,"event":"down","fieldResponder":true,"key":true,"marked":false,"ms":41772,"near":true,"phase":"human","space":true,"target":"field","visible":true,"x":184,"y":53}
+{"active":true,"contained":false,"editing":true,"event":"up","fieldResponder":true,"key":true,"marked":false,"ms":41872,"near":true,"phase":"human","space":true,"target":"field","visible":true,"x":184,"y":53}
+{"active":true,"contained":false,"editing":true,"event":"keyDown","fieldResponder":true,"key":true,"marked":false,"ms":42718,"phase":"human","space":true,"target":"field","visible":true}
+{"active":true,"contained":false,"editing":true,"event":"keyUp","fieldResponder":true,"key":true,"marked":false,"ms":42789,"phase":"human","space":true,"target":"field","visible":true}
+{"active":true,"contained":false,"editing":true,"event":"keyDown","fieldResponder":true,"key":true,"marked":false,"ms":43072,"phase":"human","space":true,"target":"field","visible":true}
+{"active":true,"contained":false,"editing":true,"event":"keyUp","fieldResponder":true,"key":true,"marked":true,"ms":43217,"phase":"human","space":true,"target":"field","visible":true}
+{"active":true,"contained":false,"editing":true,"event":"composition","fieldResponder":true,"key":true,"marked":true,"ms":43217,"phase":"human","space":true,"target":"field","visible":true}
+{"active":true,"contained":false,"editing":true,"event":"keyDown","fieldResponder":true,"key":true,"marked":true,"ms":43277,"phase":"human","space":true,"target":"field","visible":true}
+{"active":true,"contained":false,"editing":true,"event":"keyUp","fieldResponder":true,"key":true,"marked":true,"ms":43361,"phase":"human","space":true,"target":"field","visible":true}
+{"active":true,"contained":false,"editing":true,"event":"keyDown","fieldResponder":true,"key":true,"marked":true,"ms":63672,"phase":"human","space":true,"target":"field","visible":true}
+{"active":true,"contained":false,"editing":true,"event":"keyUp","fieldResponder":true,"key":true,"marked":true,"ms":63746,"phase":"human","space":true,"target":"field","visible":true}
+{"active":true,"contained":false,"editing":true,"event":"keyDown","fieldResponder":true,"key":true,"marked":true,"ms":63755,"phase":"human","space":true,"target":"field","visible":true}
+{"active":true,"contained":false,"editing":true,"event":"keyUp","fieldResponder":true,"key":true,"marked":true,"ms":63848,"phase":"human","space":true,"target":"field","visible":true}
+{"active":false,"contained":false,"editing":true,"event":"NSWindowDidResignKeyNotification","fieldResponder":true,"key":false,"marked":true,"ms":72756,"phase":"human","space":true,"target":"","visible":true}
+{"active":false,"contained":false,"editing":true,"event":"NSApplicationDidResignActiveNotification","fieldResponder":true,"key":false,"marked":true,"ms":72757,"phase":"human","space":true,"target":"","visible":true}
+{"active":false,"contained":false,"editing":true,"event":"state","fieldResponder":true,"key":false,"marked":true,"ms":72788,"phase":"human","space":true,"target":"","visible":true}
