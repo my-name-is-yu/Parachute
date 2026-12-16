@@ -4,6 +4,25 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_authenticated_transplant(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "chrome-auth-transplant.jsonl").read_text().splitlines()]
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            with self.subTest(trial=row["trial"]):
+                self.assertEqual(len(set(row["windows"])), 3)
+                self.assertEqual((row["tabs"], row["activeIndex"], row["saves"]), (3, 2, 1))
+                self.assertEqual(row["ime"], ["か", "か"])
+                self.assertEqual(row["session"], [True] * 3)
+                self.assertEqual(row["httpOnly"], [True] * 3)
+                self.assertEqual(row["scroll"], [[165, 206, 247]] * 3)
+                for field in ("sameDocuments", "sameSPAStates", "sameWebSockets", "draftRetained"):
+                    self.assertTrue(row[field])
+                self.assertEqual([len(ticks) for ticks in row["ticks"]], [3, 3, 3])
+                for before, parked, restored in zip(*row["ticks"]):
+                    self.assertLess(before, parked)
+                    self.assertLess(parked, restored)
+
     def test_chrome_tab_transplant_scroll_and_tail(self):
         rows = [json.loads(line) for line in Path(__file__).with_name(
             "chrome-tab-transplant-tail.jsonl").read_text().splitlines()]

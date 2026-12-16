@@ -59,6 +59,38 @@ test("transplants the selected window's tabs in order and repairs every tab's sc
   ]);
 });
 
+test("after an intact-source move rejection removes only the unused placeholder", async () => {
+  const original = {id:1, type:"normal", state:"normal", left:50, top:60, width:640, height:540,
+    tabs:[{id:10, active:true, status:"complete", url:"https://example.test/"}]};
+  const blank = {id:99, url:"about:blank"};
+  const destination = {...original, id:2, focused:false, left:-1268, top:44, tabs:[blank]};
+  const job = {id:"job", source:[50,60,640,540], destination:[-1268,44,640,540]};
+  const removed = [];
+  let source = original;
+  let target = destination;
+  let reject;
+  const chrome = {
+    windows:{getAll:async () => [original], get:async id => id === 1 ? source : target,
+      create:async () => destination},
+    tabs:{move:async () => { reject(); throw new Error("Move rejected"); },
+      remove:async id => removed.push(id)},
+    debugger:{attach:async () => {}, detach:async () => {},
+      sendCommand:async () => ({result:{value:[0,165]}})}
+  };
+  const run = vm.runInNewContext(transplant + "\ntransplantTabs", {
+    chrome, usableWindow:() => true, webURL:() => true
+  });
+  reject = () => {};
+  assert.equal((await run(job, () => true)).safe, true);
+  assert.deepEqual(removed, [99]);
+  reject = () => { target = {...destination, tabs:[blank, {id:101, url:"https://new.example/"}]}; };
+  assert.equal((await run(job, () => true)).safe, true);
+  assert.deepEqual(removed, [99]);
+  reject = () => { source = {...original, tabs:[]}; };
+  assert.equal((await run(job, () => true)).safe, false);
+  assert.deepEqual(removed, [99]);
+});
+
 test("dispatches separately to parked windows and detaches only the removed target", async () => {
   const targets = [1, 2, 3].map(window => ({
     window, registration:"registration-" + window, canBind:true, bounds:[-1280 + window * 32, 44, 640, 540]

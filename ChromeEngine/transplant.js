@@ -3,8 +3,21 @@ async function transplantTabs(job, isCurrent) {
   const sameBounds = (window, expected) => bounds(window).every((point, i) => point === expected[i]);
   const normal = window => usableWindow(window) && window.type === "normal" && window.state === "normal";
   const attached = [];
+  let source;
   let destination;
-  let moved = false;
+  let attemptedMove = false;
+  const sameTabs = (window, original) => normal(window) && sameBounds(window, bounds(original)) &&
+    window.tabs.length === original.tabs.length && window.tabs.every((tab,i) =>
+      tab.id === original.tabs[i].id && tab.url === original.tabs[i].url && !tab.pendingUrl &&
+      tab.active === original.tabs[i].active);
+  const removeUnusedBlank = async () => {
+    const blank = destination?.tabs?.[0];
+    if (!blank) return;
+    const current = await chrome.windows.get(destination.id, {populate:true}).catch(() => null);
+    if (current && !current.focused && current.tabs.length === 1 && current.tabs[0].id === blank.id &&
+        (current.tabs[0].pendingUrl ?? current.tabs[0].url) === "about:blank")
+      await chrome.tabs.remove(blank.id).catch(() => {});
+  };
   const evaluate = async (tabId, expression) => {
     if (!isCurrent()) throw new Error("Relay stopped");
     const {result, exceptionDetails} = await chrome.debugger.sendCommand({tabId}, "Runtime.evaluate",
@@ -15,7 +28,7 @@ async function transplantTabs(job, isCurrent) {
   try {
     const matching = (await chrome.windows.getAll({populate:true, windowTypes:["normal"]}))
       .filter(window => normal(window) && sameBounds(window, job.source));
-    const [source] = matching;
+    [source] = matching;
     if (matching.length !== 1 || (job.chromeWindow !== undefined && source.id !== job.chromeWindow) ||
         !source.tabs.length || source.tabs.some(tab => !webURL(tab.url) || tab.pendingUrl ||
           tab.status !== "complete" || tab.groupId >= 0 || tab.pinned))
@@ -38,11 +51,9 @@ async function transplantTabs(job, isCurrent) {
         destination.tabs.length !== 1)
       throw new Error("Chrome did not create the requested frame");
     const check = await chrome.windows.get(source.id, {populate:true});
-    if (!isCurrent() || !normal(check) || !sameBounds(check, job.source) ||
-        check.tabs.length !== ids.length || check.tabs.some((tab,i) =>
-          tab.id !== ids[i] || tab.url !== source.tabs[i].url || tab.pendingUrl || tab.active !== source.tabs[i].active))
+    if (!isCurrent() || !sameTabs(check, source))
       throw new Error("Source window changed");
-    moved = true;
+    attemptedMove = true;
     await chrome.tabs.move(ids, {windowId:destination.id, index:-1});
     await chrome.tabs.remove(destination.tabs[0].id);
     const activeTab = await chrome.tabs.get(active);
@@ -56,8 +67,10 @@ async function transplantTabs(job, isCurrent) {
     } catch {}
     return {id:job.id, chromeWindow:destination.id, repaired};
   } catch (error) {
-    if (!moved && destination) await chrome.windows.remove(destination.id).catch(() => {});
-    return {id:job.id, safe:!moved, error:String(error).slice(0,256)};
+    const existing = attemptedMove ? await chrome.windows.get(source.id, {populate:true}).catch(() => null) : null;
+    const safe = !attemptedMove || sameTabs(existing, source);
+    if (safe) await removeUnusedBlank();
+    return {id:job.id, safe, error:String(error).slice(0,256)};
   } finally {
     await Promise.all(attached.map(tabId => chrome.debugger.detach({tabId}).catch(() => {})));
   }
