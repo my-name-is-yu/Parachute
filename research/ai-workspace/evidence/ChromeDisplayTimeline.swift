@@ -20,15 +20,16 @@ private func reconfigured(_ id: CGDirectDisplayID, _ flags: CGDisplayChangeSumma
 }
 
 let args = CommandLine.arguments
-guard args.count == 2, let pid = Int32(args[1]),
+let followsRelaunch = args.count == 2 && args[1] == "relaunch"
+guard args.count == 2, let pid = followsRelaunch ? 0 : Int32(args[1]),
       let sky = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
       let connection = dlsym(sky, "CGSMainConnectionID"),
       let member = dlsym(sky, "SLSCopySpacesForWindows"),
       let getID = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow")
 else { exit(2) }
 let app = NSApplication.shared
-let chrome = AXUIElementCreateApplication(pid)
-AXUIElementSetMessagingTimeout(chrome, 0.1)
+let chrome = followsRelaunch ? AXUIElementCreateSystemWide() : AXUIElementCreateApplication(pid)
+if !followsRelaunch { AXUIElementSetMessagingTimeout(chrome, 0.1) }
 let cid = unsafeBitCast(connection, to: Connection.self)()
 private let membership = unsafeBitCast(member, to: Membership.self)
 private let windowID = unsafeBitCast(getID, to: WindowID.self)
@@ -40,12 +41,14 @@ func sample(_ kind: String) {
     let p = CGDisplayBounds(physical)
     let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     let windows = rows.compactMap { info -> [String: Any]? in
-        guard info[kCGWindowOwnerPID as String] as? Int32 == pid,
+        guard let owner = info[kCGWindowOwnerPID as String] as? Int32,
+              followsRelaunch ? info[kCGWindowOwnerName as String] as? String == "Google Chrome" : owner == pid,
               info[kCGWindowLayer as String] as? Int == 0,
               let id = info[kCGWindowNumber as String] as? UInt32,
               let bounds = info[kCGWindowBounds as String] as? NSDictionary,
               let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
-        return ["id": id, "frame": [frame.minX, frame.minY, frame.width, frame.height],
+        return ["id": id, "pid": owner,
+                "frame": [frame.minX, frame.minY, frame.width, frame.height],
                 "spaces": membership(cid, 0x7, [id] as CFArray)?.takeRetainedValue() as Any? ?? NSNull(),
                 "onScreen": info[kCGWindowIsOnscreen as String] as? Bool ?? false,
                 "physical": frame.intersects(p), "alpha": info[kCGWindowAlpha as String] as? Double ?? -1]
@@ -86,7 +89,7 @@ func created(_ observer: AXObserver, _ element: AXUIElement, _ notification: CFS
 }
 
 var windowObserver: AXObserver?
-if AXObserverCreate(pid, created, &windowObserver) == .success, let windowObserver {
+if !followsRelaunch, AXObserverCreate(pid, created, &windowObserver) == .success, let windowObserver {
     let status = AXObserverAddNotification(windowObserver, chrome, kAXWindowCreatedNotification as CFString, nil)
     emit("ax-observer", ["status": status.rawValue])
     if status == .success {
@@ -98,11 +101,11 @@ guard CGDisplayRegisterReconfigurationCallback(reconfigured, nil) == .success el
 let screens = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                       object: app, queue: .main) { _ in sample("appkit-displays") }
 sample("ready")
-focus()
+if !followsRelaunch { focus() }
 let geometryTimer = Timer.scheduledTimer(withTimeInterval: 0.010, repeats: true) { _ in sample("geometry") }
-let focusTimer = Timer.scheduledTimer(withTimeInterval: 0.070, repeats: true) { _ in focus() }
+let focusTimer = followsRelaunch ? nil : Timer.scheduledTimer(withTimeInterval: 0.070, repeats: true) { _ in focus() }
 RunLoop.main.run(until: Date(timeIntervalSinceNow: 100))
 geometryTimer.invalidate()
-focusTimer.invalidate()
+focusTimer?.invalidate()
 NotificationCenter.default.removeObserver(screens)
 CGDisplayRemoveReconfigurationCallback(reconfigured, nil)

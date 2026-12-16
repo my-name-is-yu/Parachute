@@ -4,6 +4,55 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_chrome_extension_placement(self):
+        trials = [json.loads(line) for line in Path(__file__).with_name(
+            "chrome-extension-placement.jsonl").read_text().splitlines()]
+        results = {
+            "move1": (1, []), "move2": (1, []),
+            "resize1": (2, ["key", "main"]), "resize2": (1, []),
+            "restoreBounded1": (13, ["key"]), "restoreBounded2": (17, ["key", "main"]),
+            "staged1": (10, ["key", "main"]), "staged2": (19, ["key", "main"]),
+        }
+        self.assertCountEqual([t["name"] for t in trials], [*results, "relaunch1", "relaunch2"])
+        for trial in trials:
+            name = trial["name"]
+            with self.subTest(run=name):
+                if name in results:
+                    hits, requests = results[name]
+                    self.assertEqual(trial["marked"], "か")
+                    self.assertEqual(len(trial["front"]), 1)
+                    self.assertEqual(len(trial["menu"]), 2)
+                    self.assertEqual(trial["before"]["spaces"], [1])
+                    self.assertEqual(trial["final"]["spaces"], [243])
+                    self.assertFalse(trial["final"]["physical"])
+                    self.assertEqual([kind for wid, kind in trial["keyMain"] if wid == trial["b"]], requests)
+                    self.assertEqual(trial["marker"][1][0], hits)
+                    self.assertEqual(trial["marker"][2][0], 0)
+                    self.assertGreater(trial["marker"][2][1], 0)
+                    if name == "restoreBounded1":
+                        self.assertEqual((trial["early"], trial["return"]), ([], ["か"]))
+                    else:
+                        self.assertIn("compositionend", trial["early"])
+                        self.assertEqual(trial["return"], [])
+                else:
+                    self.assertEqual(len(trial["physicalIDs"]), 1)
+                    self.assertEqual(trial["marker"], 0)
+                    self.assertGreater(trial["complete"], 0)
+                    self.assertEqual(len(trial["samples"]), 2)
+                    before = {window["url"]: window for window in trial["before"]}
+                    self.assertEqual(len(before), 2)
+                    self.assertCountEqual([update["url"] for update in trial["updates"]], before.keys())
+                    for update in trial["updates"]:
+                        self.assertEqual(update["before"], update["value"])
+                        self.assertNotEqual(update["value"]["id"], before[update["url"]]["id"])
+                        frame = [update["value"][key] for key in ("left", "top", "width", "height")]
+                        sample = next(sample for sample in trial["samples"] if sample["first"]["frame"] == frame)
+                        self.assertEqual(sample["first"]["spaces"], [243])
+                        self.assertEqual(sample["first"]["alpha"], 0)
+                        self.assertLess(trial["launchNs"], sample["firstNs"])
+                        self.assertLess(sample["firstNs"], update["ns"])
+                        self.assertLess(update["ns"], sample["positiveNs"])
+
     def test_minimize_capture_and_fixed_build_composition(self):
         trials = [json.loads(line) for line in Path(__file__).with_name(
             "chrome-minimize-capture.jsonl").read_text().splitlines()]
