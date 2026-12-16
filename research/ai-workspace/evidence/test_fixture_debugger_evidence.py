@@ -4,6 +4,30 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_foreground_new_controls_distinguish_native_identity_and_ime_boundaries(self):
+        chrome, textedit = map(json.loads, Path(__file__).with_name(
+            "foreground-new-continuity-controls.jsonl").read_text().splitlines())
+        for row in (chrome, textedit):
+            self.assertFalse(row["qualifying"])
+            self.assertEqual(row["original"]["frame"], row["restored"]["frame"])
+            self.assertEqual(row["original"]["space"], row["restored"]["space"])
+            self.assertEqual(row["humanNew"]["frame"], row["humanNew"]["frameAfterRestore"])
+            self.assertIsNone(row["postRestoreElement"])
+        self.assertEqual(len({chrome[phase]["id"] for phase in ("original", "parked", "restored")}), 3)
+        self.assertEqual(chrome["humanNew"]["space"], chrome["humanNew"]["spaceAfterRestore"])
+        self.assertEqual(chrome["humanNew"]["space"], chrome["original"]["space"])
+        self.assertLess(chrome["aCompositionEndNs"], chrome["humanNew"]["firstOnScreenNs"])
+        self.assertFalse(chrome["postRestoreInputVerified"])
+        self.assertEqual(len({textedit[phase]["id"] for phase in ("original", "parked", "restored")}), 1)
+        self.assertNotEqual(textedit["humanNew"]["firstReadbackFrame"], textedit["humanNew"]["frame"])
+        self.assertEqual(textedit["humanNew"]["space"], textedit["parked"]["space"])
+        self.assertLess(textedit["humanActivationNs"], textedit["aCompositionEndNs"])
+        self.assertLess(textedit["aCompositionEndNs"], textedit["humanCommandNNs"])
+        actual = textedit["postRestoreInputA"]
+        self.assertEqual(actual["marked"], "か￥")
+        self.assertLess(actual["intentionalReturnNs"], actual["compositionEndNs"])
+        self.assertLess(actual["compositionEndNs"], actual["counterClickNs"])
+
     def test_textedit_continuity_control_keeps_draft_and_routes_next_input_to_a(self):
         row = json.loads(Path(__file__).with_name("textedit-continuity-control.jsonl").read_text())
         self.assertEqual(row["original"]["frame"], row["restored"]["frame"])
