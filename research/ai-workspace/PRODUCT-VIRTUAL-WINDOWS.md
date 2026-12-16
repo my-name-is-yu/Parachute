@@ -296,6 +296,24 @@ The watchdog stopped GUI work at the first timeout. Neither Safari nor TextEdit 
 
 Evidence: `never-key-installed-batch-6dl3vxqd/windowserver.jsonl` (original), `startup-worker-installed-e2e.log`, `never-key-installed-batch-zcue70pb/windowserver.jsonl` (prototype), and `startup-worker-prototype.patch`.
 
+#### Functional watchdog follow-up
+
+Under default separate Spaces, a concurrent watchdog exercised stock `screencapture` and `CGWindowListCopyWindowInfo`, with a 15-second timeout per call. Neither timed out in these batches. A single 250 ms reconfiguration warning alone is not a stop condition. There was no measured functional benefit from moving camera display setup off the main thread, so the installed build used the original synchronous startup.
+
+| Chrome probe in parked B | Result | A |
+|---|---|---|
+| `target=_blank` (second usable trial) | Opened a tab in B and switched AX window focus to B; WindowServer logged B's active-key appearance request. This reproduced the first trial (2/2). | Blurred and committed `か` before Return in both trials. |
+| AX link URL → B's address bar → AXConfirm | After fixing AX link lookup, both calls reported success in 2/2 trials, but B's existing tab URL and target ID did not change. No B active-key appearance request was observed. | No blur or early commit; Return confirmed `か` in both trials. |
+| AXShowMenu → Open Link in New Tab | AXShowMenu reported success in 2/2, but the item was not exposed to the probe and no new tab appeared. The probe sent AXCancel; no B active-key appearance request was observed. | No sampled AX focus change or DOM blur; the probe did not get Return confirmation of the marked text. |
+
+With the installed app, a parked TextEdit seed let the existing auto-parker place two new documents opened via `open -g -a TextEdit`. Both received an AX text change with the preview closed: each had 12 samples, two pixel hashes, and no physical display overlap in the sampled parked frames. Both restored to the observed pre-park rectangle and physical Space 1. A remained frontmost and AX focused after creation and operation, logged no blur or composition end through restoration, and confirmed `か` only on Return. No active-key appearance request for either new document appeared in the captured WindowServer trace. This does not directly read TextEdit's internal key status or rule out a brief exposure before the first parked sample.
+
+After resizing the Safari seed to fit, AX File → New Window created two windows that auto-parked and restored to their observed pre-park rectangles and Space 1. Neither had a logged active-key appearance request. A retained focus and composition through restore in both cases. The targeted AX sidebar probe could not locate an actionable control; each of the 12 preview-closed samples had no physical overlap, but each window had only one pixel hash. With no successful edit or other content change, the static hashes do not establish a capture failure or demonstrate freshness. The Safari E2E is incomplete.
+
+No new route qualified for integration. The existing TextEdit flow worked in the two measured trials, but that does not justify a new action that promises invisible, never-key creation. The build remains experimental; the rebuilt package includes the TextEdit reproduction steps.
+
+Evidence: `chrome-functional-watch.log`, `chrome-functional-address-v2.log`, `installed-functional-watch-2.log`, and `installed-functional-safari-id.log`, with per-run capture and WindowServer directories listed in those logs.
+
 ## Real-Mac reproduction (synthetic windows only)
 
 1. On macOS 14 or later, build and run using `make && open Parachute.app`. Open two windows of the same Chrome instance with disposable test pages: a text input for A and a changing clock plus a clickable marker for B. Keep B smaller than 1256 × 664 points.
