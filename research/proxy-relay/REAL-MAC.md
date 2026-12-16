@@ -24,3 +24,14 @@ Grant Accessibility and Screen Recording to the runner/helper as prompted in Sys
 5. Stop the helper with Ctrl-C and repeat with `mirror accessory` (or `prohibited` as a diagnostic), writing separate logs. Test discovery, direct targeting, and any use of explicit activation separately. Avoid testing the physical cursor while also moving it yourself; a deliberate concurrent-input test is a separate condition.
 
 The helper mirrors one window on the physical display. This procedure does not establish virtual-display compatibility, arbitrary typing/drag/scroll relay, or compatibility on every app. The `discover` tool in `.work` is a synthetic reference client, not Skydive or Codex.
+
+## Stock-client controls
+
+Use the [stock-client fixture and protocol](https://github.com/my-name-is-yu/Parachute/tree/yu/stock-client/research/stock-client) as the receiving-side control, not a substitute for this Chrome end-to-end trial. Its regular non-key panel was found by Skydive, whereas the accessory variant was not; Codex omitted accessory from `listApps` but reached it with direct `getApp`. For Codex, record those two calls separately and use fresh screenshots with explicit coordinates (not an element number). Its element-number AXPress and text-entry activation are separate paths. Skydive's event-generation API was not identified. Do not relaunch the helper automatically if discovery fails; record that failure first.
+
+## Same-PID activation-policy toggle
+
+1. In a fresh trial use `"$lab" mirror toggle B_WINDOW_ID > .work/local-toggle.log &` followed by `helper=$!`. Verify `lab-ready` reports policy 0 (regular). With no pending composition, record Dock and Cmd-Tab presence (Escape to dismiss without selecting), stock picker listing and direct targeting, and the window ID.
+2. From the same shell run `kill -USR1 "$helper"`. Wait for `policy-switch` with `accepted:true` and `policy:2`. Repeat enumeration without restarting; check that PID and window ID are unchanged. Separate a cached target from a new enumeration. Record window order and bounds before and after the switch; a foreground-preserving switch can still reorder windows.
+3. Prepare marked `か` in A **after** the switch. Run the three coordinate clicks and check all original pass/fail criteria. Run explicit activation requests as separate trials. Start with a fresh helper for each trial; notably `open -a` can activate a prohibited owner in the VM. Record `app-will-active`, `app-did-active` and the first input independently.
+4. As a separate comparison use `mirror pre-yield` (starts regular; tries to return activation in `applicationWillBecomeActive`). Do not score the final foreground state alone. Check for even a transient A blur or early IME commit. Another SIGUSR1 toggles the toggle helper back to regular; avoid switching while measuring a stock client unless the transition is itself the test.

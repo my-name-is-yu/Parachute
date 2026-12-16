@@ -1,6 +1,7 @@
 import argparse
 import ctypes
 import json
+import signal
 from contextlib import ExitStack
 from pathlib import Path
 import subprocess
@@ -15,7 +16,7 @@ APP = ROOT / ".work/Parachute Relay Research.app"
 BIN = APP / "Contents/MacOS/RelayLab"
 CLIENT = ROOT.parent / "proxy-window/.work/client"
 METHODS = ("none", "running", "ignoring", "ax", "open", "script", "hid", "session")
-OPERATIONS = ("click", "drag", "scroll", "key")
+OPERATIONS = ("click", "drag", "scroll", "key", "text")
 
 
 class Point(ctypes.Structure):
@@ -39,8 +40,8 @@ def run(out, chrome, series, variant, route, operation, draft_only):
     target = 0 if variant in ("fixture", "background-fixture") else data["b"]
     owner, separator, mode = variant.partition("-")
     policy = (variant if series == "activation" else "regular" if not target else
-              owner if separator and owner in ("regular", "prohibited") else "accessory")
-    mode = "key" if variant == "fixture" else mode if policy in ("prohibited", "regular") and target and separator else variant
+              owner if separator and owner in ("regular", "prohibited", "toggle") else "accessory")
+    mode = "key" if variant == "fixture" else mode if policy in ("prohibited", "regular", "toggle") and target and separator else variant
     if series in ("pixels", "listing"):
         mode = "pixels-" + mode
 
@@ -88,7 +89,10 @@ def run(out, chrome, series, variant, route, operation, draft_only):
                         raise RuntimeError("draft input refused")
                     lab.wait_for(out / "page.jsonl", lambda r: r["role"] == "A" and r.get("human") == "7")
             if target and series == "mouse" and operation != "key":
-                if invoke("point", CLIENT, "point", host.pid, "AXButton", "Fixture increment"):
+                role, name = (("AXSlider", "Fixture range") if mode == "extended" and operation == "drag" else
+                              ("AXTextField", "Fixture text") if operation == "text" else
+                              ("AXButton", "Fixture increment"))
+                if invoke("point", CLIENT, "point", host.pid, role, name):
                     raise RuntimeError("cannot locate test coordinates")
                 x, y = map(float, (out / "point.log").read_text().split())
             else:
@@ -102,6 +106,14 @@ def run(out, chrome, series, variant, route, operation, draft_only):
                          and (variant == "fixture" or r["aFocused"]))
             time.sleep(0.15)
             start = now()
+            if policy == "toggle":
+                if series == "listing":
+                    invoke("before-switch", ROOT / ".work/discover",
+                           "Parachute Relay Research", "Parachute Video Proxy")
+                host.send_signal(signal.SIGUSR1)
+                switched = lab.wait_for(out / "host.log", lambda r: r["kind"] == "policy-switch")
+                if not switched["accepted"] or switched["policy"] != 2:
+                    raise RuntimeError("regular-to-prohibited transition refused")
             if series == "activation":
                 if route in ("running", "ignoring", "ax"):
                     status = invoke("sender", BIN, "activate", host.pid, route)
@@ -155,9 +167,13 @@ def run(out, chrome, series, variant, route, operation, draft_only):
         preserved = bool(len(commit) == 1 and confirm == 0 and confirm_t and
                          commit[0]["received"] >= confirm_t and commit[0]["compositionData"] == "か")
         effects = [r for r in page if r["role"] == "B" and start <= r["received"] <= end and
-                   (r["kind"] == "count" or (r["kind"] == "scroll" and r["scroll"]) or r.get("testKey") == "7")]
+                   (r["kind"] == "count" or (r["kind"] == "scroll" and r["scroll"]) or r.get("testKey") == "7" or
+                    (mode == "extended" and
+                     ((operation == "drag" and r.get("relayRange") not in (None, "50")) or
+                      (operation == "text" and r.get("value") == "7"))))]
         arrivals = lambda name: [r["type"] for r in host_rows if r["kind"] == name]
-        posted = [r["t"] for r in sender if r.get("kind") == "posted"]
+        posted = [r["t"] for r in sender if r.get("kind") == "posted" and
+                  (operation != "text" or r.get("type") == 10)]
         if series == "discovery" and sender and "start" in sender[-1]:
             posted.append(sender[-1]["start"])
         effect_ms = (effects[0]["received"] - posted[-1]) / 1e6 if effects and posted else None
@@ -166,6 +182,9 @@ def run(out, chrome, series, variant, route, operation, draft_only):
         restoration = next((r for r in watch if departure and r["t"] > departure[0]["t"] and
                             r["front"] == int(chrome)), None)
         result = dict(status=status, policy=ready["policy"], visible=ready["visible"], samples=len(watch), changed=changes,
+                      policySwitch=next((r for r in host_rows if r["kind"] == "policy-switch"), None),
+                      willActivate=any(r["kind"] == "app-will-active" for r in host_rows),
+                      beforeSwitch=lab.rows(out / "before-switch.log"),
                       activated=bool(activation), proxyKey=any(r["kind"] == "window-key" for r in host_rows + activation),
                       activationMs=(activation[0]["t"] - start) / 1e6 if activation else None,
                       frontPIDs=sorted({r["front"] for r in watch + workspace}), imePrepared=bool(marked),
@@ -188,7 +207,7 @@ def main():
     parser.add_argument("series", choices=("activation", "mouse", "discovery", "pixels", "listing", "manual"))
     parser.add_argument("--variants", nargs="+")
     parser.add_argument("--routes", nargs="+")
-    parser.add_argument("--operations", nargs="+", choices=OPERATIONS, default=OPERATIONS)
+    parser.add_argument("--operations", nargs="+", choices=OPERATIONS, default=OPERATIONS[:-1])
     parser.add_argument("--reps", type=int, default=3)
     parser.add_argument("--draft-only", action="store_true")
     parser.add_argument("--reuse-chrome", action="store_true")
@@ -218,12 +237,18 @@ def main():
     }[args.series]
     routes = args.routes or {"activation": METHODS, "mouse": ("pid", "pid-fields", "hid", "session"),
                             "discovery": ("proxy", "direct"), "pixels": ("pid",), "listing": ("listing",)}[args.series]
+    if args.series == "mouse" and any(v == "extended" or v.endswith("-extended") for v in variants):
+        lab.HTML = lab.HTML.replace(b'<form id="form">', b'<label>Fixture range <input id="relay-range" type="range" min="0" max="100" value="50" style="width: 240px"></label><form id="form">')
+        lab.HTML = lab.HTML.replace(b'  human: valid(', b'  relayRange: element("relay-range")?.value,\n  human: valid(')
+
     def cases(common=None, chrome=None):
         for variant in variants:
             for route in routes:
                 operations = args.operations if args.series == "mouse" else (args.series,)
                 for operation in operations:
                     if operation == "key" and variant != "fixture" and route in ("hid", "session"):
+                        continue
+                    if operation == "text" and not (variant.endswith("extended") and route.startswith("pid")):
                         continue
                     for i in range(args.reps):
                         out = args.out / f"{variant}-{route}-{operation}-{i + 1}"

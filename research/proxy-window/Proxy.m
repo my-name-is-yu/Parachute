@@ -489,7 +489,7 @@ static NSDictionary<NSString *, NSString *> *Selectors(void) {
 }
 @end
 
-static ProxySession *OpenProxy(CGWindowID wid, NSScreen *screen, NSSet *options) {
+static ProxySession *OpenProxy(CGWindowID wid, NSScreen *screen, NSSet *options, Class surfaceClass) {
         Mirror *mirror = [Mirror new];
         mirror.wid = wid;
         mirror.metrics = [options containsObject:@"--metrics"];
@@ -522,7 +522,7 @@ static ProxySession *OpenProxy(CGWindowID wid, NSScreen *screen, NSSet *options)
         panel.ignoresMouseEvents = [options containsObject:@"--pass-through"];
         panel.nativeHit = [options containsObject:@"--native-hit"];
         panel.keyboardAllowed = [options containsObject:@"--keyboard"];
-        Surface *surface = [[Surface alloc] initWithFrame:(NSRect){NSZeroPoint, rect.size}];
+        Surface *surface = [[surfaceClass alloc] initWithFrame:(NSRect){NSZeroPoint, rect.size}];
         surface.firstMouse = [options containsObject:@"--first-mouse"];
         surface.testInput = [options containsObject:@"--test-input"];
         surface.interactive = interactive;
@@ -574,7 +574,7 @@ int main(int argc, const char **argv) {
                 NSMutableSet *options = [NSMutableSet setWithArray:@[@"--video", @"--test-input", @"--first-mouse",
                                                                      @"--app-click", @"--interactive"]];
                 if (keyboard) [options addObject:@"--keyboard"];
-                return OpenProxy(wid, screen, options);
+                return OpenProxy(wid, screen, options, Surface.class);
             });
         }
         if (argc < 2 || !AXIsProcessTrusted()) {
@@ -608,7 +608,7 @@ int main(int argc, const char **argv) {
             const char *identifier = window.UTF8String;
             unsigned long wid = strtoul(identifier, &end, 10);
             ProxySession *session = end != identifier && !*end && wid && wid <= UINT32_MAX ?
-                OpenProxy((CGWindowID)wid, screen, options) : nil;
+                OpenProxy((CGWindowID)wid, screen, options, Surface.class) : nil;
             if (!session) {
                 for (ProxySession *opened in sessions) [opened close];
                 return 3;

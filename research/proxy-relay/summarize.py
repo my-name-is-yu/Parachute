@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from statistics import median
 
-EXPECTED = {"click": [1, 2], "drag": [1, 6, 6, 2], "scroll": [22], "key": [10, 11]}
+EXPECTED = {"click": [1, 2], "drag": [1, 6, 6, 2], "scroll": [22], "key": [10, 11], "text": [1, 2, 10, 11]}
 
 
 def report(folder):

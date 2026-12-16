@@ -68,7 +68,7 @@
 | Accessory + yield (mitigation) | Same owner policy; not separately listed | Loss occurs before restoration | Not tested |
 | Prohibited helper | 3/3 | LaunchServices still activated | Not tested |
 
-**Unmodified external client:** the separate regular owner's picker behavior and a stock round trip through this relay remain open. Dock and Cmd-Tab listing were not measured in the VM.
+**Unmodified external client:** this relay's stock picker behavior and a stock round trip remain open. The [separate real-Mac control](https://github.com/my-name-is-yu/Parachute/tree/yu/stock-client/research/stock-client) found its own regular non-key panel in Skydive; those results are not from this relay.
 
 **Parachute internal API:** the AX-enabled control discovered proxy and direct B by app/window title, located the fixture button, and captured the counter marker flipping red/blue after AXPress (3/3 each). The AX frame was contained in the CG window and the button crop had the expected nonblank drawing; the hit element matched 3/3 on proxy, 1/3 direct B. AXPress → DOM receipt p50 was 7.4 ms proxy (6.9–8.4) vs 2.3 ms direct (2.2–2.3). This control uses the old accessible proxy and does not establish a pixel-only or stock-client operation.
 
@@ -82,6 +82,60 @@ python3 run.py .work/listing listing --draft-only --reuse-chrome --variants base
 python3 run.py .work/discovery discovery --draft-only --reuse-chrome
 python3 run.py .work/activation activation --draft-only --reuse-chrome
 python3 run.py .work/mouse mouse --draft-only --reuse-chrome --variants fixture baseline bridge
+python3 run.py .work/toggle-list listing --draft-only --reuse-chrome --variants toggle-baseline
+python3 run.py .work/toggle-act activation --draft-only --reuse-chrome --variants toggle pre-yield
+python3 run.py .work/toggle-pixels pixels --draft-only --variants toggle-bridge --routes pid session
+python3 run.py .work/extended mouse --draft-only --variants extended --routes pid session --operations drag scroll text
 ```
 
 **Biggest open problem:** make the **unmodified external client's** actual discovery and posting route work without owner activation or a cursor move. A regular helper can complete the VM sequence without activating, but cannot force an activating client to leave A alone. Regular-owner testing on stock Skydive/Codex is the next step.
+
+## Follow-up: regular → prohibited and early yield
+
+**Parachute internal API (VM, synthetic A/B).** Same helper PID and window ID across the SIGUSR1 switch. This bundle is still packaged with `LSUIElement=true`; regular is a runtime policy, not a packaging change.
+
+| Listing | Regular | Immediately after switch | Delayed check (~1 s) |
+|---|---:|---:|---:|
+| NSWorkspace runningApplications / owner AXWindows / CGWindowList (all windows) | each 3/3 | each 3/3 | each 1/1 |
+| Dock AX item | 3/3 | 3/3 | 0/1 |
+| Cmd-Tab icon (screenshots) | 1/1 | not sampled | 0/1 |
+
+The delayed Dock measurement was a separate trial; the immediate item can persist briefly. The screenshots also show the physical proxy disappearing even though its AX/CG window ID remained queryable. See `.work/toggle-switcher/{regular,prohibited}.png`. The switch changed the sampled onscreen ID/order/geometry list in all 24 activation trials, including all three no-input controls. `NSWindow.isVisible` in the switch log did not establish onscreen presence.
+
+| Request (3 each) | After switch: activated / A blurred | Early yield: activated / A blurred |
+|---|---:|---:|
+| None | 0 / 0 | 0 / 0 |
+| NSRunningApplication, options 0 | 0 / 0 | 3 / 2 |
+| NSRunningApplication, ignoring other apps | 0 / 0 | 3 / 2 |
+| AXFrontmost | 0 / 0 | 3 / 3 |
+| `open -a` | 3 / 3 | 3 / 3 |
+| AppleScript activate | 0 / 0 | 3 / 3 |
+| HID click | 0 / 3 | 0 / 0 |
+| Session click | 0 / 3 | 0 / 0 |
+
+Proxy key: **0/48**. Early yield tried `yieldActivationToApplication:`, `deactivate` and a human-app activation request in `applicationWillBecomeActive:`; it did not veto activation, nor reliably prevent even a transient A blur. A's blur on toggle HID/session is separate from owner activation.
+
+| Pixel-click sender after switch | App | View | Chrome B | A / cursor |
+|---|---:|---:|---:|---|
+| PID | 2/2 | 0/2 | 0/2 | no sampled A focus or cursor change; one more trial failed setup |
+| Session | 0/1 | 0/1 | 0/1 | A blurred and cursor moved; two more trials failed setup |
+
+The probe obtained an initial pixel frame in all three usable trials. In the PID trials it logged down/up at the app, but the window dropped out of the onscreen list. Do not treat app/AX listing or an offscreen capture as evidence of a usable input surface.
+
+## Follow-up: fixture-specific drag, scroll and text
+
+**Parachute internal API (VM):** the external sender posted ordinary, untagged events; the `extended` surface interpreted them using internal AX on B. This is not generic event forwarding or a stock-client test.
+
+| Sender and action | Complete view sequence | DOM effect in B | Cursor moved |
+|---|---:|---:|---:|
+| PID: slider drag → AXIncrement/AXDecrement | 3/3 | 3/3 | 0/3 |
+| Session: slider drag → AXIncrement/AXDecrement | 2/3 (one coalesced drag sample) | 3/3 | 3/3 |
+| PID: wheel → AXScrollToVisible on named anchor | 3/3 | 3/3 | 0/3 |
+| Session: wheel → AXScrollToVisible on named anchor | 3/3 | 3/3 | 3/3 |
+| PID: input-field click + key pair → AXValue append | 3/3 | 3/3 | 0/3 |
+
+In these committed-draft trials, no sampled front app, A focus, A/B/proxy order or bounds changed; no proxy key or A blur was observed. Session input fails non-interference on cursor movement alone. Key append is scoped to a clicked fixture text field and uses the same PID for the click and key; the tested key was `7`, not shortcuts, selections, arbitrary text editing, IME forwarding or session typing. Slider drag takes one directional step on mouse-up, not continuous drag or drag-and-drop. The initial slider AXValue write returned success without a DOM change (0/3 for each sender); the directional AX action changed the DOM. Median PID sender-to-DOM receipt was 10.9 ms for drag from mouse-up, 47.1 ms for wheel and 16.4 ms for text from key-down.
+
+In a separate IME probe (one attempt per PID action), text append again updated B and A's verified marked `か` survived until deliberate Return. The drag and scroll trials updated B, but A only received plain `ka` during setup and neither counts as an IME result.
+
+**Unmodified external client:** the [real-Mac instructions](REAL-MAC.md) include distinct picker, direct-targeting, runtime toggle and early-yield trials. None of the new relay or toggle conditions were run with stock Skydive/Codex.

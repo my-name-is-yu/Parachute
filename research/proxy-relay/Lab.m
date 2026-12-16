@@ -1,4 +1,4 @@
-#import <objc/runtime.h>
+#include <signal.h>
 
 #define main checkpointMain
 #include "../proxy-window/Proxy.m"
@@ -20,17 +20,105 @@ static NSDictionary *EventState(NSEvent *event) {
              @"handler": @(raw ? CGEventGetIntegerValueField(raw, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent) : 0)};
 }
 
+static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
+    NSMutableArray<Node *> *pending = [NSMutableArray arrayWithObject:mirror.root];
+    Node *result = nil;
+    for (NSUInteger n = 0; pending.count && n < 384; ++n) {
+        Node *node = pending.lastObject;
+        [pending removeLastObject];
+        if ([node.accessibilityRole isEqual:role] &&
+            ([node.accessibilityTitle isEqual:name] || [node.accessibilityLabel isEqual:name])) {
+            if (result) return nil;
+            result = node;
+        }
+        NSArray *children = [node branch:YES];
+        if (!children) return nil;
+        [pending addObjectsFromArray:children];
+    }
+    return pending.count ? nil : result;
+}
+
+@interface RelaySurface : Surface
+@property(nonatomic, strong) Node *slider;
+@property(nonatomic, strong) Node *editor;
+@property(nonatomic) int64_t sender;
+@property(nonatomic) BOOL dragged;
+@property(nonatomic) NSPoint dragStart;
+- (void)relayScroll:(NSEvent *)event delta:(CGFloat)delta;
+- (BOOL)relayKey:(NSEvent *)event sender:(int64_t)sender;
+@end
+
+@implementation RelaySurface
+- (void)mouseDown:(NSEvent *)event {
+    [super mouseDown:event];
+    NSPoint point = [self.window convertPointToScreen:event.locationInWindow];
+    _slider = NamedTarget(self.mirror, @"AXSlider", @"Fixture range");
+    if (!NSPointInRect(point, _slider.accessibilityFrame)) _slider = nil;
+    _editor = NamedTarget(self.mirror, @"AXTextField", @"Fixture text");
+    if (!NSPointInRect(point, _editor.accessibilityFrame)) _editor = nil;
+    _sender = 0;
+    _dragged = NO;
+    _dragStart = point;
+}
+- (void)mouseDragged:(NSEvent *)event {
+    [super mouseDragged:event];
+    _dragged = YES;
+    _editor = nil;
+}
+- (void)mouseUp:(NSEvent *)event {
+    [super mouseUp:event];
+    if (_slider && _dragged) {
+        NSPoint point = [self.window convertPointToScreen:event.locationInWindow];
+        CGFloat dx = point.x - _dragStart.x;
+        if (fabs(dx) >= 2)
+            [_slider relay:dx > 0 ? @"AXIncrement" : @"AXDecrement" value:nil path:@"slider-drag"];
+    }
+    _slider = nil;
+}
+- (void)relayScroll:(NSEvent *)event delta:(CGFloat)delta {
+    [self receipt:event];
+    if (!delta) return;
+    NSString *anchor = delta < 0 ? @"Fixture scroll destination" : @"Fixture increment";
+    Node *target = NamedTarget(self.mirror, @"AXButton", anchor);
+    Log(@"scroll-anchor", @{@"resolved": @(target != nil)});
+    [target relay:@"AXScrollToVisible" value:nil path:@"scroll-anchor"];
+}
+- (void)scrollWheel:(NSEvent *)event {
+    if (event.momentumPhase == NSEventPhaseNone) [self relayScroll:event delta:event.scrollingDeltaY];
+}
+- (BOOL)relayKey:(NSEvent *)event sender:(int64_t)sender {
+    if (!_editor || _sender != sender || sender <= 1) return NO;
+    [self receipt:event];
+    if (event.type == NSEventTypeKeyUp) return YES;
+    NSString *chars = event.characters;
+    if (chars.length != 1 || ![chars characterAtIndex:0] || [chars characterAtIndex:0] > 126 ||
+        [chars characterAtIndex:0] < 32 || (event.modifierFlags &
+        (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption))) return YES;
+    NSString *old = _editor.accessibilityValue;
+    if ([old isKindOfClass:NSString.class] && old.length < 100)
+        [_editor relay:@"AXValue" value:[old stringByAppendingString:chars] path:@"pid-text-append"];
+    return YES;
+}
+@end
+
 @interface LabApplication : ProxyApplication <NSApplicationDelegate>
 @property(nonatomic, weak) NSWindow *target;
 @property(nonatomic) pid_t human;
 @property(nonatomic) BOOL bridge;
 @property(nonatomic) BOOL yieldBack;
+@property(nonatomic) BOOL yieldBefore;
 @property(nonatomic) BOOL held;
 @end
 
 @implementation LabApplication
 - (void)applicationWillBecomeActive:(NSNotification *)notification {
     Log(@"app-will-active", @{@"front": @(Front()), @"key": @(self.target.isKeyWindow)});
+    if (_yieldBefore && _human) {
+        NSRunningApplication *human = [NSRunningApplication runningApplicationWithProcessIdentifier:_human];
+        [self yieldActivationToApplication:human];
+        [self deactivate];
+        Log(@"yield-before", @{@"requested": @([human activateWithOptions:0]), @"front": @(Front())});
+    }
 }
 - (void)applicationDidBecomeActive:(NSNotification *)notification {
     Log(@"app-did-active", @{@"front": @(Front()), @"key": @(self.target.isKeyWindow)});
@@ -52,6 +140,11 @@ static NSDictionary *EventState(NSEvent *event) {
         Log(@"lab-app-input", EventState(event));
     NSWindow *window = _target;
     CGEventRef raw = event.CGEvent;
+    if (_bridge && !mouse && raw && (type == NSEventTypeKeyDown || type == NSEventTypeKeyUp) &&
+        window.isVisible && !window.isKeyWindow && !self.isActive && Front() == _human &&
+        [window.contentView isKindOfClass:RelaySurface.class] &&
+        [(RelaySurface *)window.contentView relayKey:event
+            sender:CGEventGetIntegerValueField(raw, kCGEventSourceUnixProcessID)]) return;
     if (!_bridge || !mouse || !raw || !window.isVisible || self.isActive ||
         Front() != _human || window.isKeyWindow || ![window.contentView isKindOfClass:Surface.class]) {
         [super sendEvent:event];
@@ -78,8 +171,12 @@ static NSDictionary *EventState(NSEvent *event) {
         return;
     }
     if (type == NSEventTypeScrollWheel) {
-        [surface receipt:event];
         int64_t delta = CGEventGetIntegerValueField(raw, kCGScrollWheelEventDeltaAxis1);
+        if ([surface isKindOfClass:RelaySurface.class]) {
+            [(RelaySurface *)surface relayScroll:event delta:delta];
+            return;
+        }
+        [surface receipt:event];
         NSString *operation = delta < 0 ? @"AXScrollDownByPage" : @"AXScrollUpByPage";
         Node *target = delta ? [surface.mirror hit:screen operation:operation] : nil;
         Log(@"bridge-scroll", @{@"resolved": @(target != nil)});
@@ -93,7 +190,10 @@ static NSDictionary *EventState(NSEvent *event) {
         timestamp:event.timestamp windowNumber:window.windowNumber context:nil eventNumber:event.eventNumber
         clickCount:event.clickCount ?: 1 pressure:event.pressure];
     if (type == NSEventTypeLeftMouseDown) [surface mouseDown:localEvent];
-    else if (type == NSEventTypeLeftMouseUp) [surface mouseUp:localEvent];
+    else if (type == NSEventTypeLeftMouseUp) {
+        [surface mouseUp:localEvent];
+        if ([surface isKindOfClass:RelaySurface.class]) [(RelaySurface *)surface setSender:sender];
+    }
     else [surface mouseDragged:localEvent];
 }
 @end
@@ -134,7 +234,8 @@ static int PostEvents(NSArray<NSString *> *args) {
     NSArray<NSNumber *> *plan = (@{
         @"click": @[@(kCGEventLeftMouseDown), @(kCGEventLeftMouseUp)],
         @"drag": @[@(kCGEventLeftMouseDown), @(kCGEventLeftMouseDragged), @(kCGEventLeftMouseDragged), @(kCGEventLeftMouseUp)],
-        @"scroll": @[@(kCGEventScrollWheel)], @"key": @[@(kCGEventKeyDown), @(kCGEventKeyUp)]
+        @"scroll": @[@(kCGEventScrollWheel)], @"key": @[@(kCGEventKeyDown), @(kCGEventKeyUp)],
+        @"text": @[@(kCGEventLeftMouseDown), @(kCGEventLeftMouseUp), @(kCGEventKeyDown), @(kCGEventKeyUp)]
     })[operation];
     if (!plan) return 2;
     for (NSUInteger i = 0; i < plan.count; ++i) {
@@ -263,24 +364,28 @@ int main(int argc, const char **argv) {
         CGWindowID origin = (CGWindowID)(standalone ? args[3] : args[4]).longLongValue;
         pid_t human = standalone ? [Window(origin)[@"kCGWindowOwnerPID"] intValue] : args[3].intValue;
         if (standalone && (!origin || !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() ||
-            human <= 1 || ![@[@"accessory", @"regular", @"prohibited", @"yield"] containsObject:args[2]])) {
+            human <= 1 || ![@[@"accessory", @"regular", @"prohibited", @"yield", @"toggle", @"pre-yield"] containsObject:args[2]])) {
             fprintf(stderr, "mirror needs a valid window ID, activation policy, Accessibility and Screen Recording\n");
             return 2;
         }
         NSString *kind = standalone ? @"pixels-bridge" : args[5];
         LabApplication *app = [LabApplication sharedApplication];
         NSString *policy = args[2];
-        [app setActivationPolicy:[policy isEqual:@"regular"] ? NSApplicationActivationPolicyRegular :
+        BOOL toggle = [policy isEqual:@"toggle"];
+        [app setActivationPolicy:(toggle || [policy isEqual:@"regular"] || [policy isEqual:@"pre-yield"]) ? NSApplicationActivationPolicyRegular :
             [policy isEqual:@"prohibited"] ? NSApplicationActivationPolicyProhibited : NSApplicationActivationPolicyAccessory];
         app.delegate = app;
         app.human = human;
         app.yieldBack = [policy isEqual:@"yield"];
-        app.bridge = [kind isEqual:@"bridge"] || [kind isEqual:@"pixels-bridge"];
+        app.yieldBefore = [policy isEqual:@"pre-yield"];
+        app.bridge = [@[@"bridge", @"pixels-bridge", @"extended"] containsObject:kind];
         ProxySession *proxy = nil;
         NSWindow *window = nil;
         if (origin) {
+            Class surfaceClass = [kind isEqual:@"extended"] ? RelaySurface.class :
+                [kind hasPrefix:@"pixels-"] ? VideoSurface.class : Surface.class;
             proxy = OpenProxy(origin, NSScreen.mainScreen, [NSSet setWithArray:@[
-                @"--video", @"--test-input", @"--first-mouse", @"--interactive", @"--metrics"]]);
+                @"--video", @"--test-input", @"--first-mouse", @"--interactive", @"--metrics"]], surfaceClass);
             window = proxy.panel;
             if ([kind hasPrefix:@"pixels-"] && window) {
                 Surface *surface = (Surface *)window.contentView;
@@ -289,7 +394,6 @@ int main(int argc, const char **argv) {
                     NSRect bounds = [window convertRectToScreen:[surface convertRect:surface.bounds toView:nil]];
                     Log(@"pixel-geometry", @{@"source": NSStringFromRect(source), @"content": NSStringFromRect(bounds)});
                 }
-                object_setClass(window.contentView, VideoSurface.class);
                 proxy.panel.nativeHit = YES;
                 window.title = @"Parachute Video Proxy";
             }
@@ -316,6 +420,19 @@ int main(int argc, const char **argv) {
         }
         if (!window) return 3;
         app.target = window;
+        dispatch_source_t policySignal = nil;
+        if (toggle) {
+            signal(SIGUSR1, SIG_IGN);
+            policySignal = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGUSR1, 0, dispatch_get_main_queue());
+            dispatch_source_set_event_handler(policySignal, ^{
+                NSApplicationActivationPolicy next = app.activationPolicy == NSApplicationActivationPolicyRegular
+                    ? NSApplicationActivationPolicyProhibited : NSApplicationActivationPolicyRegular;
+                BOOL accepted = [app setActivationPolicy:next];
+                Log(@"policy-switch", @{@"accepted": @(accepted), @"policy": @(app.activationPolicy),
+                                        @"front": @(Front()), @"visible": @(app.target.isVisible)});
+            });
+            dispatch_resume(policySignal);
+        }
         [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification object:window queue:nil
             usingBlock:^(NSNotification *note) { Log(@"window-key", @{@"front": @(Front())}); }];
         NSRect frame = window.frame;
@@ -325,6 +442,7 @@ int main(int argc, const char **argv) {
                            @"policy": @(app.activationPolicy), @"key": @(window.isKeyWindow), @"visible": @(window.isVisible),
                            @"frame": @[@(bounds.origin.x), @(bounds.origin.y), @(bounds.size.width), @(bounds.size.height)]});
         [app run];
+        if (policySignal) dispatch_source_cancel(policySignal);
         [proxy close];
     }
     return 0;

@@ -71,6 +71,14 @@ static pid_t FrontPID(void) {
     return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
 }
 
+static NSNumber *DockLists(NSString *name) {
+    NSRunningApplication *dock = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.dock"].firstObject;
+    if (!dock) return nil;
+    id app = CFBridgingRelease(AXUIElementCreateApplication(dock.processIdentifier));
+    if (!Read(app, @"AXChildren")) return nil;
+    return @(Find(app, @"AXDockItem", name) != nil);
+}
+
 static void PixelStep(SCContentFilter *filter, SCStreamConfiguration *config, CGRect frame, pid_t pid,
                       NSString *route, pid_t front, NSUInteger stage, NSUInteger retry,
                       CGPoint previous, uint64_t posted) {
@@ -174,7 +182,8 @@ int main(int argc, const char **argv) {
                 NSRunningApplication *running = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
                 Output(@{@"stage": @"listing", @"wid": @(wid), @"pid": @(pid),
                          @"workspace": @([NSWorkspace.sharedWorkspace.runningApplications containsObject:running]),
-                         @"policy": @(running.activationPolicy), @"axWindow": @(window != nil)});
+                         @"policy": @(running.activationPolicy), @"axWindow": @(window != nil),
+                         @"dock": DockLists(running.localizedName ?: appName) ?: NSNull.null});
                 exit(0);
             }
             CGRect area = CGRectMake(0, config.height * 0.76, config.width * 0.19, config.height * 0.24);
