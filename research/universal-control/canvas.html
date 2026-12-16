@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Universal Control Canvas</title>
+<button id="count">Count</button>
+<output id="counter" aria-label="Counter">0</output>
+<label>Editor <input id="editor" value="seed"></label>
+<p>Upper: holds app-local state. Lower: requires DOM buttons.</p>
+<canvas id="latched" width="400" height="100"></canvas>
+<br>
+<canvas id="held" width="400" height="100"></canvas>
+<script>
+const output = document.querySelector('#counter');
+const log = (event, data = {}) => {
+  document.body.dataset.lastEvent = event;
+  fetch('event', {method: 'POST', body: JSON.stringify({event, ...data})}).catch(() => {});
+};
+document.querySelector('#count').onclick = () => {
+  output.value = Number(output.value) + 1;
+  output.style.backgroundColor = Number(output.value) % 2 ? 'tomato' : 'skyblue';
+  log('model-count', {value: Number(output.value)});
+};
+document.querySelector('#editor').addEventListener('input', e => {
+  log('model-edit-callback', {value: e.target.value, trusted: e.isTrusted});
+});
+for (const canvas of document.querySelectorAll('canvas')) {
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#123456';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#ffcc00';
+  let down = false;
+  for (const event of ['mousedown', 'mousemove', 'mouseup', 'mouseleave']) {
+    canvas.addEventListener(event, e => {
+      if (event === 'mousedown') down = true;
+      if (event === 'mouseup' || event === 'mouseleave') down = false;
+      const painted = event === 'mousemove' && (canvas.id === 'latched' ? down : Boolean(e.buttons & 1));
+      if (painted) ctx.fillRect(e.offsetX, e.offsetY, 3, 3);
+      log(event, {policy: canvas.id, buttons: e.buttons, painted, trusted: e.isTrusted});
+    });
+  }
+}
+log('ready');
+if (new URLSearchParams(location.search).has('cooperative')) {
+  let seen = 0;
+  const channel = new EventSource('commands');
+  channel.onmessage = ({data}) => {
+    const command = JSON.parse(data);
+    if (command.sequence <= seen) return;
+    seen = command.sequence;
+    for (const canvas of document.querySelectorAll('canvas')) {
+      const bounds = canvas.getBoundingClientRect();
+      for (const [type, offset, buttons] of [
+        ['mousedown', 10, 1], ['mousemove', 35, command.buttons], ['mouseup', 60, 0]
+      ]) {
+        canvas.dispatchEvent(new MouseEvent(type, {bubbles: true, button: 0, buttons,
+          clientX: bounds.left + offset, clientY: bounds.top + 15}));
+      }
+    }
+    log('stroke-complete', {sequence: seen, browserFocus: document.hasFocus()});
+  };
+}
+</script>
