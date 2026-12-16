@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import ImageIO
 import ScreenCaptureKit
 
@@ -6,6 +7,102 @@ private func emit(_ data: [String: Any]) {
     let encoded = try! JSONSerialization.data(withJSONObject: data, options: [.sortedKeys])
     print(String(decoding: encoded, as: UTF8.self))
     fflush(stdout)
+}
+
+@MainActor private final class RescueTrace {
+    let id: CGWindowID
+    let target: CGPoint
+    let window: AXUIElement
+    var attempts = 0
+    var lastFrame: CGRect?
+
+    init(_ id: CGWindowID, _ target: CGPoint, _ window: AXUIElement) {
+        self.id = id
+        self.target = target
+        self.window = window
+    }
+
+    nonisolated func record(_ event: String, _ fields: [String: Any] = [:]) {
+        var row = fields
+        row["kind"] = event
+        row["observedNs"] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        emit(row)
+    }
+
+    func sample(_ event: String, repark: Bool) {
+        let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]]
+        guard let raw = rows?.first?[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: raw) else {
+            record(event, ["missing": true])
+            return
+        }
+        guard event != "sample" || frame != lastFrame else { return }
+        lastFrame = frame
+        record(event, ["frame": [frame.minX, frame.minY, frame.width, frame.height]])
+        guard repark, frame.origin != target, attempts < 2 else { return }
+        attempts += 1
+        var point = target
+        guard let position = AXValueCreate(.cgPoint, &point) else { return }
+        let start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let result = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, position)
+        record("repark", ["startedNs": start, "status": result.rawValue])
+    }
+}
+
+private func displayChanged(_ display: CGDirectDisplayID, _ flags: CGDisplayChangeSummaryFlags,
+                            _ context: UnsafeMutableRawPointer?) {
+    guard let context else { return }
+    let trace = Unmanaged<RescueTrace>.fromOpaque(context).takeUnretainedValue()
+    trace.record("display-callback", ["display": display, "flags": flags.rawValue])
+    if !flags.contains(.beginConfigurationFlag) {
+        DispatchQueue.main.async { trace.sample("display-complete", repark: true) }
+    }
+}
+
+@MainActor private func rescue(_ args: [String]) throws {
+    guard args.count == 6, let pid = Int32(args[1]), let wid = UInt32(args[2]),
+          let x = Double(args[3]), let y = Double(args[4]), x.isFinite, y.isFinite,
+          ["observe", "repark"].contains(args[5]), AXIsProcessTrusted() else { exit(2) }
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.25)
+    var value: CFTypeRef?
+    AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value)
+    let matches = (value as? [AXUIElement] ?? []).filter { element in
+        var title: CFTypeRef?
+        AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &title)
+        return ["Parachute Takeover B", "Parachute Takeover B - Google Chrome"].contains(title as? String ?? "")
+    }
+    let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, wid) as? [[String: Any]]
+    guard matches.count == 1, rows?.first?[kCGWindowOwnerPID as String] as? Int32 == pid,
+          rows?.first?[kCGWindowName as String] as? String == "Parachute Takeover B" else { exit(3) }
+    let trace = RescueTrace(wid, CGPoint(x: x, y: y), matches[0])
+    if args[5] == "observe" { trace.attempts = 2 }
+    let context = Unmanaged.passUnretained(trace).toOpaque()
+    let application = NSApplication.shared
+    application.setActivationPolicy(.prohibited)
+    _ = NSScreen.screens
+    guard CGDisplayRegisterReconfigurationCallback(displayChanged, context) == .success else { exit(4) }
+    defer { CGDisplayRemoveReconfigurationCallback(displayChanged, context) }
+    let appKit = NotificationCenter.default.addObserver(
+        forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+    ) { _ in MainActor.assumeIsolated { trace.sample("appkit-screen-parameters", repark: true) } }
+    let workspace = NSWorkspace.shared.notificationCenter
+    let space = workspace.addObserver(
+        forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+    ) { _ in MainActor.assumeIsolated { trace.sample("workspace-active-space", repark: true) } }
+    defer {
+        NotificationCenter.default.removeObserver(appKit)
+        workspace.removeObserver(space)
+    }
+    let sampler = Timer(timeInterval: 0.1, repeats: true) { _ in
+        MainActor.assumeIsolated { trace.sample("sample", repark: true) }
+    }
+    RunLoop.main.add(sampler, forMode: .common)
+    defer { sampler.invalidate() }
+    let deadline = Timer(timeInterval: 9, repeats: false) { _ in exit(0) }
+    RunLoop.main.add(deadline, forMode: .common)
+    trace.sample("ready", repark: false)
+    application.run()
 }
 
 private final class Frames: NSObject, SCStreamOutput {
@@ -84,6 +181,10 @@ struct WindowStrip {
     @MainActor static func main() async throws {
         let args = Array(CommandLine.arguments.dropFirst())
         let physical = CGDisplayBounds(CGMainDisplayID())
+        if args.first == "rescue" {
+            try rescue(args)
+            return
+        }
         if args == ["geometry"] {
             guard let main = NSScreen.screens.first else { exit(2) }
             let visible = main.visibleFrame
@@ -108,7 +209,7 @@ struct WindowStrip {
                   "meanChannelError": Double(sum) / Double(pixels * 3)])
             return
         }
-        if args == ["physical-marker"], CGPreflightScreenCaptureAccess() {
+        if (args == ["physical-marker"] || args == ["physical-marker", "extended"]), CGPreflightScreenCaptureAccess() {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let screen = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else { exit(3) }
             let config = SCStreamConfiguration()
@@ -123,7 +224,7 @@ struct WindowStrip {
             try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: .main)
             try await stream.startCapture()
             emit(["kind": "ready", "width": config.width, "height": config.height])
-            try await Task.sleep(for: .seconds(5))
+            try await Task.sleep(for: .seconds(args.count == 2 ? 10 : 5))
             try await stream.stopCapture()
             withExtendedLifetime(output) {}
             return
@@ -190,11 +291,36 @@ struct WindowStrip {
             withExtendedLifetime(panel) {}
             return
         }
-        guard args.count == 2, args[0] == "capture", let wid = UInt32(args[1]),
-              CGPreflightScreenCaptureAccess() else { exit(2) }
+        let ids = args.dropFirst().compactMap(UInt32.init)
+        guard args.first == "capture", args.count == ids.count + 1, (1...3).contains(ids.count),
+              Set(ids).count == ids.count, CGPreflightScreenCaptureAccess() else { exit(2) }
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-        guard let window = content.windows.first(where: { $0.windowID == wid && $0.title == "Parachute Takeover B" })
-        else { exit(3) }
+        let windows = ids.compactMap { id in
+            content.windows.first { $0.windowID == id && $0.title == "Parachute Takeover B" }
+        }
+        guard windows.count == ids.count else { exit(3) }
+        var captures: [(CGWindowID, SCStream, Frames)] = []
+        for window in windows {
+            let (stream, frames) = try await startCapture(window)
+            captures.append((window.windowID, stream, frames))
+            emit(["kind": "ready", "wid": window.windowID])
+            if captures.count < windows.count { try await Task.sleep(for: .milliseconds(350)) }
+        }
+        if captures.count > 1 {
+            for (_, _, frames) in captures {
+                frames.samples = 0
+                frames.hashes.removeAll()
+            }
+        }
+        try await Task.sleep(for: .seconds(3))
+        let results = captures.map { (wid, _, frames) in
+            ["kind": "capture", "wid": wid, "complete": frames.samples, "distinctHashes": frames.hashes.count] as [String: Any]
+        }
+        for (_, stream, _) in captures { try await stream.stopCapture() }
+        for result in results { emit(result) }
+    }
+
+    @MainActor private static func startCapture(_ window: SCWindow) async throws -> (SCStream, Frames) {
         let config = SCStreamConfiguration()
         config.width = 320
         config.height = 240
@@ -206,9 +332,6 @@ struct WindowStrip {
                               configuration: config, delegate: nil)
         try stream.addStreamOutput(frames, type: .screen, sampleHandlerQueue: .main)
         try await stream.startCapture()
-        emit(["kind": "ready", "wid": wid])
-        try await Task.sleep(for: .seconds(3))
-        try await stream.stopCapture()
-        emit(["kind": "capture", "wid": wid, "complete": frames.samples, "distinctHashes": frames.hashes.count])
+        return (stream, frames)
     }
 }
