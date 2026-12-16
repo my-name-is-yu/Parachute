@@ -72,6 +72,25 @@ Chrome の空タブ作成は有望な補助手段だが、URL を開く経路や
 
 生ログ: `~/.devin-files/parachute-virtual-windows/apple-events-loop.log`（試行ごとのログと WindowServer トレースへのパスを含む）。
 
+### Apple Events で URL を開く：Chrome と Safari の差
+
+対象はタイトルではなくブラウザーの window ID で指定した。Safari では AX/WindowServer の ID と Apple Events の ID が一致した。Chrome の Apple Events ID は別なので、診断では同じフィクスチャの CDP window ID を使った。
+
+| 操作 | Chrome A の変換 | B のタブ選択 |
+|---|---|---|
+| Chrome：URL 付きで新規タブ | 有効試行 1/1 で B が active-key appearance を要求し、A が blur して Return 前に確定 | 新しいタブを選択 |
+| Chrome：未選択の空タブの URL を設定 | 有効試行 2/2 で B が active-key appearance を要求し、A が blur して Return 前に確定 | 元のタブを維持 |
+| Safari：URL 付きで新規タブ | 有効試行 2/2 で B の active-key appearance 要求・A の blur ともになく、A は Return で「か」を確定 | 元のタブを維持 |
+| Safari：未選択の空タブの URL を設定 | 有効試行 1/1 で B の active-key appearance 要求・A の blur ともになく、A は Return で「か」を確定 | 元のタブを維持 |
+
+Chrome のケースではクリックを送らず、未選択の空タブを遷移させるだけでも A が中断した。Chromium 159 の [`TabAppleScript::setURL:`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/chrome/browser/ui/cocoa/applescript/tab_applescript.mm) は、作成時の URL を保持して WebContents ができた後に設定し、既存タブと同じブラウザー起点の `WebContents::OpenURL` を使う。ネイティブのキー要求を出す箇所までは特定していない。Chrome のタブ URL 経路は製品機能に組み込まない。
+
+Chrome の新窓は、前回の有効試行で仮想座標に出ても生成時点で A の変換を中断した。今回の生成後の AX 操作との比較では開始前に未確定入力を確認できず、生成時以外は安全だとは確認できなかった。新窓は AI が随時作る経路にせず、試験版メニューのようなユーザーが開始する操作に限る。
+
+Safari の新規 URL タブは診断で A の変換を維持したが、パーク済みウィンドウを指定する試験実装では、インストール後の試行がパーク段階で止まり、タブを開くイベントを送れなかった。Automation の許可、予備タブ補充、開いたタブの AX クリック・入力・スクロール、プレビューを閉じたままの復元は未確認。Chrome と Safari のタブ操作は既存の試験版 ZIP に組み込まない。
+
+生ログ: `~/.devin-files/parachute-virtual-windows/apple-events-url-{loop,followup}.log`、`apple-events-safari-product{,-2,-3}.log`。
+
 ## 純正クライアントの利用可否
 
 VM は arm64、macOS 26.6.2。アプリ一覧・Spotlight に ChatGPT.app / Codex.app なし、PATH とグローバル npm に Codex CLI なし。公式デスクトップの DMG URL は HTTP 200（ダウンロード応答まで確認。未インストール）。[Skydive の提供条件](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac)は、Mac 版 ChatGPT に対象の Pro プランまたは Business Premium でサインインすること（地域条件あり）。[Codex のネイティブ Computer Use](https://openai.com/index/codex-for-almost-everything/) も ChatGPT ログインを案内しており、対象機能が有効なアカウント／ワークスペースと macOS の通常権限が必要。**Skydive、Codex Computer Use はどちらも操作試験未実施**。CLI で API キー認証が使えても、純正デスクトップのネイティブ配送経路を使える証拠はない。
