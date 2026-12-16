@@ -234,6 +234,16 @@ Other combinations (Chrome AppleScript, Safari `open -g` and AppleScript, and th
 
 Evidence: `history-windowserver.jsonl`, `appearance-windowserver.jsonl`, `appearance-ready-*.log`, `appearance-defocus-*.log`, `creation-ready-*.log`, and `creation-matrix-*.log` in the evidence root.
 
+### Transparent parking under separate Spaces
+
+A disposable Chrome B stayed on physical Space 1 in both placements: fully on the physical display at (770, 110), and at (-175, 110), with 175 of its 700 points overlapping the adjacent virtual display (25%). The latter was an AX position move. No preview was open and no test window covered B.
+
+In two attempts per placement, an external diagnostic process called the same `SLSSetWindowAlpha` function as Parachute's auto-parker. It returned 0 for alpha 0, but `kCGWindowAlpha` remained 1. A control with physical screenshots before and after the call confirmed that Chrome B stayed visible in both placements: OCR still saw “Agent B” on the fully physical window, and the clipped window title and advancing clock on the straddling window. Desktop-independent ScreenCaptureKit returned three distinct 700 × 520 frames with the correct fixture marker after the alpha call in each placement; this was capture of a still-visible window, not evidence that an actually transparent window renders. The probe reset alpha to 1 and disposable windows were closed.
+
+This external call route did not meet the invisibility gate on the tested macOS build. The installed Parachute process was not instrumented. Capture at verified alpha 0, click and scroll pass-through, AX actions while hidden, key-history IME preservation, and behavior during user window or Desktop changes were not tested. No default mode, installed build, or ZIP changed.
+
+Evidence: `transparent-{physical,straddle}.log`, `transparent-{physical,straddle}-control.log`, and the PNGs in the evidence directories printed in the control logs.
+
 ## Real-Mac reproduction (synthetic windows only)
 
 1. On macOS 14 or later, build and run using `make && open Parachute.app`. Open two windows of the same Chrome instance with disposable test pages: a text input for A and a changing clock plus a clickable marker for B. Keep B smaller than 1256 × 664 points.
