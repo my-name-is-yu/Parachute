@@ -15,6 +15,10 @@ private func point(_ p: CGPoint) -> [CGFloat] { [p.x, p.y] }
 private func cursor() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
 private let clientTag: Int64 = 0x504149
 
+private func fixtureSequence(_ event: NSEvent) -> Int64 {
+    event.cgEvent?.getIntegerValueField(.eventSourceUserData) ?? 0
+}
+
 private class InputArea: NSView {
     var handler: ((String, NSEvent) -> Void)?
     override var acceptsFirstResponder: Bool { true }
@@ -90,8 +94,8 @@ private final class Workspace: NSObject {
         let inside = CGRect(x: 0, y: 0, width: 280, height: 156).contains(local)
         guard inside || (held && ["drag", "up"].contains(kind)), kind != "key" else { return }
         let tag = event.cgEvent?.getIntegerValueField(.eventSourceUserData)
-        guard tag == clientTag else {
-            emit("unowned-event", ["event": kind, "local": point(local), "held": held])
+        guard tag == clientTag || tag.map({ $0 / 100000 == 33 }) == true else {
+            emit("unowned-event", ["event": kind, "local": point(local), "held": held, "id": fixtureSequence(event)])
             return
         }
         if kind == "drag" || kind == "up", !held { return }
@@ -109,11 +113,15 @@ private final class Workspace: NSObject {
             }
         }
         if kind == "up" { held = false }
+        if tag != clientTag {
+            emit("delivered", ["id": fixtureSequence(event), "event": kind, "local": point(local), "held": held,
+                               "osHeld": NSEvent.pressedMouseButtons & 1 != 0])
+        }
         update(kind)
     }
 }
 
-@MainActor private func host(_ human: Bool, display: UInt32?) {
+@MainActor private func host(_ human: Bool, display: UInt32?, inputFD: Int32? = nil) {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
     app.finishLaunching()
@@ -131,7 +139,7 @@ private final class Workspace: NSObject {
         workspace.label.stringValue = "Human fixture"
         workspace.area.handler = { kind, event in
             emit("human-" + kind, ["local": point(event.locationInWindow), "key": window.isKeyWindow,
-                                   "field": window.firstResponder === workspace.area])
+                                   "field": window.firstResponder === workspace.area, "id": fixtureSequence(event)])
         }
     } else {
         let panel = ProxyPanel(contentRect: rect, styleMask: [.titled, .nonactivatingPanel],
@@ -161,6 +169,52 @@ private final class Workspace: NSObject {
     window.title = human ? "Workspace Human A" : "Workspace AI Proxy"
     window.acceptsMouseMovedEvents = true
     window.contentView = workspace.area
+    let monitor = human ? NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp, .leftMouseDragged]) { event in
+        emit("human-app-event", ["id": fixtureSequence(event), "window": event.windowNumber])
+        return event
+    } : nil
+    defer { if let monitor { NSEvent.removeMonitor(monitor) } }
+    let input = inputFD.map { FileHandle(fileDescriptor: $0, closeOnDealloc: true) }
+    if let input {
+        var pending = Data()
+        let reader = DispatchSource.makeReadSource(fileDescriptor: input.fileDescriptor, queue: .main)
+        reader.setEventHandler {
+            var bytes = [UInt8](repeating: 0, count: 4096)
+            let count = read(input.fileDescriptor, &bytes, bytes.count)
+            guard count > 0 else { return }
+            pending.append(contentsOf: bytes.prefix(count))
+            while let end = pending.firstIndex(of: 10) {
+                let fields = String(decoding: pending[..<end], as: UTF8.self).split(separator: " ")
+                pending.removeSubrange(...end)
+                guard fields.count == 7, Int(fields[0]) == window.windowNumber,
+                      let id = Int64(fields[1]), id / 100000 == 33,
+                      let x = Double(fields[3]), let y = Double(fields[4]),
+                      (0..<280).contains(x), (0..<156).contains(y),
+                      let delta = Int(fields[6]) else { continue }
+                let kind = String(fields[2])
+                let expectedHeld = kind == "down" || (workspace.held && kind != "up")
+                guard (fields[5] == "1") == expectedHeld,
+                      ["move", "down", "drag", "up", "scroll"].contains(kind),
+                      kind != "down" || !workspace.held,
+                      !["drag", "up"].contains(kind) || workspace.held else { continue }
+                workspace.pointer = CGPoint(x: x, y: y)
+                workspace.hover = true
+                workspace.held = expectedHeld
+                if kind == "down" { workspace.selectedTarget = "canvas" }
+                emit("delivered", ["id": id, "event": kind, "local": [x,y], "held": workspace.held,
+                                   "osHeld": NSEvent.pressedMouseButtons & 1 != 0, "scrollDelta": delta])
+            }
+        }
+        reader.resume()
+        withExtendedLifetime((workspace, input, reader)) {
+            window.orderFrontRegardless()
+            emit("ready", ["pid": getpid(), "wid": window.windowNumber,
+                           "display": screen.deviceDescription[screenKey] as? NSNumber ?? 0,
+                           "content": [rect.minX, primary.frame.maxY - rect.maxY, rect.width, rect.height]])
+            app.run()
+        }
+        return
+    }
     signal(SIGUSR1, SIG_IGN)
     let activation = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
     activation.setEventHandler {
@@ -309,8 +363,8 @@ private func humanEvents(_ mode: String, _ origin: CGPoint) {
         case "human":
             host(true, display: nil)
         case "proxy":
-            guard args.count == 2, let display = UInt32(args[1]) else { exit(2) }
-            host(false, display: display)
+            guard (2...3).contains(args.count), let display = UInt32(args[1]) else { exit(2) }
+            host(false, display: display, inputFD: args.count == 3 ? Int32(args[2]) : nil)
         case "human-events":
             guard args.count == 4, let x = Double(args[2]), let y = Double(args[3]) else { exit(2) }
             humanEvents(args[1], CGPoint(x: x, y: y))
