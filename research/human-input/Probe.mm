@@ -152,6 +152,54 @@ static MarkerStream *Capture(CGWindowID wid, CGPoint marker, CGSize dimensions) 
     return output;
 }
 
+@interface PointerFrames : NSObject <SCStreamOutput>
+@property NSMutableArray<NSNumber *> *hashes;
+@property SCStream *stream;
+@end
+@implementation PointerFrames
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
+    NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sample, false);
+    if (![attachments.firstObject[SCStreamFrameInfoStatus] isEqual:@(SCFrameStatusComplete)]) return;
+    CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(sample);
+    if (!pixels || CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return;
+    const uint8_t *base = (const uint8_t *)CVPixelBufferGetBaseAddress(pixels);
+    uint64_t hash = 14695981039346656037ULL;
+    for (size_t y = 0; base && y < CVPixelBufferGetHeight(pixels); ++y)
+        for (size_t x = 0; x < CVPixelBufferGetWidth(pixels) * 4; ++x)
+            hash = (hash ^ base[y * CVPixelBufferGetBytesPerRow(pixels) + x]) * 1099511628211ULL;
+    CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+    if (base) [self.hashes addObject:@(hash)];
+}
+@end
+
+static PointerFrames *CapturePointer(CGRect crop) {
+    PointerFrames *output = [PointerFrames new];
+    output.hashes = [NSMutableArray array];
+    [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
+        completionHandler:^(SCShareableContent *content, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                for (SCDisplay *display in content.displays) {
+                    if (display.displayID != CGMainDisplayID()) continue;
+                    SCStreamConfiguration *config = [SCStreamConfiguration new];
+                    config.sourceRect = crop;
+                    config.width = crop.size.width;
+                    config.height = crop.size.height;
+                    config.showsCursor = YES;
+                    config.pixelFormat = kCVPixelFormatType_32BGRA;
+                    config.minimumFrameInterval = CMTimeMake(1, 60);
+                    SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+                    SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:nil];
+                    if (![stream addStreamOutput:output type:SCStreamOutputTypeScreen
+                        sampleHandlerQueue:dispatch_get_main_queue() error:nil]) return;
+                    output.stream = stream;
+                    [stream startCaptureWithCompletionHandler:nil];
+                    return;
+                }
+            });
+        }];
+    return output;
+}
+
 static void Snapshot(CGDirectDisplayID displayID, CGRect crop, NSString *path) {
     [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
         completionHandler:^(SCShareableContent *content, NSError *error) {
@@ -213,9 +261,166 @@ static void Send(NSString *route, const Route &sky, CGEventSourceRef source, pid
     CFRelease(event);
 }
 
+static constexpr int64_t streamTag = 0x50414932;
+
+static int EmitAIStream(bool zeroSuppression) {
+    CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    if (!source || !CGPreflightPostEventAccess()) return 2;
+    if (zeroSuppression) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        CGError suppression = CGSetLocalEventsSuppressionInterval(0);
+#pragma clang diagnostic pop
+        Log(@"legacy-suppression", @{@"status":@(suppression)});
+        CGEventSourceSetLocalEventsSuppressionInterval(source, 0);
+    }
+    CGEventSourceSetUserData(source, streamTag);
+    char line[128];
+    while (fgets(line, sizeof(line), stdin)) {
+        unsigned kind;
+        CGPoint target;
+        if (sscanf(line, "%u %lf %lf", &kind, &target.x, &target.y) != 3 ||
+            !isfinite(target.x) || !isfinite(target.y) || CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()), target) ||
+            (kind != kCGEventNull && kind != kCGEventMouseMoved && kind != kCGEventLeftMouseDown &&
+             kind != kCGEventLeftMouseDragged && kind != kCGEventLeftMouseUp)) break;
+        if (kind == kCGEventNull) {
+            if (CGWarpMouseCursorPosition(target) != kCGErrorSuccess) break;
+            continue;
+        }
+        CGEventRef event = CGEventCreateMouseEvent(source, (CGEventType)kind, target, kCGMouseButtonLeft);
+        if (!event) break;
+        CGError warp = CGWarpMouseCursorPosition(target);
+        CGEventSetIntegerValueField(event, kCGMouseEventClickState, kind == kCGEventMouseMoved ? 0 : 1);
+        CGEventPost(kCGHIDEventTap, event);
+        CFRelease(event);
+        if (warp != kCGErrorSuccess) break;
+    }
+    CFRelease(source);
+    return 0;
+}
+
+struct StreamCapture {
+    pid_t sender = 0;
+    CFMachPortRef tap = nullptr;
+    CFRunLoopSourceRef loop = nullptr;
+    CGRect targetBounds = CGRectNull;
+    CGPoint home = {};
+    CGPoint observed = {};
+    CGEventType kind = kCGEventNull;
+    CGPoint target = {};
+    uint64_t receipt = 0;
+    uint64_t restoreNs = 0;
+    CGError restoreStatus = kCGErrorSuccess;
+    unsigned drops = 0;
+    bool disabled = false;
+    bool restore = true;
+    bool associated = true;
+
+    static CGEventRef filter(CGEventTapProxy, CGEventType type, CGEventRef event, void *context) {
+        auto &state = *static_cast<StreamCapture *>(context);
+        if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+            state.disabled = true;
+            return event;
+        }
+        if (CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID) != state.sender ||
+            CGEventGetIntegerValueField(event, kCGEventSourceUserData) != streamTag) return event;
+        ++state.drops;
+        state.receipt = Now();
+        state.observed = Pointer();
+        state.kind = type;
+        state.target = CGEventGetLocation(event);
+        if (state.restore && CGRectContainsPoint(state.targetBounds, state.observed)) {
+            state.restoreStatus = CGWarpMouseCursorPosition(state.home);
+            state.restoreNs = Now() - state.receipt;
+        } else {
+            state.restoreNs = 0;
+        }
+        return nullptr;
+    }
+
+    bool start() {
+        tap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
+            CGEventMaskBit(kCGEventMouseMoved) | CGEventMaskBit(kCGEventLeftMouseDown) |
+            CGEventMaskBit(kCGEventLeftMouseDragged) | CGEventMaskBit(kCGEventLeftMouseUp), filter, this);
+        if (!tap || !(loop = CFMachPortCreateRunLoopSource(nullptr, tap, 0))) return false;
+        CFRunLoopAddSource(CFRunLoopGetMain(), loop, kCFRunLoopDefaultMode);
+        return true;
+    }
+
+    ~StreamCapture() {
+        if (!associated) CGAssociateMouseAndMouseCursorPosition(true);
+        if (loop) {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), loop, kCFRunLoopDefaultMode);
+            CFRelease(loop);
+        }
+        if (tap) {
+            CFMachPortInvalidate(tap);
+            CFRelease(tap);
+        }
+    }
+};
+
+static void MotionMatrix(StreamCapture &stream, CGRect chrome, CGPoint target, BOOL zeroSuppression) {
+    CGPoint home = CGPointMake(NSMinX(chrome) + 105, NSMaxY(chrome) - 85);
+    stream.home = home;
+    PointerFrames *frames = CGPreflightScreenCaptureAccess()
+        ? CapturePointer(CGRectMake(home.x - 24, home.y - 24, 72, 72)) : nil;
+    CGWarpMouseCursorPosition(home);
+    Pump(.5);
+    NSNumber *visible = frames.hashes.lastObject;
+    CGWarpMouseCursorPosition(target);
+    Pump(.2);
+    NSNumber *absent = frames.hashes.lastObject;
+    BOOL calibrated = visible && absent && ![visible isEqual:absent];
+    for (NSString *policy in @[@"leave", @"tap-restore", @"disassociate", @"poll", @"bare", @"bare-disassociate"]) {
+        CGWarpMouseCursorPosition(home);
+        Pump(.15);
+        BOOL frameReady = calibrated && [frames.hashes.lastObject isEqual:visible];
+        NSUInteger first = frames.hashes.count;
+        stream.restore = [policy isEqual:@"tap-restore"] || [policy isEqual:@"disassociate"];
+        CGError association = kCGErrorSuccess, reassociation = kCGErrorSuccess;
+        if ([policy containsString:@"disassociate"]) {
+            association = CGAssociateMouseAndMouseCursorPosition(false);
+            stream.associated = association != kCGErrorSuccess;
+        }
+        unsigned drops = stream.drops;
+        uint64_t request = Now(), firstAway = 0;
+        Log(@"ai-stream-request", @{@"type":@([policy hasPrefix:@"bare"] || [policy isEqual:@"poll"] ?
+            kCGEventNull : kCGEventMouseMoved), @"target":XY(target)});
+        double maxDistance = 0;
+        while (Now() - request < 180000000) {
+            Pump(.002);
+            CGPoint p = Pointer();
+            maxDistance = fmax(maxDistance, hypot(p.x-home.x, p.y-home.y));
+            if (!firstAway && CGRectContainsPoint(stream.targetBounds, p)) {
+                firstAway = Now() - request;
+                if ([policy isEqual:@"poll"]) CGWarpMouseCursorPosition(home);
+            }
+        }
+        if (!stream.associated) {
+            reassociation = CGAssociateMouseAndMouseCursorPosition(true);
+            stream.associated = reassociation == kCGErrorSuccess;
+        }
+        NSUInteger absentCount = 0;
+        for (NSUInteger i = first; i < frames.hashes.count; ++i)
+            absentCount += frameReady && [frames.hashes[i] isEqual:absent];
+        Log(@"motion-trial", @{@"policy":policy, @"frames":@(frames.hashes.count - first),
+            @"calibrated":@(frameReady), @"absentFrames":@(absentCount), @"dropped":@(stream.drops - drops),
+            @"pollMaxPt":@(maxDistance), @"atTapPt":@(stream.drops > drops ?
+                hypot(stream.observed.x-home.x, stream.observed.y-home.y) : 0),
+            @"firstAwayMs":@(firstAway / 1e6), @"association":@(association), @"reassociation":@(reassociation),
+            @"checkedMs":@((Now() - request) / 1e6),
+            @"zeroSuppression":@(zeroSuppression)});
+        if (!stream.associated || stream.disabled) break;
+    }
+    [frames.stream stopCaptureWithCompletionHandler:nil];
+}
+
 static int Run(NSDictionary *config) {
     if (!CGPreflightListenEventAccess() || !CGPreflightPostEventAccess()) return 2;
     NSString *mode = config[@"mode"];
+    if ([mode isEqual:@"recover"] && [config[@"repairAssociation"] boolValue])
+        CGAssociateMouseAndMouseCursorPosition(true);
     pid_t pid = [config[@"pid"] intValue];
     CGDirectDisplayID did = [config[@"display"] unsignedIntValue];
     NSApplication *app = NSApplication.sharedApplication;
@@ -379,6 +584,8 @@ static int Run(NSDictionary *config) {
         CFRelease(runLoopSource);
     }
     BOOL inverse = [mode hasPrefix:@"alternative"];
+    BOOL streamMode = [mode hasSuffix:@"-stream"];
+    BOOL motionOnly = [mode isEqual:@"alternative-motion-stream"];
     BOOL handover = inverse && [mode hasSuffix:@"-handover"];
     BOOL logicalAI = [mode hasPrefix:@"sky-logical"];
     BOOL dual = [mode hasSuffix:@"-dual"];
@@ -412,9 +619,24 @@ static int Run(NSDictionary *config) {
     }
     CGWindowID panelID = (CGWindowID)panel.windowNumber;
     CGRect panelBounds = CGRectMake(ai.x - 120, ai.y - 80, 240, 160);
+    StreamCapture stream;
+    if (streamMode) {
+        stream.sender = [config[@"aiStreamPID"] intValue];
+        stream.targetBounds = virtualBox;
+        stream.restore = ![config[@"streamPolicy"] isEqual:@"drop"];
+        if (stream.sender <= 0 || !stream.start()) return 4;
+    }
     Log(@"setup", @{@"mode":mode, @"sourceState":@(sourceState), @"chromeWindow":@(wid), @"initial":XY(initial),
         @"chromeBounds":@[@(box.origin.x),@(box.origin.y),@(box.size.width),@(box.size.height)],
         @"chromeOrigin":XY(origin), @"page":page, @"ai":XY(ai), @"panelWindow":@(panelID), @"markerCalibrated":@(capture.baseline)});
+    if (motionOnly) {
+        MotionMatrix(stream, box, ai, [config[@"streamPolicy"] isEqual:@"zero-suppression"]);
+        [capture.stream stopCaptureWithCompletionHandler:nil];
+        CGError status = CGWarpMouseCursorPosition(initial);
+        Log(@"restored", @{@"status":@(status), @"system":XY(Pointer()), @"initial":XY(initial)});
+        CFRelease(source);
+        return stream.disabled || !stream.associated || status != kCGErrorSuccess ? 5 : 0;
+    }
     if (!native) {
         Send(@"native", sky, source, getpid(), panelID, panelBounds, kCGEventMouseMoved, ai, ai, ai, group);
         Pump(0.13);
@@ -469,17 +691,51 @@ static int Run(NSDictionary *config) {
         start = global(page[@"tooltip"]);
         if (!CGRectContainsPoint(box, start)) return 3;
     }
+    if (hover && inverse) {
+        NSArray *path = page[@"hover"];
+        start = global(path[0]);
+        end = global(path[1]);
+    }
     CGPoint last = start;
     CGPoint aiLast = ai;
     NSString *aiRoute = inverse || logicalAI ? @"sky" : @"native";
     NSString *humanRoute = logicalAI || targetedDnD ? @"sky" : mode;
     auto sendAI = [&](CGEventType type, CGPoint target, int64_t tag) {
+        if (streamMode) {
+            stream.home = last;
+            unsigned before = stream.drops;
+            CGError association = kCGErrorSuccess;
+            if ([config[@"streamPolicy"] isEqual:@"disassociate"]) {
+                association = CGAssociateMouseAndMouseCursorPosition(false);
+                stream.associated = association != kCGErrorSuccess;
+            }
+            uint64_t request = Now();
+            Log(@"ai-stream-request", @{@"type":@(type), @"target":XY(target)});
+            while (stream.drops == before && !stream.disabled && Now() - request < 650000000) Pump(.002);
+            if (!stream.associated) {
+                stream.associated = CGAssociateMouseAndMouseCursorPosition(true) == kCGErrorSuccess;
+            }
+            if (stream.drops != before + 1 || stream.disabled || stream.kind != type ||
+                !CGRectContainsPoint(panelBounds, stream.target) || !stream.associated) {
+                healthy = NO;
+                Log(@"ai-stream-missed", @{@"type":@(type), @"lastType":@(stream.kind),
+                    @"dropDelta":@(stream.drops - before), @"disabled":@(stream.disabled)});
+                return;
+            }
+            CGPoint after = Pointer();
+            Log(@"ai-stream-sample", @{@"type":@(type), @"home":XY(stream.home), @"atTap":XY(stream.observed),
+                @"afterTap":XY(after), @"association":@(association), @"restore":@(stream.restoreStatus),
+                @"restoreMs":@(stream.restoreNs / 1e6), @"requestMs":@((stream.receipt - request) / 1e6)});
+            if (CGRectContainsPoint(virtualBox, after)) CGWarpMouseCursorPosition(stream.home);
+        }
         if (logicalAI || handover) CGWarpMouseCursorPosition(target);
         Send(aiRoute, sky, source, getpid(), panelID, panelBounds, type, target, aiLast, target, tag);
     };
     BOOL aiHeld = NO;
     BOOL held = NO;
     int seq = 0;
+    uint64_t deferNs = 0;
+    uint64_t releaseNs = 0;
     for (int i = wheel || cursorFixture ? 0 : -1; !menu && i <= (tooltip ? -1 : wheel ? 5 : cursorFixture ? 7 : 9); i++) {
         NSDictionary *current = ChromeWindow(pid);
         if (Front() != pid || WID(current) != wid || !CGRectEqualToRect(box, Bounds(current)) ||
@@ -487,7 +743,7 @@ static int Run(NSDictionary *config) {
             healthy = NO;
             break;
         }
-        double fraction = fmax(0, fmin(i, 8)) / 8.0;
+        double fraction = hover && inverse ? (i + 1) / 10.0 : fmax(0, fmin(i, 8)) / 8.0;
         CGPoint p = CGPointMake(round(start.x + (end.x - start.x) * fraction), round(start.y + (end.y - start.y) * fraction));
         CGEventType type = i == -1 || hover ? kCGEventMouseMoved : i == 0 ? kCGEventLeftMouseDown :
             i == 9 ? kCGEventLeftMouseUp : kCGEventLeftMouseDragged;
@@ -588,6 +844,11 @@ static int Run(NSDictionary *config) {
         }
         if ((nativeDnD || targetedDnD) && i == 8) Pump(.6);
         if (wheel || shimFault || cursorFixture || tooltip || dnd) continue;
+        if (handover && !hover && i == 2 && held && NSEvent.pressedMouseButtons) {
+            deferNs = Now();
+            Log(@"handover-deferred", @{@"globalButtons":@(NSEvent.pressedMouseButtons)});
+        }
+        if (handover && i == 9 && !hover) releaseNs = sendNs;
         if ([mode isEqual:@"hold"] && i == 2) {
             Log(@"held-barrier", @{@"window":@(wid)});
             Pump(7);
@@ -599,6 +860,7 @@ static int Run(NSDictionary *config) {
             CGEventType phase = i == -1 ? kCGEventLeftMouseDown : i == 9 ? kCGEventLeftMouseUp : kCGEventLeftMouseDragged;
             CGPoint target = CGPointMake(ai.x + (i == 9 ? 44 : i == -1 ? 0 : i * 7), ai.y);
             sendAI(phase, target, group + 100);
+            if (!healthy) break;
             aiHeld = i != 9;
             aiLast = target;
             Pump(0.13);
@@ -609,8 +871,10 @@ static int Run(NSDictionary *config) {
             CGPoint target = CGPointMake(ai.x + (i-4)*22, ai.y);
             for (CGEventType t : {kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseUp}) {
                 sendAI(t, target, group + i);
+                if (!healthy) break;
                 Pump(0.09);
             }
+            if (!healthy) break;
             Log(@"overlap", @{@"humanSeq":@(seq), @"humanHeld":@(held), @"aiCount":@(counter.count),
                 @"system":XY(Pointer()), @"target":XY(target), @"front":@(Front() == pid)});
             if (i == 4 && config[@"snapshot"]) {
@@ -621,6 +885,14 @@ static int Run(NSDictionary *config) {
     }
     if (handover && healthy && !held && !NSEvent.pressedMouseButtons &&
         OnDisplay(panel, did) && panel.visible && Front() == pid) {
+        uint64_t requested = deferNs ?: Now();
+        uint64_t granted = Now();
+        CGPoint home = Pointer();
+        CGError warp = CGWarpMouseCursorPosition(ai);
+        uint64_t warped = Now();
+        Log(@"handover-granted", @{@"waitMs":@((granted - requested) / 1e6),
+            @"afterUpPostMs":@(releaseNs ? (warped - releaseNs) / 1e6 : 0),
+            @"warpMs":@((warped - granted) / 1e6), @"status":@(warp), @"errorPt":@(hypot(Pointer().x-ai.x, Pointer().y-ai.y))});
         for (int step = 0; step < (hover ? 5 : 3); ++step) {
             CGPoint target = CGPointMake(ai.x + step * 11, ai.y);
             if (hover) {
@@ -636,6 +908,7 @@ static int Run(NSDictionary *config) {
             aiLast = target;
         }
         Log(@"boundary-ai", @{@"system":XY(Pointer()), @"globalButtons":@(NSEvent.pressedMouseButtons)});
+        if (Front() == pid && !NSEvent.pressedMouseButtons) CGWarpMouseCursorPosition(home);
     }
     CGPoint endPointer = Pointer();
     if (aiHeld && ((OnDisplay(panel, did) && panel.visible) ||
@@ -667,6 +940,8 @@ static int Run(NSDictionary *config) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc != 2) return 2;
+        if (!strcmp(argv[1], "--ai-stream") || !strcmp(argv[1], "--ai-stream-zero"))
+            return EmitAIStream(!strcmp(argv[1], "--ai-stream-zero"));
         NSData *data = [NSData dataWithContentsOfFile:@(argv[1])];
         NSDictionary *config = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         return config ? Run(config) : 2;

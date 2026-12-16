@@ -34,6 +34,7 @@ MODES = ("native", "pid", "sky", "rewrite", "alternative", "cdp")
 EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "sky-hover-dual",
                "cdp-dual", "alternative-dual", "alternative-hover", "alternative-handover", "alternative-hover-handover",
                "sky-logical", "sky-logical-hover", "sky-dnd", "sky-menu", "native-menu",
+               "alternative-stream", "alternative-hover-stream", "alternative-motion-stream",
                "shim-click", "shim-hover", "shim-click-view", "shim-hover-view", "shim-fault-view", "shim-wheel-view",
                "shim-cursor-view", "shim-cursor-native", "shim-tooltip-view", "shim-tooltip-native",
                "shim-menu-native", "shim-dnd-view", "shim-dnd-native", "native-dnd", "shim-click-hit", "shim-hover-hit",
@@ -180,6 +181,12 @@ def summarize(mode, rows, status):
     logical_hover = [r for r in motions if r["target"] == "text" and r["hovered"] and r["buttons"] == 0 and r["trusted"]
                      and ai_downs and clicks and ai_downs[0]["ns"] <= r["receiveNs"] < clicks[-1]["ns"]
                      and any(not x["globalHeld"] and math.dist(r["point"], x["client"]) <= 1 for x in events)]
+    if mode == "alternative-hover-stream" and ai_downs and clicks:
+        logical_hover = [event for index, event in enumerate(events) if not event["globalHeld"] and
+                         ai_downs[0]["ns"] <= event["sendNs"] < clicks[-1]["ns"] and
+                         any(event["sendNs"] <= motion["receiveNs"] <
+                             (events[index + 1]["sendNs"] if index + 1 < len(events) else clicks[-1]["ns"]) and
+                             math.dist(motion["point"], event["client"]) <= 1 for motion in logical_hover)]
     fault = only(rows, "runner", "shim-controller-killed")
     after_fault = only(rows, "probe", "shim-native-after")
     post_fault = [r for r in dom if fault and r["receiveNs"] > fault[0]["ns"]]
@@ -195,13 +202,15 @@ def summarize(mode, rows, status):
             "selection": {k: final.get(k) for k in ("text", "anchor", "focus", "inLine", "hovered")},
             "focusPreserved": focus, "humanPosted": len(events), "humanMissing": missing,
             "extraMouseCallbacks": extras, "dragButtonsWrong": dragButtonsWrong,
+            "extraMouseMoves": len(unmatched_motion),
             "queuedFiltered": max((r["reply"].get("filtered", 0) for r in only(rows, "runner", "shim-reply")), default=0),
             "maxPointErrorPt": max(errors, default=None), "domCounts": dict(counts),
             "aiClicks": len(clicks), "aiWhileHumanHeld": len([r for r in overlaps if r["humanHeld"]]),
             "aiDuringObservedSelection": actual_overlap,
             "aiDragCallbacks": len(only(rows, "probe", "ai-drag")),
             "hoverDuringRealHold": len(hover_matches) if mode.startswith("shim-hover") or mode == "sky-hover-dual" else None,
-            "hoverDuringLogicalHold": len(logical_hover) if mode in ("alternative-hover", "sky-logical-hover") else None,
+            "hoverDuringLogicalHold": len(logical_hover) if mode in
+            ("alternative-hover", "alternative-hover-stream", "sky-logical-hover") else None,
             "aiAimMaxPt": max((math.dist(x["system"], x["target"]) for x in overlaps if not mode.startswith("alternative")),
                              default=None),
             "nativeCursorMaxPt": max((math.dist(x["system"], x["point"]) for x in events
@@ -250,7 +259,7 @@ def open_cdp(profile, page_url):
 
 
 def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromium_snapshot=None, shim_screen_y_offset=0,
-          source_state=None, target=None, text_widget="text"):
+          source_state=None, target=None, text_widget="text", stream_policy="restore"):
     dom = []
     probe_rows = []
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Page, rows=dom))
@@ -260,6 +269,7 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
     status = None
     setup = None
     chrome = None
+    stream = None
     listener = control = shim_input = None
     with tempfile.TemporaryDirectory(prefix="chrome-", dir=WORK) as profile, output.open("a") as log:
         def record(row):
@@ -272,6 +282,7 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                 return
             record({"stage": "runner", "kind": "watchdog-recover"})
             config.update(mode="recover-shim" if mode.startswith("shim-") else "recover",
+                          repairAssociation=mode == "alternative-motion-stream" or stream_policy == "disassociate",
                           window=setup["chromeWindow"], initial=setup["initial"], ai=setup["ai"])
             settings.write_text(json.dumps(config))
             recovery = subprocess.run([str(WORK / "probe"), str(settings)], stdout=subprocess.PIPE,
@@ -358,6 +369,14 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
             config = {"mode": mode, "pid": chrome.pid, "display": display, "page": ready,
                       "chromiumSnapshot": bool(chromium_snapshot), "shimScreenYOffset": shim_screen_y_offset,
                       "generic": target is not None, "target": target}
+            if mode.endswith("-stream"):
+                worker = "--ai-stream-zero" if stream_policy == "zero-suppression" else "--ai-stream"
+                stream = subprocess.Popen([str(WORK / "probe"), worker], text=True, stdin=subprocess.PIPE,
+                                          stdout=subprocess.PIPE)
+                config.update(aiStreamPID=stream.pid, streamPolicy=stream_policy)
+                if stream_policy == "zero-suppression":
+                    result = start_reading(stream).get(timeout=2)
+                    record({"stage": "emitter", **result})
             if source_state is not None:
                 config["sourceState"] = source_state
             if mode.startswith("shim-cursor-"):
@@ -376,6 +395,7 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                 if row is None:
                     status = proc.wait(timeout=1)
                     if status != 0 and setup and not only(probe_rows, "probe", "restored"):
+                        stop(stream)
                         recover()
                     break
                 record({"stage": "probe", **row})
@@ -420,6 +440,11 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                     subprocess.run(["screencapture", "-x", "-m", str(capture)], check=True, timeout=2)
                     proc.stdin.write("+")
                     proc.stdin.flush()
+                if row["kind"] == "ai-stream-request":
+                    stream.stdin.write("{} {} {}\n".format(row["type"], *row["target"]))
+                    stream.stdin.flush()
+                if row["kind"] == "ai-stream-missed":
+                    stop(stream)
                 if row["kind"] == "shim-recovery-calibrate":
                     matches = [event for event in dom if event["kind"] == "mousemove" and event["trusted"] and
                                event["receiveNs"] >= row["beginNs"] and
@@ -445,11 +470,13 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                     break
             time.sleep(.28)
         except (KeyboardInterrupt, queue.Empty, subprocess.TimeoutExpired, OSError, ValueError):
+            stop(stream)
             stop(proc)
             if proc and setup and not only(probe_rows, "probe", "restored"):
                 recover()
             raise
         finally:
+            stop(stream)
             stop(proc)
             stop(driver)
             for connection in (shim_input, control, listener):
@@ -482,6 +509,7 @@ def main():
     parser.add_argument("--source-state", type=int, choices=(-1, 0, 1), help="CGEventSource state ID for SkyLight controls")
     parser.add_argument("--target", choices=("chromium", *LAB_TARGETS), default="chromium")
     parser.add_argument("--text-widget", choices=("text", "slider", "split", "table", "filter"), default="text")
+    parser.add_argument("--stream-policy", choices=("drop", "restore", "disassociate", "zero-suppression"), default="restore")
     args = parser.parse_args()
     if args.text_widget != "text" and args.target != "text":
         parser.error("--text-widget requires --target text")
@@ -539,7 +567,7 @@ def main():
                     summaries.append(trial(mode, info["did"], round_index + 1, args.output, args.snapshot,
                                            args.lab_no_sandbox, chromium_snapshot, args.shim_screen_y_offset,
                                            args.source_state, None if args.target == "chromium" else args.target,
-                                           args.text_widget))
+                                           args.text_widget, args.stream_policy))
         if "hold" in args.modes:
             summaries.append(trial("hold", info["did"], 1, args.output, None))
     finally:
@@ -556,6 +584,10 @@ def main():
             return row["shimFaultRecovered"]
         if mode == "native-dnd":
             return row["exactTrustedDrops"] == 1
+        if mode == "alternative-stream":
+            return row["exactSelection"] and row["aiDuringObservedSelection"] == 3 and not row["humanMissing"]
+        if mode == "alternative-hover-stream":
+            return row["hoverDuringLogicalHold"] == 10 and row["aiDragCallbacks"] == 3 and not row["humanMissing"]
         if mode in ("native", "cdp") and not (row["exactSelection"] and row["focusPreserved"]
                                              and not row["humanMissing"] and not row["dragButtonsWrong"]):
             return False

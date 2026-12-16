@@ -102,7 +102,12 @@
     report("selection", value);
   });
   window.addEventListener("load", () => {
+    const textRange = document.createRange();
+    textRange.selectNodeContents(line);
+    const textBox = textRange.getBoundingClientRect();
     report("ready", {start:edge(4,false), end:edge(14,true), marker:center(marker), recovery:center(button), wheel:center(wheel),
+      textBounds:[textBox.left, textBox.top, textBox.right, textBox.bottom],
+      hover:[edge(4,false), edge(7,true)],
       cursors:[edge(4,false), ...Array.from(document.querySelectorAll("#cursor-zones span"), center)],
       tooltip:center(document.querySelector("#tooltip")),
       drag:[center(drag),center(drop)],

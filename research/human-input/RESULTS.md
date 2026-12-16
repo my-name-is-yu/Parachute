@@ -385,3 +385,49 @@ python3 -B native.py textedit --hybrid --runs 1 --output .work/phase11-repro/tex
 python3 -B run.py --runs 1 --modes native-dnd sky-dnd native-menu sky-menu --output .work/phase11-repro/chrome-native-ui.jsonl
 python3 -B run.py --chromium-snapshot 1774315 --shim-screen-y-offset 56 --runs 3 --modes shim-fault-post shim-fault-view --output .work/phase11-repro/recovery.jsonl
 ```
+
+## Phase 12: Separate-process warp and relay
+
+The disposable sender explicitly warps to V, then HID-posts a tagged mouse event. The arbiter matches the exact sender PID and tag, drops that event at HID, restores the human point when the pointer has reached V, and posts a **fresh** window-local event to the owned proxy. Stock Chrome stays unmodified; its human input is a separate synthetic native HID stream. This is a stream model, not an interception test against stock Skydive or its intervention path.
+
+### Cursor displacement and sampled frames
+
+Two stationary matrices, one at default suppression and one with both deprecated `CGSetLocalEventsSuppressionInterval(0)` (returned 0) and the supported source-specific setter. Each cell is one probe per suppression setting. The 60 Hz requested physical-display stream included the cursor and hashed a 72 × 72 pt patch calibrated at the human point and with the cursor on V. The table counts only complete frames matching the absent calibration.
+
+| Intervention | Sampled Quartz displacement | Absent frames, default / zero suppression |
+|---|---|---|
+| Warp + posted move, HID drop only | **1,000 pt** at tap and poll | **2/4**, **2/3** |
+| Warp + posted move, restore in HID callback | **1,000 pt** at tap, **0 pt** at later poll | **0/9**, **0/10** |
+| Same restore with cursor association disabled during the operation | **1,000 pt** at tap in both; **0 / 1,000 pt** at poll | **0/10**, **1/9** |
+| Bare warp, request a poll every 2 ms and restore on displacement | **1,000 pt** at poll; first detection **2.40 / 2.32 ms** from controller request | **0/9**, **0/10** |
+| Bare warp, no restore until after measurement | **1,000 pt** at poll; **0** matching HID events in both runs | **1/1**, **1/1** |
+| Bare warp with cursor association disabled | **1,000 pt** at poll; **0** matching HID events in both runs | **2/3**, **2/3** |
+
+Both association calls returned 0 but did not block explicit warps. Cursor sampling is not a frame deadline: an in-tap cursor correction can precede the next observed frame without preventing an earlier update or routing transition. An absent-hash count of zero does not prove flicker-free output. Suppression settings did not prevent displacement and were not isolated from each other. Physical mouse and trackpad reports were not tested.
+
+The three-run stock Chrome relay control with the titled text still present gave exact A selections **3/3**, median **3** proxy clicks during selection and **0** unmatched human waypoints or wrong drag button states. In B it gave median **4/10** during-hold waypoints, **6/11** unmatched human moves and **3** proxy drag callbacks. All **42/42** observed originals were dropped; the cursor was at the intended human point immediately after each callback, despite a median displacement of **1,236 pt** in A and **1,208 pt** in B at HID entry. Median extra DOM mouse moves were **1** in A and **3** in B. B also had **6** mouse-outs over three runs at an AI coordinate on V; the delayed-handover control had **none** before handover. A Chrome renderer can therefore observe a tracking transition despite a clean post-restore coordinate sample.
+
+There were two distinct hover failures. The physical-coordinate mouse-out reproduced at client **x=385** even in the delayed-handover arm **before** AI moved the cursor, and that coordinate was inside the measured text range. Removing the title in a three-run control did not reliably change the result (**4/10**, **4/10**, **10/10** during the relay hold). This rules out the title or an overlapping AI warp as the sole reason for the original broad-path loss; the reason Chrome stopped targeting the text at that physical coordinate is not established. The V-coordinate mouse-outs are a separate additional regression induced by the warp/restore route.
+
+Using a shorter hover path derived from DOM ranges (client **x=211–335**), the final §7 matrix obtained:
+
+| Arm, 3 runs each | Median human outcome | Median proxy outcome | Median extra DOM moves | Median at-tap / post-tap displacement |
+|---|---|---|---:|---:|
+| A — native selection, concurrent relay clicks | Exact **3/3**; **11/11** waypoints and **8/8** drags with `buttons=1` in each run | **3** clicks during observed selection | 1 | **1,236 / 0 pt** |
+| B — native hover, concurrent relay drag | **11/11** waypoints; all **10/10** sent during the proxy hold matched trusted CSS hover with `buttons=0` in each run | **3** drag callbacks | 6 | **1,096 / 0 pt** |
+
+Arm B starts with one baseline move before the proxy down. It still had **15** V-coordinate mouse-outs in three runs, five per run. The shorter path fixes fixture waypoint delivery, **not** arbitrary-path or uninterrupted native hover. All **12/12** trials including handover controls restored normally.
+
+### Gesture boundary
+
+In three native-human selection trials, the synthetic handover request made during a held drag waited a median **947.2 ms**; the completed warp came **131.8 ms** after the mouse-up was posted, including the harness's 130 ms dispatch settle. In three idle requests, median warp-call time was **0.258 ms** (deferred path: **0.346 ms**). All six warps had zero sampled point error. These measure cursor transfer, not menu or drag completion. No mid-gesture real warp is performed by this policy.
+
+In stock Chrome, both DnD routes produced trusted `dragstart` in **3/3** trials. Native dispatch completed the exact trusted drop in **3/3**; targeted dispatch completed **0/3**, with no DOM `dragenter`. This demonstrates why the tested targeted DnD route needs a native fallback; it does not rule out a different no-warp implementation. Chrome's context menu opened in **3/3** for both routes: median **215.7 ms** native and **111.6 ms** targeted from the start of the input sequence to a matching menu window. The native sequence includes a 60 ms pre-positioning settle. Targeted right-click needs no handover to **open** this menu; selection inside it, system menus and inter-app drops remain unverified.
+
+```sh
+mkdir -p .work/phase12-repro
+python3 -B run.py --runs 3 --modes alternative-stream alternative-hover-stream alternative-handover alternative-hover-handover --output .work/phase12-repro/overlap.jsonl
+python3 -B run.py --runs 1 --modes alternative-motion-stream --output .work/phase12-repro/motion.jsonl
+python3 -B run.py --runs 1 --modes alternative-motion-stream --stream-policy zero-suppression --output .work/phase12-repro/motion-zero.jsonl
+python3 -B run.py --runs 3 --modes native-dnd sky-dnd native-menu sky-menu --output .work/phase12-repro/ui.jsonl
+```
