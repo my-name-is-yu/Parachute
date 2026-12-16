@@ -243,3 +243,38 @@ python3 -B run.py --chromium-snapshot 1774315 --shim-screen-y-offset 56 --runs 3
   --modes shim-click-hit shim-hover-hit shim-click-view shim-hover-view --output .work/phase8/hit.jsonl
 python3 -B run.py --runs 3 --modes sky-hover-dual --output .work/phase8/chrome-hover.jsonl
 ```
+
+## Phase 8 follow-up: signing controls and browser drag/drop
+
+VM: macOS 26.6.2 (25G83), SIP enabled. The launch probe tested an owned executable and an owned, inert dylib that emits a marker when loaded. None of the three variants used a library-validation exception.
+
+| Target | Launch without DYLD environment | Launch with `DYLD_INSERT_LIBRARIES` |
+|---|---|---|
+| Owned ad-hoc, no hardened runtime | Main entered, exit 0, empty stderr | Marker and main both observed, exit 0, empty stderr |
+| Owned ad-hoc, hardened runtime | Main entered, exit 0, empty stderr | Main entered but no marker, exit 0, empty stderr |
+| Owned ad-hoc, hardened runtime with `get-task-allow` | Main entered, exit 0, empty stderr | Main entered but no marker, exit 0, empty stderr |
+
+The hardened results are silent non-loads, not loader crashes or measured debugger failures. The probe does not distinguish at which policy stage the request was omitted. It did not set session-wide launch environment, use root attaches or remote threads, patch Mach-O load commands, or replace app bundles. TextEdit, Finder and Safari were not launch-injection targets; the prior signature inventory is not runtime evidence.
+
+| Runtime and route | Observed |
+|---|---|
+| Installed Chrome, **without shim**, synthetic system-pointer route | **3/3** trusted HTML5 drops with the exact payload, and `dragend.dropEffect=copy`. The fixture explicitly agrees on the copy operation and the native arm dwells 600 ms inside the target before releasing. This rules out a blanket VM limitation on synthetic HTML5 drop. |
+| Chromium snapshot, native synthetic pointer with shim loaded | **2/3** dragstarts, **0/3** drops. In both started attempts, drag tracking left the page and ended before the cursor reached the destination even though the real button was still sampled as held. An ordinary mouse-up later reached the drop element. This does not isolate the cause from build, geometry, or loader differences. |
+| Chromium snapshot, direct-view route | **3/3** dragstarts, **0/3** drops, no DOM `dragenter` in these runs. |
+| Chromium snapshot, dedicated title tooltip affordance | Native tooltip visibly present in **3/3** captures after a 1.5 s dwell. Direct-view route reached the intended button in **2/2** valid captures; neither showed a tooltip. One more direct-view trial exited during setup (status 3, no capture). Screenshots: `.work/phase9/controls-shim-tooltip-{native,view}-*.png`. |
+| Electron 45.7.0, owned offscreen fixture via Electron's debugger API | One run: exact Japanese drag-selection (4 → 15), trusted CSS hover with `buttons=0`, 48 px scroll, and a trusted exact drop from `Input.dispatchDragEvent`. This is a renderer positive control without in-process injection, native tracking, OS drag capture, tooltip presentation, or simultaneous AI input. |
+| Owned plain AppKit dispatch control | Both `NSApplication.sendEvent:` and `NSWindow.sendEvent:` delivered down/drag/up at requested local coordinates with the system cursor fixed on the virtual display; **0/6** requested enter/move/exit callbacks. Global buttons were **0/6** across delivered callbacks. This control has no swizzles and does not test text selection or wheel behavior. |
+
+The aggregate Chromium snapshot runner exited 1 for the failed tooltip setup, not because an operation-level drop gate fired. The new `native-dnd` arm is gated on a single trusted drop with an exact payload. Firefox and the Chromium shim on Electron and plain AppKit were not tested.
+
+```sh
+mkdir -p .work/phase9
+python3 -B boundaries.py --launch-policy
+python3 -B boundaries.py --local
+npm install --prefix .work/phase9 --no-audit --no-fund electron@45.7.0
+.work/phase9/node_modules/.bin/electron "$PWD/electron-control.cjs"
+python3 -B run.py --runs 3 --modes native-dnd --output .work/phase9/stock-dnd.jsonl
+python3 -B run.py --chromium-snapshot 1774315 --shim-screen-y-offset 56 --runs 3 \
+  --modes shim-dnd-native shim-dnd-view shim-tooltip-native shim-tooltip-view \
+  --output .work/phase9/controls.jsonl
+```

@@ -355,8 +355,8 @@ static int Run(NSDictionary *config) {
     BOOL nativeCursor = [mode isEqual:@"shim-cursor-native"];
     BOOL tooltip = [mode hasPrefix:@"shim-tooltip-"];
     BOOL menu = [mode isEqual:@"shim-menu-native"];
-    BOOL dnd = [mode hasPrefix:@"shim-dnd-"];
-    BOOL nativeDnD = [mode isEqual:@"shim-dnd-native"];
+    BOOL nativeDnD = [mode isEqual:@"shim-dnd-native"] || [mode isEqual:@"native-dnd"];
+    BOOL dnd = nativeDnD || [mode isEqual:@"shim-dnd-view"];
     BOOL nativeTooltip = [mode isEqual:@"shim-tooltip-native"];
     BOOL native = [mode isEqual:@"native"] || [mode isEqual:@"hold"] || inverse || nativeDnD;
     BOOL hasAI = ![mode isEqual:@"native"] && ![mode isEqual:@"hold"];
@@ -417,6 +417,10 @@ static int Run(NSDictionary *config) {
     if (dnd) {
         start = global(page[@"drag"][0]);
         end = global(page[@"drag"][1]);
+    }
+    if (tooltip) {
+        start = global(page[@"tooltip"]);
+        if (!CGRectContainsPoint(box, start)) return 3;
     }
     CGPoint last = start;
     CGPoint aiLast = ai;
@@ -510,6 +514,7 @@ static int Run(NSDictionary *config) {
             struct pollfd input = {STDIN_FILENO, POLLIN, 0};
             if (poll(&input, 1, 3000) != 1 || getchar() != '+') healthy = NO;
         }
+        if (nativeDnD && i == 8) Pump(.6);
         if (wheel || shimFault || cursorFixture || tooltip || dnd) continue;
         if ([mode isEqual:@"hold"] && i == 2) {
             Log(@"held-barrier", @{@"window":@(wid)});

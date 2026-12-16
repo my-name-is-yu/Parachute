@@ -14,9 +14,11 @@
   #drag, #drop { position: absolute; top: 345px; padding: 10px; background: #ddd; user-select: none; }
   #drag { left: 180px; }
   #drop { left: 510px; }
+  #tooltip { position: absolute; left: 80px; top: 190px; }
 </style>
 <div id="marker" aria-hidden="true"></div>
 <div id="text" title="Parachute title tooltip">前置き｜青い空に白い雲が流れる｜後書き</div>
+<button id="tooltip" title="Parachute title tooltip">Tooltip check</button>
 <button id="recover">Recovery check</button>
 <div id="wheel"><div>Scroll check</div></div>
 <div id="cursor-zones">
@@ -67,11 +69,21 @@
   wheel.addEventListener("scroll", () => report("scroll", {top:wheel.scrollTop}));
   line.addEventListener("contextmenu", e => report("contextmenu", {trusted:e.isTrusted}));
   drag.addEventListener("dragstart", e => {
+    e.dataTransfer.effectAllowed = "copy";
     e.dataTransfer.setData("text/plain", "Parachute synthetic drag");
-    report("dragstart", {trusted:e.isTrusted});
+    report("dragstart", {trusted:e.isTrusted, effectAllowed:e.dataTransfer.effectAllowed});
   });
   drag.addEventListener("dragend", e => report("dragend", {effect:e.dataTransfer.dropEffect}));
-  drop.addEventListener("dragover", e => e.preventDefault());
+  for (const kind of ["dragenter", "dragover", "dragleave"]) {
+    document.addEventListener(kind, e => {
+      if (e.target === drop && kind !== "dragleave" && Array.from(e.dataTransfer.types).includes("text/plain")) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+      }
+      report(kind, {target:e.target.id || e.target.nodeName, point:[e.clientX,e.clientY],
+        effect:e.dataTransfer.dropEffect, trusted:e.isTrusted});
+    });
+  }
   drop.addEventListener("drop", e => {
     e.preventDefault();
     report("drop", {exact:e.dataTransfer.getData("text/plain") === "Parachute synthetic drag", trusted:e.isTrusted});
@@ -88,6 +100,7 @@
   window.addEventListener("load", () => {
     report("ready", {start:edge(4,false), end:edge(14,true), marker:center(marker), recovery:center(button), wheel:center(wheel),
       cursors:[edge(4,false), ...Array.from(document.querySelectorAll("#cursor-zones span"), center)],
+      tooltip:center(document.querySelector("#tooltip")),
       drag:[center(drag),center(drop)],
       viewport:[innerWidth,innerHeight], outer:[outerWidth,outerHeight], scale:devicePixelRatio});
   });

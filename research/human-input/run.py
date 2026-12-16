@@ -31,7 +31,7 @@ EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record"
                "cdp-dual", "alternative-dual",
                "shim-click", "shim-hover", "shim-click-view", "shim-hover-view", "shim-fault-view", "shim-wheel-view",
                "shim-cursor-view", "shim-cursor-native", "shim-tooltip-view", "shim-tooltip-native",
-               "shim-menu-native", "shim-dnd-view", "shim-dnd-native", "shim-click-hit", "shim-hover-hit")
+               "shim-menu-native", "shim-dnd-view", "shim-dnd-native", "native-dnd", "shim-click-hit", "shim-hover-hit")
 
 
 def build_binary(source, output, frameworks):
@@ -182,6 +182,7 @@ def summarize(mode, rows, status):
                                                r["trusted"] and r["buttons"] == 1 for r in post_fault)),
             "wheelDeltas": [r["dy"] for r in dom if r["kind"] == "wheel" and r["trusted"]],
             "scrollTop": max((r["top"] for r in dom if r["kind"] == "scroll"), default=0),
+            "exactTrustedDrops": sum(r["kind"] == "drop" and r["exact"] and r["trusted"] for r in dom),
             "selection": {k: final.get(k) for k in ("text", "anchor", "focus", "inLine", "hovered")},
             "focusPreserved": focus, "humanPosted": len(events), "humanMissing": missing,
             "extraMouseCallbacks": extras, "dragButtonsWrong": dragButtonsWrong,
@@ -473,6 +474,8 @@ def main():
             return False
         if mode == "shim-fault-view":
             return row["shimFaultRecovered"]
+        if mode == "native-dnd":
+            return row["exactTrustedDrops"] == 1
         if mode in ("native", "cdp") and not (row["exactSelection"] and row["focusPreserved"]
                                              and not row["humanMissing"] and not row["dragButtonsWrong"]):
             return False
