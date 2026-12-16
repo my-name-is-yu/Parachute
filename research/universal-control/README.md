@@ -84,6 +84,17 @@ python3 coordinate_trials.py .work/chess-trial Chess 'White to Move' com.apple.C
 
 Use disposable targets on the isolated desktop. Coordinates are points from the top left of the full WindowServer window, including its title bar. Adapt the example to the local window, resolution and board orientation. Start with matched initial target state for each arm. `targeted` brings up the owned continuity fixture first; use `type` for concurrent input and a separate `mark` trial for synthetic marked text. `native` (HID-tap control) and `targeted-front` require the target already foreground and do not run the continuity fixture. Native moves the real cursor and changes shared button state; never use it as a background fallback. Compare the visible effect in the window images against the native control, not just the API log or image hashes. See [Chess and Krita results](COMPATIBILITY.md#coordinate-only-holdouts-chess-and-krita).
 
+### Owned AppKit tracking matrix
+
+With the standard fixture and broker already built, run in an isolated GUI VM on the primary display:
+
+```sh
+xcrun swiftc -swift-version 6 -parse-as-library -D TRACKING_GATE Fixture.swift StateProbe.swift TrackingGate.swift -o .work/fixture-tracking
+python3 tracking_trials.py .work/tracking-matrix
+```
+
+The matrix parks the real cursor during setup and may activate the owned app in control arms. Do not run it during real work. The receiver reports AppKit receipt and view callbacks separately, along with pre-event activation, key and pointer state. The synthesized tracking arm invokes the owned receiver's tracking handler; it is not an external tracking injection route. See [matrix results](COMPATIBILITY.md#owned-appkit-admission-matrix-and-stock-follow-up).
+
 ## Proxy integration boundary
 
 Launch `.work/control JOURNAL_DIR`, write one UTF-8 JSON object per line to stdin, and read one result line per request. Reuse a private durable directory for the journal across restarts. `.work/control --windows` is a harness-only discovery helper. No proxy code is changed.

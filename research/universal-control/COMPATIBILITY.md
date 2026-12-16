@@ -258,6 +258,27 @@ Unmodified Chess (AppKit/Metal, ad-hoc, no hardened-runtime flag) and Krita 5.3.
 
 **0/3** inactive gestures reproduced the effect among those with positive native controls. This is a route result, not classifier accuracy: framework information suggested gates but did not justify a binary prediction for either inactive app. Krita's foreground comparison rules out a universal requirement for shared held state or moving the physical pointer to the gesture waypoint, but does not isolate physical inside-state, key status or first-mouse. Evidence: `.work/{chess,krita}-coordinate/*-{before,during,after}.png` and the corresponding `*.fixture` and `*.stream` traces. The final harness was also smoke-tested against an unavailable window and inactive Krita hover.
 
+## Owned AppKit admission matrix and stock follow-up
+
+An external sender posted one window-local move and a down/drag/up at identical coordinates for each owned arm. Pre-dispatch receiver state matched the requested activation, key and inside/outside conditions in all 13 arms. No layer-zero window above the target covered the parked point in the inside arms, according to WindowServer window bounds; this is not an internal hit-test trace. The core matched comparisons were:
+
+| Comparison | View effect |
+|---|---|
+| Inactive, non-key, always-active area, physical pointer outside; first mouse accepted vs rejected | Accept: down/drag/up, drag showed local held and shared released. Reject: AppKit asked and got false; no view down, drag or up. Neither got a view move. |
+| Same outside-pointer settings; inactive → active/non-key → active/key | No view move in any arm. All accepted drags. The active/non-key window became key after down; the hover was measured before that transition. |
+| Outside baseline vs receiver-local synthetic enter before the move and exit after release | The inside latch changed, but `sendEvent` saw a move that still did not reach the view. Drag callbacks were unchanged. |
+| Inactive, non-key, uncovered physical pointer inside; always-active vs active-in-app | Always-active: native enter and targeted view move. Active-in-app: neither. Both accepted the drag. |
+| Active/non-key and pointer inside; always-active vs active-in-app vs active-in-key-window | First two routed the move. Key-only did not route the move before down; it delivered an enter after down made the window key. |
+| Active/key and pointer inside; always-active vs active-in-key-window | Both delivered enter, move and drag. |
+
+The six inactive owned arms retained the human fixture's key/responder state and synthetic mark in **143/143** samples between first receiver receipt and final observation. These arms did not stream typing. The physical pointer was moved before the measured sequence, not as a proposed user-safe route.
+
+In unmodified Krita, parking the physical cursor geometrically inside before dispatch still yielded no brush outline at the requested waypoint or painted stroke. In Chess, parking inside the window bounds likewise did not yield a visible lift or move; the matched HID control lifted a different pawn from the previous round and advanced the turn. The parked points test inside geometry, not ownership by the stock tracking views. Qt's source makes an activation-scoped tracking gate plausible for Krita hover; it does not establish which stock callback rejected drag. No Chess callback was instrumented.
+
+For the fresh unmodified Maps holdout (AppKit/MapKit/VectorKit), we predicted no background pan before running the trial, with a positive foreground HID control. Identical drag waypoints left the observed map framing unchanged in the inactive arm and visibly panned it in the control. This is **1/1** scorable prediction for one gesture, not proof that Apple's private receiver uses the same gate. The four stock targeted sequences all completed posting but failed the visual effect; each committed **70/70** foreground characters, with no observed AX notification, key resignation or foreground loss. No notification-only or actual input-loss case occurred. No refusal occurred in the stock follow-up; a refusal would be classified as not executed, not as an effect failure. Physical mouse concurrency and physical Japanese IME were not exercised.
+
+Raw evidence: `.work/tracking-uncovered/*.target`, `.work/tracking-uncovered.jsonl`, and `.work/{krita,chess,maps}-gate/*-{before,during,after}.png` with their corresponding `*-gate-*.jsonl` summaries.
+
 ### Stock TextMate launch boundary (SIP enabled)
 
 An ad-hoc non-hardened owned control loaded the inert dylib and emitted its constructor marker. Two fresh direct launches of the unmodified installed TextMate executable (baseline and `DYLD_INSERT_LIBRARIES` set only for the child) both stayed alive for two seconds and exited 0 on termination; neither emitted the marker. The target has hardened runtime, `disable-library-validation=true`, `get-task-allow=false`, and no `allow-dyld-environment-variables` entitlement. Thus the tested launch route did not load the module despite the library-validation exception. This is a stock-app contrast to Devin ③'s owned loader controls, not evidence of exactly where dyld filtered the request. No getter interposition, attach, re-signing, input-source change, or system-policy change was performed. A launch-time route requires a new process and a receiver that permits the environment and library; an explicit plugin would instead need a host contract granting access to the consuming layer.

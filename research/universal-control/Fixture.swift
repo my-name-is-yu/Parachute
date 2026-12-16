@@ -471,6 +471,16 @@ struct FixtureMain {
             return
         }
         #endif
+        #if TRACKING_GATE
+        if CommandLine.arguments.dropFirst().first == "tracking-gate" {
+            trackingGate(Array(CommandLine.arguments.dropFirst(2)))
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "tracking-send" {
+            sendTrackingGate(Array(CommandLine.arguments.dropFirst(2)))
+            return
+        }
+        #endif
         let app = ProbeApplication.shared
         app.setActivationPolicy(.regular)
         let fixture = Fixture()
