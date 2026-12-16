@@ -891,6 +891,22 @@ python3 -B run.py --runs 6 --modes compare-proxy-file-chrome-phase29-timing-text
 python3 -B phase30.py .work/phase29/matrix.jsonl .work/phase30/solo.jsonl
 ```
 
+## Phase 31: B's second press during A's drag
+
+**Chrome/TextEdit live matrix: 0 cells run; Qt result unverified on macOS.** The existing A-native harness uses a HID mouse post on the shared cursor path and warps back on comparison cleanup. The disposable Chrome launch supplies a dedicated profile, but the existing harness is not a Phase 31 pre-operation identity gate covering PID, profile, exact window and virtual display together. A PID-directed substitute would not show what the normal shared mouse delivery path does. We did not launch or terminate an app, operate the cursor, use CDP, change settings or request approvals. The permitted offline fallback was used.
+
+| Existing VM evidence | Chrome | TextEdit | What it does not test |
+|---|---:|---:|---|
+| Phase 25 local overlap: exact A selection on release | 12/12 | 12/12 | B's first local stroke, not a return to ordinary delivery for B's next press. |
+| Phase 25: B's handled follow-up logged **after** A's release post | 12/12, +397.2–426.9 ms | 12/12, +399.8–431.7 ms | No B next press during A's held selection; completion timestamp is not B's down timestamp. In the implementation the B follow-up's down/up are called consecutively after both gestures finish. |
+| Phase 29: A release after small-motion click at PID tap | Covered | Covered | Not an established A selection drag with interleaved B follow-up; TextEdit PID arrival alone does not establish in-view release. |
+
+Phase 25's Chrome DOM matched the full A drag in 11/12 local overlap cases; the remaining missing move reached the PID tap. Neither that case nor Phase 30's delayed next-click samples establish misdelivery to B or a stale A capture. Historical sampling did not deliberately probe idle and a new button-up move before resetting A's caret. No new stable Japanese solo baseline was established; Phase 28's owned-view gate remains below 3/3, so composition-under-overlap was not run.
+
+**Offline counterexamples for ② (not platform observations):** The deterministic matrix has 2 solo references, 6 local overlap controls, and 6 injected shared-capture faults, crossing three B next-press regions with A move versus release-only. In 6/6 local controls A kept its delivery and the post-release move did not extend selection. In all 6 injected faults the A up went to B, A's capture remained latched at idle, the post-release move extended selection, and the final click still matched solo. The three injected move cases also routed A's interleaved move to B; the three release-only cases demonstrate why checking only motion or the final click misses the leak. No claim about geometry dependence or macOS capture is derived from the model.
+
+See [OBSERVATION-SCHEMA.md](OBSERVATION-SCHEMA.md) for the shared scoring fields, counterexamples and offline reproduction. A live discriminator must first verify identity and a no-cursor-borrowing route that preserves the delivery being tested. Then hold the same A selection, cross B's local/normal second press with the three positions and move/release-only arms, and compare every recipient and release checkpoint to the corresponding A-only control (3 runs/cell). Inspect the idle and post-release-move checkpoints before allowing the next click to clear stale capture.
+
 ## Still open
 
 - Finder's in-app drag events, TextEdit's incoming-drop callbacks, TextEdit hover, selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. Native thumb tests and Chrome's explicit DOM pointer capture are distinct tests, not proof of arbitrary OS capture.
