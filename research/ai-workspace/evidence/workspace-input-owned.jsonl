@@ -1,0 +1,9 @@
+{"phase":"idle","front":5050,"humanKeydowns":0,"proxy":["down","up"],"proxyActive":false,"proxyKey":false}
+{"phase":"keyboard","front":5050,"humanKeydowns":24,"proxy":["down","up"],"proxyActive":false,"proxyKey":false}
+{"phase":"reread","front":5050,"warp":[-990,300],"preClick":[329,298],"used":[329,298],"proxy":[],"humanDowns":4,"humanUps":4}
+{"phase":"explicit","front":5050,"warp":[-990,300],"preClick":[312,298],"used":[-990,300],"proxy":["down","up"],"local":[[190,90],[190,90]],"unownedWhileHeld":["drag"],"humanDowns":3,"humanUps":2}
+{"phase":"targeted","front":5050,"humanKeydowns":24,"proxy":[],"before":[-990,300],"after":[-990,300]}
+{"phase":"semantic","front":5050,"humanKeydowns":24,"proxy":["ax-or-native-press","ax-value"],"axPosition":[-1163,167],"axHitResult":0,"axHitButton":true,"press":0,"set":0,"value":"fixture draft","before":[-990,300],"after":[-990,300]}
+{"phase":"activate","front":5050,"proxyPID":5053,"requestAccepted":true,"humanKeydowns":24,"proxy":["down","up"],"proxyActive":false,"proxyKey":false}
+{"phase":"self-activate","front":5053,"proxyPID":5053,"requestAccepted":true,"humanKeydowns":0,"humanKeydownsPosted":24,"proxy":["down","up"],"proxyActive":true,"proxyKey":false}
+{"phase":"human-only-observation","baselineCaptureError":-3812,"beforeHash":"2f3747c7f6b8790465dc4e3610c738354a9ae8fb3911aca1096998aaa236905b","afterHash":"2f3747c7f6b8790465dc4e3610c738354a9ae8fb3911aca1096998aaa236905b","beforeAX":[["AXStaticText","","12"],["AXButton","Workspace action",""],["AXTextField","Workspace draft","fixture draft"],["AXStaticText","","Workspace AI Proxy"]],"afterAX":[["AXStaticText","","12"],["AXButton","Workspace action",""],["AXTextField","Workspace draft","fixture draft"],["AXStaticText","","Workspace AI Proxy"]]}

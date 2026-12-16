@@ -1,0 +1,8 @@
+{"phase":"idle","humanKeydowns":0,"proxy":["down","up"],"warp":[-990,300],"preClick":[-990,300],"used":[-990,300],"proxyKey":false,"proxyActive":false}
+{"phase":"keyboard","humanKeydowns":24,"proxy":["down","up"],"warp":[-990,300],"preClick":[-990,300],"used":[-990,300],"proxyKey":false,"proxyActive":false}
+{"phase":"reread","proxy":[],"warp":[-990,300],"preClick":[329,298],"used":[329,298],"human":{"down":4,"drag":7,"move":6,"scroll":2,"up":4}}
+{"phase":"explicit","proxy":["down","drag","up"],"local":[[190,90],[1509,92],[1509,92]],"warp":[-990,300],"preClick":[312,298],"used":[-990,300],"human":{"down":3,"drag":8,"move":6,"scroll":3,"up":2}}
+{"phase":"targeted","humanKeydowns":24,"proxy":["move"],"before":[329,298],"after":[329,298]}
+{"phase":"semantic","humanKeydowns":24,"proxy":["ax-or-native-press","ax-value"],"press":0,"set":0,"value":"fixture draft","before":[329,298],"after":[329,298]}
+{"phase":"activate","humanKeydowns":24,"proxy":["down","up"],"requestAccepted":true,"sampledFront":3719,"humanPID":3719,"proxyPID":3722,"proxyKey":false,"proxyActive":false}
+{"phase":"human-only-observation","baselineHash":"797634c0a930042507fff0578b0261fcc2738d841e36bf0fb2662922d6e7c2a0","beforeHash":"2f3747c7f6b8790465dc4e3610c738354a9ae8fb3911aca1096998aaa236905b","afterHash":"2f3747c7f6b8790465dc4e3610c738354a9ae8fb3911aca1096998aaa236905b","beforeAX":[["AXStaticText","","12"],["AXButton","Workspace action",""],["AXTextField","","fixture draft"],["AXStaticText","","Workspace AI Proxy"]],"afterAX":[["AXStaticText","","12"],["AXButton","Workspace action",""],["AXTextField","","fixture draft"],["AXStaticText","","Workspace AI Proxy"]]}
