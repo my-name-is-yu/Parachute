@@ -15,3 +15,19 @@
 {"app":"TextEdit","baseline":["547"],"after":["10647","547"],"newSeen":["10647"],"status":0}
 {"app":"Safari","baseline":["537"],"after":["10682","537"],"newSeen":["10682"],"status":0}
 {"app":"Electron synthetic fixture","results":[{"pid":10738,"alive":true,"profile":"main","ready":true},{"pid":10739,"alive":true,"profile":"shadow","ready":true}]}
+{"batch":"marked-followup","phase":"launch","main":11618,"shadow":11770,"markedBeforeShadow":true,"frontAfterParking":11770,"aEvents":["blur","compositionend"]}
+{"batch":"marked-followup","op":"blank","rep":1,"axStatus":0,"destinationReady":true,"front":11770,"early":["blur","compositionend"]}
+{"batch":"marked-followup","op":"blank","rep":2,"axStatus":0,"destinationReady":true,"front":11770,"early":["blur","compositionend"]}
+{"batch":"marked-followup","op":"new","rep":1,"axStatus":0,"firstSample":{"X":800,"Y":110,"Width":640,"Height":540},"front":11770,"early":["blur","compositionend"]}
+{"batch":"marked-followup","op":"new","rep":2,"axStatus":0,"firstSample":{"X":800,"Y":110,"Width":640,"Height":540},"front":11770,"early":["blur","compositionend"]}
+{"batch":"password-followup","sourceAlive":true,"sourcePid":12418,"shadowPid":12583,"syntheticEncryptedRow":true,"maskedAutofillObserved":true,"promptWindowSamples":70,"matchingWindows":0}
+{"batch":"target-control","op":"drag","rep":1,"postStatus":0,"canvasEvents":0,"front":12687,"early":[],"returned":["か"]}
+{"batch":"target-control","op":"drag","rep":2,"postStatus":0,"canvasEvents":0,"front":12687,"early":[],"returned":["か"]}
+{"batch":"target-control","op":"shortcut","rep":1,"setup":"condition timeout"}
+{"batch":"target-control","op":"shortcut","rep":2,"postStatus":0,"shadowFocus":"Address and search bar","front":12827,"early":["blur","compositionend"]}
+{"batch":"target-control","op":"type","rep":1,"postStatus":0,"shadowInputType":"insertText","front":12687,"early":[],"returned":["か"]}
+{"batch":"target-control","op":"type","rep":2,"postStatus":0,"shadowInputType":"insertText","front":12687,"early":[],"returned":["か"]}
+{"batch":"window-fields","op":"shortcut","rep":1,"postStatus":0,"shadowFocus":"Address and search bar","front":13268,"early":["blur","compositionend"]}
+{"batch":"window-fields","op":"shortcut","rep":2,"postStatus":0,"shadowFocus":"Address and search bar","front":13268,"early":["compositionend","blur"]}
+{"batch":"window-fields","op":"drag-window-fields","rep":1,"postStatus":0,"canvasEvents":0,"front":13133,"early":[],"returned":["か"]}
+{"batch":"window-fields","op":"drag-window-fields","rep":2,"postStatus":0,"canvasEvents":0,"front":13133,"early":[],"returned":["か"]}

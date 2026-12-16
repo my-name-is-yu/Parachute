@@ -186,7 +186,7 @@ Skydive では公式情報から映像・独自カーソルは分かるが、同
 
 ## 別 PID と日常の環境
 
-起動中の合成プロファイルをコピーした追試は [Shadow instance](SHADOW-INSTANCE.md) を参照。Cookie・localStorage・言語設定の引き継ぎを確認したが、入力分離試験は未確定入力の準備で止まった。
+起動中の合成プロファイルをコピーした追試は [Shadow instance](SHADOW-INSTANCE.md) を参照。Cookie・localStorage・言語設定と、別試行で保存パスワードの引き継ぎを確認した。別 PID の B でも `_blank` と新窓で各 **2/2**、A の未確定入力が早期確定した。新窓の最初の観測位置はいずれも物理画面だった。
 
 同じユーザー・GUI セッション内で、終了した合成 Chrome プロファイルを同一 APFS ボリューム上で `cp -cR` し、ループバックの同じオリジンに A と B を接続。コピー元に暗号化 Cookie 行があり、その Cookie で B がサーバー文書を変更でき、A が変更を読めたのは最終系列 **2/3**。残り 1 回は seed 時点で Chrome の Keychain 参照が `-25293`（`errSecAuthFailed`）で失敗しており、B の復号だけが不安定という結論ではない。Cookie の平文や暗号文は抽出せず、暗号化行の有無とサーバー側で合成 Cookie が届いたかだけで採点した。
 
