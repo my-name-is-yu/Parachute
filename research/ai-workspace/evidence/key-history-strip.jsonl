@@ -1,0 +1,55 @@
+{"mode":"stage","display":{"kind":"virtual","did":29,"x":-1280,"y":0,"width":1280,"height":720},"requestedOrigin":[-1280,0]}
+{"mode":"stage","rep":0,"wid":1754,"before":{"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome"},"steps":[{"frame":{"X":-160,"Height":540,"Y":110,"Width":640},"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome","early":[]},{"frame":{"X":-314,"Height":540,"Y":110,"Width":640},"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome","early":[]},{"frame":{"X":-326,"Height":540,"Y":110,"Width":640},"spaces":[[1],[68]],"focus":"Parachute Takeover B - Google Chrome","early":[["blur",null],["compositionend","か"]]}],"returnConfirmed":false}
+{"mode":"stage","rep":1,"wid":1763,"before":{"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome"},"steps":[{"frame":{"X":-160,"Height":540,"Y":110,"Width":640},"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome","early":[]},{"frame":{"X":-314,"Height":540,"Y":110,"Width":640},"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome","early":[]},{"frame":{"X":-326,"Height":540,"Y":110,"Width":640},"spaces":[[1],[68]],"focus":"Parachute Takeover B - Google Chrome","early":[["blur",null],["compositionend","か"]]}],"returnConfirmed":false}
+{"mode":"left-strip","display":{"kind":"virtual","did":29,"x":-1280,"y":0,"width":1280,"height":720},"requestedOrigin":[-1280,0]}
+{"mode":"left-strip","rep":0,"wid":1771,"before":{"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome"},"steps":[{"frame":{"X":-639,"Height":540,"Y":110,"Width":640},"spaces":[[1],[68]],"focus":"Parachute Takeover B - Google Chrome","early":[["blur",null],["compositionend","か"]]}],"returnConfirmed":false}
+{"mode":"left-strip","rep":0,"physicalOverlap":[0,110,1,540],"virtualIntersection":[-639,110,0,650],"scWindow":[0,"{\"kind\":\"ready\",\"wid\":1771}\n{\"complete\":22,\"distinctHashes\":22,\"kind\":\"capture\",\"wid\":1771}",""]}
+{"mode":"left-strip","rep":1,"wid":1782,"before":{"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome"},"steps":[{"frame":{"X":-639,"Height":540,"Y":110,"Width":640},"spaces":[[1],[68]],"focus":"Parachute Takeover B - Google Chrome","early":[["blur",null],["compositionend","か"]]}],"returnConfirmed":false}
+{"mode":"left-strip","rep":1,"physicalOverlap":[0,110,1,540],"virtualIntersection":[-639,110,0,650],"scWindow":[0,"{\"kind\":\"ready\",\"wid\":1782}\n{\"complete\":23,\"distinctHashes\":23,\"kind\":\"capture\",\"wid\":1782}",""]}
+{"mode":"above-strip","display":{"did":29,"height":720,"width":1280,"x":0,"y":-720},"requestedOrigin":[0,-720]}
+{"mode":"above-strip","rep":0,"wid":1793,"before":{"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome"},"steps":[{"frame":{"X":740,"Height":540,"Y":-539,"Width":640},"spaces":[[1],[68]],"focus":"Parachute Takeover B - Google Chrome","early":[["blur",null],["compositionend","か"]]}],"returnConfirmed":false}
+{"mode":"above-strip","rep":0,"physicalOverlap":[740,0,640,1],"virtualIntersection":[740,-539,1280,0],"scWindow":[0,"{\"kind\":\"ready\",\"wid\":1793}\n{\"complete\":27,\"distinctHashes\":27,\"kind\":\"capture\",\"wid\":1793}",""]}
+{"mode":"above-strip","rep":1,"wid":1804,"before":{"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome"},"steps":[{"frame":{"X":740,"Height":540,"Y":-539,"Width":640},"spaces":[[1],[68]],"focus":"Parachute Takeover B - Google Chrome","early":[["compositionend","か"],["blur",null]]}],"returnConfirmed":false}
+{"mode":"above-strip","rep":1,"physicalOverlap":[740,0,640,1],"virtualIntersection":[740,-539,1280,0],"scWindow":[0,"{\"kind\":\"ready\",\"wid\":1804}\n{\"complete\":22,\"distinctHashes\":22,\"kind\":\"capture\",\"wid\":1804}",""]}
+{"mode":"below-strip","display":{"did":29,"height":720,"width":1280,"x":0,"y":1200},"requestedOrigin":[0,1200]}
+{"mode":"below-strip","rep":0,"wid":1815,"before":{"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome"},"steps":[{"frame":{"X":740,"Height":540,"Y":1230,"Width":640},"spaces":[[1],[68]],"focus":"Parachute Takeover B - Google Chrome","early":[["blur",null],["compositionend","か"]]}],"returnConfirmed":false}
+{"mode":"below-strip","rep":0,"physicalOverlap":[740,1230,640,0],"virtualIntersection":[740,1230,1280,1770],"scWindow":[0,"{\"kind\":\"ready\",\"wid\":1815}\n{\"complete\":25,\"distinctHashes\":25,\"kind\":\"capture\",\"wid\":1815}",""]}
+{"mode":"below-strip","rep":1,"wid":1825,"before":{"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome"},"steps":[{"frame":{"X":740,"Height":540,"Y":1230,"Width":640},"spaces":[[1],[68]],"focus":"Parachute Takeover B - Google Chrome","early":[["blur",null],["compositionend","か"]]}],"returnConfirmed":false}
+{"mode":"below-strip","rep":1,"physicalOverlap":[740,1230,640,0],"virtualIntersection":[740,1230,1280,1770],"scWindow":[0,"{\"kind\":\"ready\",\"wid\":1825}\n{\"complete\":24,\"distinctHashes\":24,\"kind\":\"capture\",\"wid\":1825}",""]}
+{"mode":"drag-end","display":{"did":29,"height":720,"width":1280,"x":-1280,"y":0},"requestedOrigin":[-1280,0]}
+{"mode":"drag-end","display":{"kind":"virtual","did":30,"x":-1280,"y":0,"width":1280,"height":720},"requestedOrigin":[-1280,0]}
+{"mode":"drag-end","rep":0,"wid":1895,"before":{"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome"},"steps":[{"frame":{"X":-326,"Height":540,"Y":470,"Width":640},"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome","early":[]}],"returnConfirmed":true}
+{"mode":"below-fraction","display":{"did":30,"height":720,"width":1280,"x":0,"y":1200},"requestedOrigin":[0,1200]}
+{"mode":"below-fraction","rep":0,"wid":1904,"before":{"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome"},"steps":[{"frame":{"X":740,"Height":540,"Y":925,"Width":640},"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome","early":[]},{"frame":{"X":740,"Height":540,"Y":935,"Width":640},"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome","early":[]}],"returnConfirmed":false}
+{"mode":"above-strip","display":{"did":30,"height":720,"width":1280,"x":0,"y":-720},"requestedOrigin":[0,-720]}
+{"mode":"above-strip","rep":0,"wid":1912,"before":{"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome"},"steps":[{"frame":{"X":740,"Height":540,"Y":-539,"Width":640},"spaces":[[1],[78]],"focus":"Parachute Takeover B - Google Chrome","early":[["blur",null],["compositionend","か"]]}],"returnConfirmed":false}
+{"mode":"above-strip","rep":0,"physicalOverlap":[740,0,640,1],"virtualIntersection":[740,-539,1280,0],"scWindow":[0,"{\"kind\":\"ready\",\"wid\":1912}\n{\"complete\":22,\"distinctHashes\":22,\"kind\":\"capture\",\"wid\":1912}",""]}
+{"mode":"above-strip","rep":1,"wid":1923,"before":{"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome"},"steps":[{"frame":{"X":740,"Height":540,"Y":-539,"Width":640},"spaces":[[1],[78]],"focus":"Parachute Takeover B - Google Chrome","early":[["blur",null],["compositionend","か"]]}],"returnConfirmed":false}
+{"mode":"above-strip","rep":1,"physicalOverlap":[740,0,640,1],"virtualIntersection":[740,-539,1280,0],"scWindow":[0,"{\"kind\":\"ready\",\"wid\":1923}\n{\"complete\":22,\"distinctHashes\":22,\"kind\":\"capture\",\"wid\":1923}",""]}
+{"mode":"ax-matched","display":{"kind":"virtual","did":31,"x":-1280,"y":0,"width":1280,"height":720},"requestedOrigin":[-1280,0]}
+{"mode":"ax-matched","rep":0,"wid":1989,"before":{"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome"},"steps":[{"frame":{"X":-326,"Height":540,"Y":470,"Width":640},"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome","early":[]}],"returnConfirmed":true}
+{"mode":"ax-matched","rep":0,"physicalOverlap":[0,470,314,540],"virtualIntersection":[-326,470,0,720],"scWindow":[0,"{\"kind\":\"ready\",\"wid\":1989}\n{\"complete\":21,\"distinctHashes\":21,\"kind\":\"capture\",\"wid\":1989}",""]}
+{"mode":"ax-matched","rep":1,"wid":1997,"before":{"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome"},"steps":[{"frame":{"X":-326,"Height":540,"Y":470,"Width":640},"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome","early":[]}],"returnConfirmed":true}
+{"mode":"ax-matched","rep":1,"physicalOverlap":[0,470,314,540],"virtualIntersection":[-326,470,0,720],"scWindow":[0,"{\"kind\":\"ready\",\"wid\":1997}\n{\"complete\":24,\"distinctHashes\":24,\"kind\":\"capture\",\"wid\":1997}",""]}
+{"mode":"drag-end","display":{"kind":"virtual","did":31,"x":-1280,"y":0,"width":1280,"height":720},"requestedOrigin":[-1280,0]}
+{"mode":"drag-end","rep":1,"wid":2007,"before":{"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome"},"steps":[{"frame":{"X":-326,"Height":540,"Y":470,"Width":640},"spaces":[[1],[1]],"focus":"Parachute Takeover A - Google Chrome","early":[]}],"returnConfirmed":false}
+{"mode":"drag-strip","display":{"kind":"virtual","did":31,"x":-1280,"y":0,"width":1280,"height":720},"requestedOrigin":[-1280,0]}
+{"mode":"drag-strip","rep":0,"setup":"condition timeout","phase":"selected"}
+{"mode":"drag-strip","rep":1,"setup":"condition timeout","phase":"selected"}
+{"mode":"drag-strip","rep":2,"setup":"condition timeout","phase":"selected"}
+{"mode":"drag-strip","rep":3,"setup":"condition timeout","phase":"selected"}
+{"mode":"drag-menu","display":{"did":31,"height":720,"width":1280,"x":0,"y":-720},"requestedOrigin":[0,-720]}
+{"mode":"drag-menu","rep":0,"setup":"condition timeout","phase":"selected"}
+{"mode":"drag-menu","rep":1,"setup":"condition timeout","phase":"selected"}
+{"mode":"drag-menu","rep":2,"setup":"condition timeout","phase":"selected"}
+{"mode":"drag-menu","rep":3,"setup":"condition timeout","phase":"selected"}
+{"mode":"below-fraction","display":{"did":31,"height":720,"width":1280,"x":0,"y":1200},"requestedOrigin":[0,1200]}
+{"mode":"topology","display":{"kind":"virtual","did":32,"x":-1280,"y":0,"width":1280,"height":720},"requestedOrigin":[-1280,0]}
+{"mode":"topology","rep":0,"setup":"condition timeout","phase":"selected"}
+{"mode":"topology","rep":1,"setup":"condition timeout","phase":"selected"}
+{"mode":"topology","rep":2,"setup":"condition timeout","phase":"selected"}
+{"mode":"topology","rep":3,"setup":"condition timeout","phase":"selected"}
+{"mode":"above-strip","rep":0,"control":"without-B","testedWidth":640,"rawCropChangedPixelsByRow":[0,0,0,12,18,22,24],"shieldStripBlackPixels":640}
+{"mode":"above-strip","rep":1,"control":"without-B","testedWidth":640,"rawCropChangedPixelsByRow":[0,0,0,12,18,22,24],"shieldStripBlackPixels":640}
+{"mode":"left-strip","rep":0,"testedHeight":540,"bareStripBlackPixels":0,"shieldStripBlackPixels":540}
+{"mode":"left-strip","rep":1,"testedHeight":540,"bareStripBlackPixels":0,"shieldStripBlackPixels":540}
