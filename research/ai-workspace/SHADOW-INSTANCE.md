@@ -33,11 +33,11 @@ The harness then re-established native marked `か` before each action, with B p
 |---|---|
 | AXPress on `_blank` link | **2/2** opened the destination in B. Both made B frontmost; A blurred and committed early. |
 | AX File → New Window | **2/2** made B frontmost; A blurred and committed early. In both trials the new window's first sampled rectangle was `(800, 110, 640, 540)` on the physical display, not on B's virtual display. This is a sampled placement result, not a frame-by-frame measurement. |
-| PID-targeted Canvas drag | **0/2** reached the Canvas event handlers; A committed only on Return in both. Adding the CG window ID fields also delivered **0/2** Canvas effects. This is a negative for the tested coordinate/event sequences, not proof that B never received any native mouse events. No foreground Canvas positive control was run. |
+| PID-targeted Canvas drag | **0/2** reached the Canvas event handlers; A committed only on Return in both. Adding the CG window ID fields also delivered **0/2** Canvas effects. This is a negative for the tested coordinate/event sequences, not proof that B never received any native mouse events. No foreground positive control was run in this batch; see the [input follow-up](PROXY-INPUT.md). |
 | PID-targeted Cmd+L | **2/2** focused B's address bar and made B frontmost, with A blurring and committing early. A separate control had the same outcome once; one attempt in that control timed out during setup and was excluded. |
 | PID-targeted typing | **2/2** reached B's prepared text field and generated input; A stayed frontmost and committed only on Return. The text field was selected by AX before A resumed composing. This demonstrates the measured keystroke, not independence for arbitrary shortcuts, IME, or focus-changing operations. |
 
-Unmodified Skydive and Codex Computer Use were not exercised.
+Unmodified Skydive and Codex Computer Use were not exercised in this VM. See [the separate real-Mac proxy observations](HANDOFF.md#for-the-proxy-session) and [the subsequent launch-policy controls](SHADOW-ACTIVATION-POLICY.md).
 
 ## What a process boundary can and cannot isolate
 
