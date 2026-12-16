@@ -431,3 +431,47 @@ python3 -B run.py --runs 1 --modes alternative-motion-stream --output .work/phas
 python3 -B run.py --runs 1 --modes alternative-motion-stream --stream-policy zero-suppression --output .work/phase12-repro/motion-zero.jsonl
 python3 -B run.py --runs 3 --modes native-dnd sky-dnd native-menu sky-menu --output .work/phase12-repro/ui.jsonl
 ```
+
+## Follow-up: broad hover and native drop ownership
+
+### Chrome broad-path hover
+
+All routes posted the same 11 human points in the fixture's text range, without AI cursor warps during the path. Chrome's `elementFromPoint` resolved all 11 to `#text`; matched native callbacks had **0 pt** client error. Each row is three trials:
+
+| Route | Matched DOM moves per trial | First observed exit |
+|---|---:|---|
+| Native with coordinate deltas | **5/11** | client x **385**, screen x **595** |
+| Native with posted deltas zeroed | **5/11** | client x **385**, screen x **595** |
+| Native, Chrome shifted right 120 pt | **2/11** | client x **280**, screen x **610** |
+| Window-local SkyLight, pointer parked on V | **0/11** with computed deltas, **0/11** with zero deltas | no moves |
+| Native, same path moved below the overlapping windows | **11/11** | no premature exit |
+| Window-local SkyLight below the overlap, pointer parked on V | **0/11** | no moves |
+| Same unobstructed path, native human plus no-warp proxy hold | **11/11**, including **10/10** trusted CSS-hover moves during the hold | no exit during the hold; **3/3** proxy drag callbacks per trial |
+
+At the original and shifted placements, the first failed point was the first inside a layer-1000 **SecurityAgent** window above Chrome (bounds **x=583–1017, y=253–439**). A second UserNotificationCenter window started farther right at **x=670**, after the first loss. The move path at screen y=407 hit the SecurityAgent window even when the Chrome client boundary changed. Relocating the same path below it restored every native move, including during no-warp proxy hold. This isolates an OS-window-occlusion effect in the VM, not a Chrome content boundary or a requirement for nonzero **posted** delta fields. No system prompt was interacted with or dismissed. The fixture does not measure WindowServer's internal hit-test decision, and the exact Phase 11 window inventory was not captured. The separate Phase 12 mouse-outs at V coordinates still apply to a warping client.
+
+### Stock Chrome DnD
+
+The trials distinguish a drag source and payload from a cursor-routed drop. In all native/SkyLight source arms the system drag pasteboard generation changed and a text type was present at **6/6** in-run checkpoints per arm; only the type was read, not the content.
+
+| Route | Trusted drop with exact payload | Diagnostic |
+|---|---:|---|
+| Native, full gesture | **3/3** | Trusted `dragstart` and destination `dragenter` in all trials |
+| Window-local SkyLight | **0/3** | Trusted `dragstart`, no `dragenter` |
+| Window-local with consistent mouse event number, button and subtype | **0/3** | Same result; the stamped mouse number is not Chrome's private native session token |
+| Native down and first drag motion, then window-local motion and up | **0/3** | `dragenter` appeared, including at the drop target, but the real cursor stayed on the source side and the shared button remained held until native cleanup |
+| CDP `Input.dispatchDragEvent` to the disposable Chrome page | **3/3** | Trusted destination `dragenter` and exact trusted `drop`; cursor position unchanged at all **33/33** checkpoints. This starts at the renderer's destination, not an AppKit drag source |
+
+The owned proxy also created a real `NSDraggingSession` with the synthetic text pasteboard while the cursor was parked on V. The Chrome destination AX hit-test returned success, but the hit element's exposed action list was empty, so no AX drop action was invoked. Passing the owned session's sequence as the Core Graphics mouse-event number is an explicit hypothesis, not a documented session-binding operation. The first run hit the watchdog before a dispatch was logged; after removing a second pasteboard read, the retry logged the first dispatch request with sequence **1** but still hit the watchdog before a completed dispatch sample. Neither attempt observed `dragenter` or a drop. These are timeout results, not three completed negative trials; they do not identify which internal call blocked.
+
+For **native OS DnD via the tested routes, handover required**: supplying plausible event sequence and text pasteboard data was not enough, and switching to window-local delivery after native drag start did not complete the drop. This is not an impossibility proof for every native API. For a known browser content destination, no-warp CDP is a separate option if the disposable session is explicitly enabled for it. It does not transport Finder files or complete inter-app drops.
+
+```sh
+mkdir -p .work/phase13-repro
+python3 -B run.py --runs 3 --modes broad-hover-native broad-hover-native-zero broad-hover-native-shifted broad-hover-sky broad-hover-sky-zero --output .work/phase13-repro/hover.jsonl
+python3 -B run.py --runs 3 --modes broad-hover-native-unobstructed broad-hover-sky-unobstructed alternative-hover-unobstructed --output .work/phase13-repro/relocated.jsonl
+python3 -B run.py --runs 3 --modes native-dnd sky-dnd sky-dnd-sequence sky-dnd-after-native-start cdp-dnd --output .work/phase13-repro/drop.jsonl
+python3 -B run.py --runs 1 --modes sky-dnd-proxy --output .work/phase13-repro/proxy-drop.jsonl
+```
+
+The last command reproduced the experimental timeout (`_queue.Empty`) on this VM; inspect the watchdog recovery and release rows before continuing.

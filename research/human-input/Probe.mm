@@ -84,6 +84,19 @@ static BOOL OnDisplay(NSWindow *window, CGDirectDisplayID did) {
 }
 @end
 
+@interface ProxyDrag : NSObject <NSDraggingSource>
+@property BOOL ended;
+@end
+@implementation ProxyDrag
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    return NSDragOperationCopy;
+}
+- (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)point operation:(NSDragOperation)operation {
+    self.ended = YES;
+    Log(@"proxy-drag-ended", @{@"point":XY(point), @"operation":@(operation)});
+}
+@end
+
 @interface MarkerStream : NSObject <SCStreamOutput>
 @property CGPoint marker;
 @property CGSize dimensions;
@@ -240,12 +253,13 @@ static CGEventRef Rewrite(CGEventTapProxy proxy, CGEventType type, CGEventRef e,
 }
 
 static void Send(NSString *route, const Route &sky, CGEventSourceRef source, pid_t pid, CGWindowID wid,
-                 CGRect bounds, CGEventType type, CGPoint point, CGPoint previous, CGPoint raw, int64_t group) {
+                 CGRect bounds, CGEventType type, CGPoint point, CGPoint previous, CGPoint raw, int64_t group,
+                 bool zeroDelta = false) {
     BOOL hidRewrite = [route isEqual:@"rewrite"];
     CGEventRef event = CGEventCreateMouseEvent(source, type, hidRewrite ? raw : point, kCGMouseButtonLeft);
     CGEventSetIntegerValueField(event, kCGMouseEventClickState, type == kCGEventMouseMoved ? 0 : 1);
-    CGEventSetIntegerValueField(event, kCGMouseEventDeltaX, llround(point.x - previous.x));
-    CGEventSetIntegerValueField(event, kCGMouseEventDeltaY, llround(point.y - previous.y));
+    CGEventSetIntegerValueField(event, kCGMouseEventDeltaX, zeroDelta ? 0 : llround(point.x - previous.x));
+    CGEventSetIntegerValueField(event, kCGMouseEventDeltaY, zeroDelta ? 0 : llround(point.y - previous.y));
     CGEventSetDoubleValueField(event, kCGMouseEventPressure, type == kCGEventLeftMouseDown || type == kCGEventLeftMouseDragged ? 1 : 0);
     if ([route isEqual:@"native"] || hidRewrite) {
         if (hidRewrite) {
@@ -498,7 +512,8 @@ static int Run(NSDictionary *config) {
     CGPoint recovery = global(page[@"recovery"]), start = global(page[@"start"]), end = global(page[@"end"]);
     if (!CGRectContainsPoint(box, recovery) || !CGRectContainsPoint(box, start) || !CGRectContainsPoint(box, end)) return 3;
     Route sky;
-    if (([mode hasPrefix:@"sky"] || [mode hasPrefix:@"alternative"]) && !sky.available()) return 4;
+    if (([mode hasPrefix:@"sky"] || [mode hasPrefix:@"alternative"] ||
+         [mode hasPrefix:@"broad-hover-sky"]) && !sky.available()) return 4;
     NSNumber *requestedSource = config[@"sourceState"];
     CGEventSourceStateID sourceState = [mode isEqual:@"hold"] || [mode isEqual:@"recover"]
         ? kCGEventSourceStateHIDSystemState : requestedSource ? (CGEventSourceStateID)requestedSource.intValue
@@ -590,7 +605,9 @@ static int Run(NSDictionary *config) {
     BOOL logicalAI = [mode hasPrefix:@"sky-logical"];
     BOOL dual = [mode hasSuffix:@"-dual"];
     BOOL shim = [mode hasPrefix:@"shim-"];
-    BOOL hover = [mode hasPrefix:@"shim-hover"] || [mode isEqual:@"sky-hover-dual"] ||
+    BOOL broadHover = [mode hasPrefix:@"broad-hover-"];
+    BOOL broadPath = broadHover || [mode isEqual:@"alternative-hover-unobstructed"];
+    BOOL hover = broadHover || [mode hasPrefix:@"shim-hover"] || [mode isEqual:@"sky-hover-dual"] ||
         [mode hasPrefix:@"alternative-hover"] || [mode isEqual:@"sky-logical-hover"];
     BOOL shimFault = [mode hasPrefix:@"shim-fault-"];
     BOOL wheel = [mode isEqual:@"shim-wheel-view"];
@@ -600,10 +617,14 @@ static int Run(NSDictionary *config) {
     BOOL targetedMenu = [mode isEqual:@"sky-menu"];
     BOOL menu = targetedMenu || [mode isEqual:@"native-menu"] || [mode isEqual:@"shim-menu-native"];
     BOOL nativeDnD = [mode isEqual:@"shim-dnd-native"] || [mode isEqual:@"native-dnd"];
-    BOOL targetedDnD = [mode isEqual:@"sky-dnd"];
-    BOOL dnd = nativeDnD || targetedDnD || [mode isEqual:@"shim-dnd-view"];
+    BOOL sequenceDnD = [mode isEqual:@"sky-dnd-sequence"];
+    BOOL splitDnD = [mode isEqual:@"sky-dnd-after-native-start"];
+    BOOL proxyDnD = [mode isEqual:@"sky-dnd-proxy"];
+    BOOL targetedDnD = [mode isEqual:@"sky-dnd"] || sequenceDnD || splitDnD || proxyDnD;
+    BOOL dnd = nativeDnD || targetedDnD || [mode isEqual:@"shim-dnd-view"] || [mode isEqual:@"cdp-dnd"];
     BOOL nativeTooltip = [mode isEqual:@"shim-tooltip-native"];
-    BOOL native = [mode isEqual:@"native"] || [mode isEqual:@"hold"] || inverse || nativeDnD;
+    BOOL native = [mode isEqual:@"native"] || [mode isEqual:@"hold"] || inverse || nativeDnD ||
+        (broadHover && [mode containsString:@"native"]);
     BOOL hasAI = ![mode isEqual:@"native"] && ![mode isEqual:@"hold"];
     BOOL cdp = [mode hasPrefix:@"cdp"];
     CGPoint ai = CGPointMake(CGRectGetMidX(virtualBox), CGRectGetMidY(virtualBox));
@@ -637,7 +658,7 @@ static int Run(NSDictionary *config) {
         CFRelease(source);
         return stream.disabled || !stream.associated || status != kCGErrorSuccess ? 5 : 0;
     }
-    if (!native) {
+    if (!native && ![mode isEqual:@"cdp-dnd"] && !splitDnD) {
         Send(@"native", sky, source, getpid(), panelID, panelBounds, kCGEventMouseMoved, ai, ai, ai, group);
         Pump(0.13);
     }
@@ -687,11 +708,38 @@ static int Run(NSDictionary *config) {
         start = global(page[@"drag"][0]);
         end = global(page[@"drag"][1]);
     }
+    ProxyDrag *proxyDrag = nil;
+    if (proxyDnD) {
+        if (!CGRectContainsPoint(box, end) || !CGRectContainsPoint(virtualBox, Pointer()) ||
+            NSEvent.pressedMouseButtons || Front() != pid) return 3;
+        proxyDrag = [ProxyDrag new];
+        NSPasteboardItem *payload = [NSPasteboardItem new];
+        [payload setString:@"Parachute synthetic drag" forType:NSPasteboardTypeString];
+        NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:payload];
+        [item setDraggingFrame:NSMakeRect(120, 80, 24, 24) contents:NSCursor.arrowCursor.image];
+        NSEvent *down = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(120, 80)
+            modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:panel.windowNumber
+            context:nil eventNumber:0 clickCount:1 pressure:1];
+        NSDraggingSession *session = [counter beginDraggingSessionWithItems:@[item] event:down source:proxyDrag];
+        if (session) group = session.draggingSequenceNumber;
+        AXUIElementRef app = AXUIElementCreateApplication(pid), hit = nullptr;
+        AXUIElementSetMessagingTimeout(app, .5);
+        CFArrayRef actions = nullptr;
+        AXError hitStatus = AXUIElementCopyElementAtPosition(app, end.x, end.y, &hit);
+        AXError actionStatus = hit ? AXUIElementCopyActionNames(hit, &actions) : kAXErrorInvalidUIElement;
+        Log(@"proxy-drag-session", @{@"created":@(session != nil), @"sequence":@(session.draggingSequenceNumber),
+            @"hasTextType":@([session.draggingPasteboard availableTypeFromArray:@[NSPasteboardTypeString]] != nil),
+            @"axHitStatus":@(hitStatus), @"axActionStatus":@(actionStatus),
+            @"actions":actions ? (__bridge NSArray *)actions : @[]});
+        if (actions) CFRelease(actions);
+        if (hit) CFRelease(hit);
+        CFRelease(app);
+    }
     if (tooltip) {
         start = global(page[@"tooltip"]);
         if (!CGRectContainsPoint(box, start)) return 3;
     }
-    if (hover && inverse) {
+    if (hover && inverse && !broadPath) {
         NSArray *path = page[@"hover"];
         start = global(path[0]);
         end = global(path[1]);
@@ -699,7 +747,10 @@ static int Run(NSDictionary *config) {
     CGPoint last = start;
     CGPoint aiLast = ai;
     NSString *aiRoute = inverse || logicalAI ? @"sky" : @"native";
-    NSString *humanRoute = logicalAI || targetedDnD ? @"sky" : mode;
+    NSString *humanRoute = sequenceDnD || proxyDnD ? @"sky-meta" :
+        logicalAI || targetedDnD || broadHover ? @"sky" : mode;
+    NSPasteboard *dragBoard = dnd && !cdp && !proxyDnD ? [NSPasteboard pasteboardWithName:NSPasteboardNameDrag] : nil;
+    NSInteger initialDragGeneration = dragBoard.changeCount;
     auto sendAI = [&](CGEventType type, CGPoint target, int64_t tag) {
         if (streamMode) {
             stream.home = last;
@@ -736,14 +787,15 @@ static int Run(NSDictionary *config) {
     int seq = 0;
     uint64_t deferNs = 0;
     uint64_t releaseNs = 0;
-    for (int i = wheel || cursorFixture ? 0 : -1; !menu && i <= (tooltip ? -1 : wheel ? 5 : cursorFixture ? 7 : 9); i++) {
+    for (int i = proxyDnD ? 1 : wheel || cursorFixture ? 0 : -1;
+         !menu && i <= (tooltip ? -1 : wheel ? 5 : cursorFixture ? 7 : 9); i++) {
         NSDictionary *current = ChromeWindow(pid);
         if (Front() != pid || WID(current) != wid || !CGRectEqualToRect(box, Bounds(current)) ||
             tapDisabled || !CGDisplayIsActive(did) || !CGRectEqualToRect(virtualBox, CGDisplayBounds(did))) {
             healthy = NO;
             break;
         }
-        double fraction = hover && inverse ? (i + 1) / 10.0 : fmax(0, fmin(i, 8)) / 8.0;
+        double fraction = hover && (inverse || broadHover) ? (i + 1) / 10.0 : fmax(0, fmin(i, 8)) / 8.0;
         CGPoint p = CGPointMake(round(start.x + (end.x - start.x) * fraction), round(start.y + (end.y - start.y) * fraction));
         CGEventType type = i == -1 || hover ? kCGEventMouseMoved : i == 0 ? kCGEventLeftMouseDown :
             i == 9 ? kCGEventLeftMouseUp : kCGEventLeftMouseDragged;
@@ -756,7 +808,7 @@ static int Run(NSDictionary *config) {
             p.x += i % 2;
             type = kCGEventMouseMoved;
         }
-        if (!native && !nativeCursor && !nativeTooltip) {
+        if (!native && !nativeCursor && !nativeTooltip && !dnd && !broadHover) {
             [overlay setContentSize:shape.image.size];
             [overlay setFrameTopLeftPoint:NSMakePoint(p.x-shape.hotSpot.x, CGRectGetMaxY(main)-p.y+shape.hotSpot.y)];
             [overlay orderFrontRegardless];
@@ -788,9 +840,12 @@ static int Run(NSDictionary *config) {
                 }
             }
         } else {
-            Send(native ? @"native" : humanRoute, sky, source, pid, wid, box, type, p, last, ai, group);
+            BOOL nativePhase = native || (splitDnD && i <= 1);
+            if (proxyDnD) Log(@"proxy-drag-dispatch", @{@"type":@(type), @"point":XY(p), @"sequence":@(group)});
+            Send(nativePhase ? @"native" : humanRoute, sky, source, pid, wid, box, type, p, last, ai, group,
+                 [mode hasSuffix:@"-zero"]);
         }
-        held = type == kCGEventLeftMouseDown || type == kCGEventLeftMouseDragged;
+        held = splitDnD ? (i >= 0 && i < 9) : type == kCGEventLeftMouseDown || type == kCGEventLeftMouseDragged;
         last = p;
         Pump(0.13);
         NSRect overlayFrame = overlay.frame;
@@ -800,6 +855,24 @@ static int Run(NSDictionary *config) {
             @"client":XY(client), @"system":XY(Pointer()),
             @"overlay":native ? (id)NSNull.null : XY(overlayHotspot), @"front":@(Front() == pid),
             @"globalHeld":@(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft))});
+        if (broadPath) {
+            NSMutableArray *covering = [NSMutableArray array];
+            for (NSDictionary *candidate in CFBridgingRelease(
+                     CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID))) {
+                if (WID(candidate) == wid) break;
+                if (CGRectContainsPoint(Bounds(candidate), p))
+                    [covering addObject:@{@"window":@(WID(candidate)),
+                        @"layer":candidate[(__bridge NSString *)kCGWindowLayer] ?: @0,
+                        @"pid":candidate[(__bridge NSString *)kCGWindowOwnerPID] ?: @0,
+                        @"owner":candidate[(__bridge NSString *)kCGWindowOwnerName] ?: @"",
+                        @"bounds":candidate[(__bridge NSString *)kCGWindowBounds] ?: @{}}];
+            }
+            Log(@"hover-route-point", @{@"seq":@(seq), @"windowsAbove":covering});
+        }
+        if (dragBoard && dnd && (i == 2 || i == 8)) {
+            Log(@"drag-board", @{@"seq":@(seq), @"generationChanged":@(dragBoard.changeCount != initialDragGeneration),
+                @"hasTextType":@([dragBoard availableTypeFromArray:@[NSPasteboardTypeString]] != nil)});
+        }
         if (shimFault && i == 2) {
             Log(@"shim-fault-barrier", @{@"globalHeld":@(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft))});
             struct pollfd input = {STDIN_FILENO, POLLIN, 0};
@@ -843,7 +916,7 @@ static int Run(NSDictionary *config) {
             if (poll(&input, 1, 3000) != 1 || getchar() != '+') healthy = NO;
         }
         if ((nativeDnD || targetedDnD) && i == 8) Pump(.6);
-        if (wheel || shimFault || cursorFixture || tooltip || dnd) continue;
+        if (wheel || shimFault || cursorFixture || tooltip || dnd || broadHover) continue;
         if (handover && !hover && i == 2 && held && NSEvent.pressedMouseButtons) {
             deferNs = Now();
             Log(@"handover-deferred", @{@"globalButtons":@(NSEvent.pressedMouseButtons)});
@@ -914,7 +987,12 @@ static int Run(NSDictionary *config) {
     if (aiHeld && ((OnDisplay(panel, did) && panel.visible) ||
                   (!inverse && CGRectContainsPoint(virtualBox, endPointer) && hypot(aiLast.x-endPointer.x, aiLast.y-endPointer.y) < 2)))
         Send(aiRoute, sky, source, getpid(), panelID, panelBounds, kCGEventLeftMouseUp, aiLast, aiLast, aiLast, group + 100);
-    if (held && !cdp && (!shim || nativeDnD) && Front() == pid && WID(ChromeWindow(pid)) == wid)
+    if (splitDnD && CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft) &&
+        Front() == pid && WID(ChromeWindow(pid)) == wid) {
+        CGPoint actual = Pointer();
+        if (CGRectContainsPoint(box, actual))
+            Send(@"native", sky, source, pid, wid, box, kCGEventLeftMouseUp, actual, actual, actual, group);
+    } else if (held && !cdp && (!shim || nativeDnD) && Front() == pid && WID(ChromeWindow(pid)) == wid)
         Send(native ? @"native" : ([mode isEqual:@"rewrite"] ? @"native" : humanRoute), sky,
             source, pid, wid, box, kCGEventLeftMouseUp, last, last, ai, group);
     Pump(0.35);
@@ -922,6 +1000,7 @@ static int Run(NSDictionary *config) {
     Log(@"finish", @{@"healthy":@(healthy), @"aiCount":@(counter.count), @"front":@(Front() == pid),
         @"globalHeld":@(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft)),
         @"system":XY(Pointer())});
+    if (proxyDrag) Log(@"proxy-drag-finish", @{@"ended":@(proxyDrag.ended)});
     if (tap) { CFMachPortInvalidate(tap); CFRelease(tap); }
     [overlay orderOut:nil];
     [panel orderOut:nil];

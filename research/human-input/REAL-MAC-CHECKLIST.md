@@ -14,6 +14,73 @@
 5. Repeat with negative display origins, a mixed Retina/non-Retina seam, displays above/below, differing refresh rates and hot-plug. Compare identical travel at slow/fast speeds and direction reversals against native mouse/trackpad acceleration. Inspect screenshots/high-speed video for invisible frames, hotspot displacement, wrong arrow/I-beam/resize/drag shape, and whether the pointer crosses seams smoothly.
 6. Re-run with unmodified stock Skydive only after the synthetic/real-device controls. Log first AI ingress, each target action, cursor movement and stock stop or steering behavior without attempting to prevent a stock stop. Treat pause or loss of user control as a failed coexistence arm. Repeat with and without human activity; report these separately from the synthetic data.
 
+## Commands for a fresh real-Mac run
+
+From the repository root, after granting Input Monitoring and (where needed) Accessibility and Screen Recording:
+
+```sh
+ROOT="$PWD"
+OUT="$HOME/parachute-physical-$(date +%Y%m%d-%H%M%S)"
+mkdir -m 700 "$OUT"
+sw_vers > "$OUT/os.txt"
+system_profiler SPDisplaysDataType > "$OUT/displays.txt"
+swiftc "$ROOT/research/human-input/PhysicalPointer.swift" -o "$OUT/physical-pointer"
+```
+
+Keep the same `ROOT` and `OUT` in each terminal. Serve the disposable Chrome fixture with timestamped DOM readback (leave this terminal running):
+
+```sh
+PYTHONPATH="$ROOT/research/human-input" python3 -B -u -c '
+import functools, http.server, json
+from run import Page
+class Rows:
+    def append(self, row):
+        print(json.dumps(row, ensure_ascii=False))
+http.server.ThreadingHTTPServer(("127.0.0.1", 8765), functools.partial(Page, rows=Rows())).serve_forever()
+' > "$OUT/dom.jsonl"
+```
+
+In a second terminal, open Chrome in a disposable profile, drag its window onto the physical display and bring it to the front:
+
+```sh
+open -na "Google Chrome" --args --user-data-dir="$OUT/chrome-profile" --no-first-run --app=http://127.0.0.1:8765/
+```
+
+- **Trackpad momentum:** Focus the fixture, then run `"$OUT/physical-pointer" 30 > "$OUT/momentum-01.jsonl"` and perform three two-finger flicks over **Scroll check**, lifting cleanly after each. Compare `scrollPhase`, `momentumPhase` and `pointDelta` in the HID log to DOM wheel/scroll and visible continuation. Repeat while the AI uses the owned proxy; reject cancellation or overlap deltas absent in the matched human-only baseline.
+- **Acceleration, Retina and seams:** Run `"$OUT/physical-pointer" 45 > "$OUT/seams-01.jsonl"` and, in another terminal, `screencapture -v -V 20 -D 1 "$OUT/seams-01.mov"`. Do slow and fast passes of equal physical travel, reversals, and arrow/I-beam/resize transitions. Repeat with separate fresh logs for mouse vs trackpad, Retina ↔ non-Retina, negative X and above/below origins, different refresh rates and hot-plug. The observer records bounds/scales at startup: collect a new ready row after changing the layout. Its deltas are Quartz event data, not raw physical travel; use a marked surface and external high-speed video for acceleration and cursor-frame judgments (screen recording may omit cursor artwork). Repeat with three records per cell.
+- **Forced-exit drill:** Stop the manual fixture before the synthetic watchdog test. With no buttons held and physical cursor on the main display, run the command below. The runner kills **its own** probe mid-drag, invokes recovery and checks a fresh fixture click; require `forcedRecoveryVerified: true` and `recovery-exit` code 0. Then physically move, click, drag and release; require no stuck button or unexpected window/Space change. During a separate real-device trial, Ctrl-C the passive observer while physically dragging, then verify the native gesture completes; that only tests passive-recorder teardown. Do not deliberately kill stock Skydive or its helpers.
+
+```sh
+python3 -B "$ROOT/research/human-input/run.py" --runs 1 --modes hold --output "$OUT/forced-exit.jsonl"
+```
+
+### Stock Skydive: observe, then conditionally relay at HID
+
+Use an extended virtual display, not a mirrored display. If none exists, run these in a separate terminal and keep the helper running until cleanup:
+
+```sh
+xcrun clang++ -fobjc-arc "$ROOT/research/concurrent-window-control/VirtualDisplay.mm" -framework AppKit -o "$OUT/display"
+"$OUT/display" --persistent | tee "$OUT/virtual.jsonl"
+```
+
+Set `DISPLAY_ID` to the `did` in the virtual-display record and `CLIENT_PID` to the **independently verified event sender/helper** (not just an app-name match). The [CursorIngress procedure](../ai-workspace/HANDOFF.md#real-mac-distinguish-skydive-cursor-ingress) describes identifying the sender. Build and observe before changing routing:
+
+```sh
+EVIDENCE="$ROOT/research/ai-workspace/evidence"
+swiftc -parse-as-library -O "$EVIDENCE/WorkspaceInput.swift" -o "$OUT/fixture"
+swiftc -parse-as-library -O "$EVIDENCE/PointerArbiter.swift" -o "$OUT/arbiter"
+mkdir -m 700 "$OUT/stock-observe-01" "$OUT/stock-hid-01"
+python3 -B "$EVIDENCE/stock-pointer-arbiter.py" "$OUT/arbiter" "$OUT/fixture" "$DISPLAY_ID" "$CLIENT_PID" "$OUT/stock-observe-01" observe
+```
+
+Wait for `READY`. Ask Skydive to click, drag and scroll only on the **Workspace AI Proxy** lower canvas. Correlate `eventTime`, source PID and target across `arbiter.jsonl` and `proxy.jsonl`. Arm the next command only if the complete stock sequence was observed at HID from that PID on the owned canvas, no unknown sender was involved, and Skydive did not stop. An annotated-only route or a standalone warp is not a candidate for this HID test.
+
+```sh
+python3 -B "$EVIDENCE/stock-pointer-arbiter.py" "$OUT/arbiter" "$OUT/fixture" "$DISPLAY_ID" "$CLIENT_PID" "$OUT/stock-hid-01" hid
+```
+
+The kit expires after 30 seconds. Repeat with an idle human, then with physical hover or drag on the foreground fixture, using fresh directories and three trials per condition. Run the listen-only observer separately when comparing physical phases. Compare proxy acceptance, human blur/selection/release, hover enter/leave and sampled cursor jumps. Keep stock stop and steering available; an interruption is a coexistence failure, not something to suppress. Ctrl-C the kit on unexpected input, verify real click/drag recovery, and shut down the display helper.
+
 ## Evidence and stop criteria
 
 - Keep monotonic timestamps at device/tap (where available), logical-pointer update, recipient event and first changed frame. For physical input-to-photon, use timestamped video or a hardware trigger; ScreenCaptureKit callback is not a scanout measurement. Record matched point/hotspot errors, drops and duplicates, p50/p95 latency, hover/shape/focus discrepancies, both completion rates, CPU/RSS and machine load. Report the median and range of at least three interleaved runs per route.

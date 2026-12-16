@@ -33,7 +33,10 @@ EXPECTED = "青い空に白い雲が流れる"
 MODES = ("native", "pid", "sky", "rewrite", "alternative", "cdp")
 EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "sky-hover-dual",
                "cdp-dual", "alternative-dual", "alternative-hover", "alternative-handover", "alternative-hover-handover",
-               "sky-logical", "sky-logical-hover", "sky-dnd", "sky-menu", "native-menu",
+               "sky-logical", "sky-logical-hover", "sky-dnd", "sky-dnd-sequence", "sky-dnd-after-native-start", "sky-dnd-proxy",
+               "cdp-dnd", "sky-menu", "native-menu", "broad-hover-native", "broad-hover-native-zero",
+               "broad-hover-native-shifted", "broad-hover-sky", "broad-hover-sky-zero",
+               "broad-hover-native-unobstructed", "broad-hover-sky-unobstructed", "alternative-hover-unobstructed",
                "alternative-stream", "alternative-hover-stream", "alternative-motion-stream",
                "shim-click", "shim-hover", "shim-click-view", "shim-hover-view", "shim-fault-view", "shim-wheel-view",
                "shim-cursor-view", "shim-cursor-native", "shim-tooltip-view", "shim-tooltip-native",
@@ -181,7 +184,7 @@ def summarize(mode, rows, status):
     logical_hover = [r for r in motions if r["target"] == "text" and r["hovered"] and r["buttons"] == 0 and r["trusted"]
                      and ai_downs and clicks and ai_downs[0]["ns"] <= r["receiveNs"] < clicks[-1]["ns"]
                      and any(not x["globalHeld"] and math.dist(r["point"], x["client"]) <= 1 for x in events)]
-    if mode == "alternative-hover-stream" and ai_downs and clicks:
+    if mode in ("alternative-hover-stream", "alternative-hover-unobstructed") and ai_downs and clicks:
         logical_hover = [event for index, event in enumerate(events) if not event["globalHeld"] and
                          ai_downs[0]["ns"] <= event["sendNs"] < clicks[-1]["ns"] and
                          any(event["sendNs"] <= motion["receiveNs"] <
@@ -210,7 +213,7 @@ def summarize(mode, rows, status):
             "aiDragCallbacks": len(only(rows, "probe", "ai-drag")),
             "hoverDuringRealHold": len(hover_matches) if mode.startswith("shim-hover") or mode == "sky-hover-dual" else None,
             "hoverDuringLogicalHold": len(logical_hover) if mode in
-            ("alternative-hover", "alternative-hover-stream", "sky-logical-hover") else None,
+            ("alternative-hover", "alternative-hover-stream", "alternative-hover-unobstructed", "sky-logical-hover") else None,
             "aiAimMaxPt": max((math.dist(x["system"], x["target"]) for x in overlaps if not mode.startswith("alternative")),
                              default=None),
             "nativeCursorMaxPt": max((math.dist(x["system"], x["point"]) for x in events
@@ -329,7 +332,10 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                 if launch is None:
                     launch = [f"--user-data-dir={profile}", "--no-first-run",
                     "--no-default-browser-check", "--disable-sync", "--disable-background-networking",
-                    "--disable-extensions", "--window-size=920,520", "--window-position=210,220", *extra, f"--app={url}"]
+                    "--disable-extensions", "--window-size=920,520",
+                    "--window-position=210,500" if mode.endswith("-unobstructed") else
+                    "--window-position=330,220" if mode.endswith("-shifted") else "--window-position=210,220",
+                    *extra, f"--app={url}"]
                 chrome = subprocess.Popen([str(executable), *launch],
                     stdout=diagnostic, stderr=diagnostic, start_new_session=True, env=env)
             if listener:
@@ -400,7 +406,7 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                     break
                 record({"stage": "probe", **row})
                 if row["kind"] == "cdp-command":
-                    driver.stdin.write(json.dumps(row) + "\n")
+                    driver.stdin.write(json.dumps({**row, "drag": mode == "cdp-dnd"}) + "\n")
                     driver.stdin.flush()
                     reply = messages.get(timeout=1)
                     record({"stage": "runner", "kind": "cdp-reply", "reply": reply})
@@ -582,11 +588,11 @@ def main():
             return row["queuedFiltered"] == 1 and row["exactSelection"] and row["aiClicks"] == 3
         if mode.startswith("shim-fault-"):
             return row["shimFaultRecovered"]
-        if mode == "native-dnd":
+        if mode in ("native-dnd", "cdp-dnd"):
             return row["exactTrustedDrops"] == 1
         if mode == "alternative-stream":
             return row["exactSelection"] and row["aiDuringObservedSelection"] == 3 and not row["humanMissing"]
-        if mode == "alternative-hover-stream":
+        if mode in ("alternative-hover-stream", "alternative-hover-unobstructed"):
             return row["hoverDuringLogicalHold"] == 10 and row["aiDragCallbacks"] == 3 and not row["humanMissing"]
         if mode in ("native", "cdp") and not (row["exactSelection"] and row["focusPreserved"]
                                              and not row["humanMissing"] and not row["dragButtonsWrong"]):
