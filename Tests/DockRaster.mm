@@ -21,29 +21,33 @@ static void checkMotion() {
 }
 
 #if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
-static void checkSky(dock::Atlas &art,dock::Raster &r,dock::Pixel *dst) {
+static void checkSky(dock::Atlas &art,dock::Pixel *dst) {
     using namespace dock;
     constexpr int w=panoramaWidth,h=skyHeight;
     auto data=art.layers;
     for (int y=0;y<h;y++) for (int x=0;x<w;x++) {
         _Float16 a=(x<200 || y%4==0) ? 0 : .75;
-        data[y*w+x]=Pixel{(_Float16)(x%19/19.),(_Float16)(y%11/11.),1,1};
-        data[(h+y)*w+x]=Pixel{a,(_Float16)(a*(x%7)/7.f),(_Float16)(a*(y%5)/5.f),a};
+        uint16_t back=1+(y%11)*19+x%19, front=a ? 256+(y%5)*7+x%7 : 0;
+        art.colors[back]=Pixel{(_Float16)(x%19/19.),(_Float16)(y%11/11.),1,1};
+        art.colors[front]=Pixel{a,(_Float16)(a*(x%7)/7.f),(_Float16)(a*(y%5)/5.f),a};
+        data[y*w+x]=back;
+        data[(h+y)*w+x]=front;
     }
-    assert(r.prepare());
+    assert(art.prepare());
+    assert(Atlas::view(&art,sizeof(art)));
 
     // Compare wrapped, fractional samples with a scalar reference. Include
     // zero-coverage pixels, the last atlas row and interrupted transitions.
     for (double phase : {0.,8.25,31.2,59.999,1204.,3600.*24*365}) {
         for (double speed : {0.,.34,.999999999999,1.}) {
             Wind wind{phase,speed};
-            memcpy(dst,r.art.sky,side*side*sizeof(Pixel));
-            r.skyAt(dst,wind);
+            art.background(dst);
+            art.skyAt(dst,wind);
             for (int y=0;y<h;y++) {
                 auto sample=[&](int row,double u) {
                     int k=int(u);
-                    auto p=r.art.layers+w*row;
-                    return p[k]+(p[(k+1)%w]-p[k])*(_Float16)(u-k);
+                    auto p=art.layers+w*row;
+                    return art.colors[p[k]]+(art.colors[p[(k+1)%w]]-art.colors[p[k]])*(_Float16)(u-k);
                 };
                 int row=y+inset;
                 double sy=y+wind.lift(y);
@@ -53,7 +57,7 @@ static void checkSky(dock::Atlas &art,dock::Raster &r,dock::Pixel *dst) {
                     Pixel front=sample(h+int(sy),fx);
                     if (int(sy)+1<h) front+=(sample(h+int(sy)+1,fx)-front)*(_Float16)(sy-int(sy));
                     Pixel expected=(front+back*(_Float16)(1.f-front[3]))*
-                        (_Float16)(wind.opacity()*r.coverage[row][x]/255.);
+                        (_Float16)(wind.opacity()*art.coverage[row][x]/255.);
                     for (int i=0;i<4;i++) assert(std::abs((float)(expected[i]-dst[row*side+x][i]))<.002);
                 }
             }
@@ -94,21 +98,50 @@ int main() {
     assert(!dock::Atlas::view(nullptr,sizeof(*art)));
     assert(!dock::Atlas::view(art.get(),sizeof(*art)-1));
     assert(!dock::Atlas::view(reinterpret_cast<char *>(art.get())+1,sizeof(*art)));
+    assert(art->prepare());
     assert(dock::Atlas::view(art.get(),sizeof(*art))==art.get());
-    dock::Raster raster(*art);
-    checkSky(*art,raster,dst);
-
-    for (auto &pixel:art->canopy) pixel=dock::Pixel{1,.5,1,1};
-    for (int i=0;i<20;i++) {
-        for (auto &pixel:art->glyphs[i]) pixel=dock::Pixel{1,.5,1,1};
+    auto row=art->rows[1];
+    art->rows[1].s0=NAN;
+    assert(!dock::Atlas::view(art.get(),sizeof(*art)));
+    art->rows[1]=row;
+    uint16_t last=art->last[1];
+    art->last[1]=dock::panoramaWidth+1;
+    assert(!dock::Atlas::view(art.get(),sizeof(*art)));
+    art->last[1]=last;
+    int l=art->left[100];
+    art->left[100]=-1;
+    assert(!dock::Atlas::view(art.get(),sizeof(*art)));
+    art->left[100]=l;
+    auto &line=art->glyphs[19][143];
+    for (auto invalid : {dock::InkRow{0,50,49},dock::InkRow{0,0,193},
+                         dock::InkRow{UINT32_MAX,1,2},dock::InkRow{1<<18,0,1}}) {
+        line=invalid;
+        assert(!dock::Atlas::view(art.get(),sizeof(*art)));
     }
+    line={(1<<18)-dock::glyphWidth,191,192};
+    assert(dock::Atlas::view(art.get(),sizeof(*art)));
+    art->colors[65535]=dock::Pixel{1,.5,1,1};
+    art->ink[line.offset+191]=65535;
+    art->background(dst);
+    art->glyph(dst,19,0,1,1);
+    int endPixel=(dock::side+dock::glyphHeight)/2*dock::side-(dock::side-dock::glyphWidth)/2-1;
+    assert(dst[endPixel-1][3]==0 && dst[endPixel][3]==1 && dst[endPixel+1][3]==0);
+    checkSky(*art,dst);
+
+    for (auto &pixel:art->canopy) pixel=65535;
+    for (auto &id:art->ink) id=65535;
+    for (auto &glyph:art->glyphs) for (int y=0;y<dock::glyphHeight;y++) {
+        // Adjacent rows need not cover the same columns.
+        glyph[y]= y%4==0 ? dock::InkRow{0,192,192} : dock::InkRow{uint32_t(y*192),21,156};
+    }
+    art->glyphs[19][72]={0,0,192};
     for (int i=0;i<=500;i++) {
         const double p=i/500.;
-        raster.glyph(dst,i%20,p*190-95,.77+p*.23,p);
-        raster.canopy(dst,256+14*std::sin(i),256+p*358,512,512,.054*std::sin(i),1);
+        art->glyph(dst,i%20,p*190-95,.77+p*.23,p);
+        art->drawCanopy(dst,256+14*std::sin(i),256+p*358,512,512,.054*std::sin(i),1);
     }
     assert(dst[0][3]==0 && dst[255*256+255][3]==0);
-    raster.glyph(dst,19,0,1,1);
+    art->glyph(dst,19,0,1,1);
     assert(dst[128*256+128][3]==1);
     CGContextRelease(ctx);
     CGColorSpaceRelease(p3);

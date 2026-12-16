@@ -14,6 +14,13 @@ double glide(double t) {
     return 1-(1+6.8*t)*std::exp(-6.8*t)*(1-t*t);
 }
 
+// The named image cache outlives this view. Own the fallback images only
+// while the Dock needs them, just like the mapped native artwork.
+NSImage *fallbackImage(NSString *name) {
+    NSURL *url=[NSBundle.mainBundle URLForResource:name withExtension:@"png"];
+    return url ? [[NSImage alloc] initWithContentsOfURL:url] : nil;
+}
+
 // Crop only the frames that are used. CGImage uses top-down atlas coordinates.
 template<int columns, int rows>
 class Sprites {
@@ -88,21 +95,28 @@ struct Motion {
     Pose departing, tail;
     double changed, flightStart, initial;
     dock::Wind wind;
-    BOOL enabled, reduced, sleeping, inactive;
+    BOOL enabled, restoring, reduced, sleeping, inactive;
+    bool acquiring;
 #if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
     NSData *artwork;
-    std::unique_ptr<dock::Raster> raster;
+    const dock::Atlas *raster; // Borrowed from artwork until discardArtwork.
     std::unique_ptr<CGContext,ReleaseContext> canvas;
     dock::Pixel *canvasPixels;
     double acquired;
-    bool acquiring;
 #endif
 }
 
 - (void)installInMenu:(NSMenu *)menu {
     NSMenuItem *toggle = [menu addItemWithTitle:@"Show in Dock" action:@selector(toggle:) keyEquivalent:@""];
     toggle.target = self;
-    if ([NSUserDefaults.standardUserDefaults boolForKey:preference]) [self toggle:toggle];
+    // Switching to regular during launch loads extra AppKit resources for
+    // the entire session. Restore the saved policy on the first main turn.
+    if ([NSUserDefaults.standardUserDefaults boolForKey:preference]) {
+        restoring=YES;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self->restoring) [self toggle:toggle];
+        });
+    }
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenChanged:)
         name:NSApplicationDidChangeScreenParametersNotification object:nil];
     NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
@@ -114,6 +128,7 @@ struct Motion {
 }
 
 - (void)toggle:(NSMenuItem *)sender {
+    restoring=NO;
     BOOL show = !enabled;
     if (![NSApp setActivationPolicy:show ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory]) return;
     enabled = show;
@@ -127,11 +142,11 @@ struct Motion {
     if ([note.name isEqual:NSWorkspaceScreensDidWakeNotification]) sleeping = NO;
     if ([note.name isEqual:NSWorkspaceSessionDidResignActiveNotification]) inactive = YES;
     if ([note.name isEqual:NSWorkspaceSessionDidBecomeActiveNotification]) inactive = NO;
-    [self refresh];
+    if (enabled) [self refresh];
 }
 
 - (void)accessibilityChanged:(NSNotification *)note {
-    if (reduced!=NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) [self reset];
+    if (enabled && reduced!=NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) [self reset];
 }
 
 - (void)reset {
@@ -158,8 +173,11 @@ struct Motion {
 - (void)stop {
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
-    enabled = NO;
-    [self refresh];
+    restoring=NO;
+    if (enabled) {
+        enabled=NO;
+        [self refresh];
+    }
 }
 
 - (double)flight:(double)now {
@@ -186,7 +204,7 @@ struct Motion {
     previous = current;
     current = count;
     changed = now;
-    [self refresh];
+    if (enabled) [self refresh];
 }
 
 - (void)stopUpdates {
@@ -194,13 +212,18 @@ struct Motion {
     link=nil;
     [timer invalidate];
     timer=nil;
+    [self discardArtwork];
+}
+
+- (void)discardArtwork {
 #if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
     canvas.reset();
-    raster.reset();
+    raster=nullptr;
     artwork=nil;
 #endif
     digits.clear();
     planes.clear();
+    sky=canopy=numbers=clouds=nil;
 }
 
 - (void)tick:(id)sender { [self refresh]; }
@@ -244,12 +267,10 @@ struct Motion {
         }
     }
     canvas.reset();
+#endif
     acquiring=true;
-#endif
     [tile display];
-#if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
     acquiring=false;
-#endif
 }
 
 - (void)refresh {
@@ -325,15 +346,13 @@ struct Motion {
     if (!raster) {
         NSURL *url=[NSBundle.mainBundle URLForResource:@"Dock" withExtension:@"rgba16f"];
         if (!url) return false;
-        artwork=[NSData dataWithContentsOfURL:url options:NSDataReadingMappedAlways error:nil];
-        const auto *atlas=dock::Atlas::view(artwork.bytes,artwork.length);
-        if (!atlas) return false;
-        auto source=std::unique_ptr<dock::Raster>(new(std::nothrow) dock::Raster(*atlas));
-        if (!source || !source->prepare()) return false;
-        raster=std::move(source);
+        auto data=[[NSData alloc] initWithContentsOfURL:url options:NSDataReadingMappedAlways error:nil];
+        raster=dock::Atlas::view(data.bytes,data.length);
+        if (!raster) return false;
+        artwork=data;
     }
-    auto &r=*raster;
-    if (!reuse || weather.speed!=1) memcpy(dst,r.art.sky,sizeof(r.art.sky));
+    const auto &r=*raster;
+    if (!reuse || weather.speed!=1) r.background(dst);
     r.skyAt(dst,weather);
     [self drawNumbers:age draw:^(int index,double y,double scale,double alpha) {
         r.glyph(dst,index,y,scale,alpha);
@@ -341,7 +360,7 @@ struct Motion {
     if (flight<1) {
         double sway=std::sin(flight*M_PI), size=512*(1-.18*flight);
         double angle=-.054*sway;
-        r.canopy(dst,256+14*sway+3*std::sin(angle)*size/512,
+        r.drawCanopy(dst,256+14*sway+3*std::sin(angle)*size/512,
                 259+358*flight-3*std::cos(angle)*size/512,size,size,angle,1);
     }
     return true;
@@ -349,6 +368,12 @@ struct Motion {
 #endif
 
 - (void)drawRect:(NSRect)dirty {
+    [self drawTile];
+    // AppKit can request another display long after the last landing.
+    if (!acquiring && !link && !timer) [self discardArtwork];
+}
+
+- (void)drawTile {
     double now = CACurrentMediaTime(), age = reduced ? 2 : now-changed;
     double flight = reduced ? (current ? 1 : 0) : [self flight:now];
     dock::Wind weather=reduced ? wind : wind.advance(now-flightStart,current!=0);
@@ -370,10 +395,10 @@ struct Motion {
     CGContextSaveGState(ctx);
     CGContextScaleCTM(ctx,self.bounds.size.width/512,self.bounds.size.height/512);
     if (!sky) {
-        sky=[NSImage imageNamed:@"Sky"];
-        canopy=[NSImage imageNamed:@"Canopy"];
-        numbers=[NSImage imageNamed:@"Counts"];
-        clouds=[NSImage imageNamed:@"Clouds"];
+        sky=fallbackImage(@"Sky");
+        canopy=fallbackImage(@"Canopy");
+        numbers=fallbackImage(@"Counts");
+        clouds=fallbackImage(@"Clouds");
     }
     [sky drawInRect:NSMakeRect(0,0,512,512)];
     [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(50,50,412,412) xRadius:110 yRadius:110] addClip];

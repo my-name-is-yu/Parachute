@@ -47,11 +47,18 @@ int main() {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
+        [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"ShowInDock"];
+        // An early stop must cancel restoration before the next run-loop turn.
+        auto cancelled=[TestTile new];
+        [cancelled installInMenu:[NSMenu new]];
+        [cancelled stop];
+        pump(.06);
+        assert(!NSApp.dockTile.contentView);
         NSMenu *menu=[NSMenu new];
         TestTile *tile=[TestTile new];
         [tile installInMenu:menu];
         auto toggle=[&]{ [menu performActionForItemAtIndex:0]; };
-        if (!menu.itemArray.firstObject.state) toggle();
+        assert(!menu.itemArray.firstObject.state);
         auto running=[&](bool expected) {
             NSTimer *timer=[tile valueForKey:@"timer"];
             id link=[tile valueForKey:@"link"];
@@ -61,10 +68,20 @@ int main() {
         auto post=[](NSNotificationName name) {
             [NSWorkspace.sharedWorkspace.notificationCenter postNotificationName:name object:nil];
         };
+        auto released=[&]{
+#if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
+            assert(![tile valueForKey:@"artwork"]);
+#endif
+            for (NSString *key in @[@"sky",@"canopy",@"numbers",@"clouds"])
+                assert(![tile valueForKey:key]);
+        };
         BOOL motion=!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
         pump(.4);
         running(false);
-        assert(NSApp.dockTile.contentView==tile);
+        assert(menu.itemArray.firstObject.state && NSApp.dockTile.contentView==tile);
+        released();
+        [NSApp.dockTile display];
+        released();
 
         [tile showCount:1];
         pump(.025);
@@ -82,6 +99,9 @@ int main() {
         }
         post(NSWorkspaceScreensDidSleepNotification);
         running(false);
+        released();
+        [NSApp.dockTile display];
+        released();
         [tile showCount:2];
         running(false);
         post(NSWorkspaceSessionDidResignActiveNotification);
@@ -123,11 +143,13 @@ int main() {
         pump(1.1);
         running(false);
         assert(NSApp.dockTile.contentView==tile);
+        released();
         auto still=tile.checksum;
         pump(.3);
         assert(still==tile.checksum);
         [tile stop];
         running(false);
+        released();
         assert(!NSApp.dockTile.contentView);
         puts("Dock lifecycle, motion and count checks passed");
     }

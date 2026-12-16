@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include "DockSky.hpp"
 
@@ -28,59 +29,40 @@ inline Pixel *surface(CGContextRef ctx, CGRect bounds) {
     return reinterpret_cast<uintptr_t>(data)%alignof(Pixel) ? nullptr : static_cast<Pixel *>(data);
 }
 
-// A read-only view of Dock.rgba16f. The packer and the renderer share
-// this layout. Nothing here needs a heap allocation or a color conversion.
+// Each uint16_t selects an exact premultiplied P3 color and alpha. A
+// packed glyph row retains just the span needed by the bilinear filter.
 constexpr int glyphWidth=192, glyphHeight=144;
+struct InkRow {
+    uint32_t offset; // Logical x=0 in ink. Only sample the packed interval.
+    uint8_t first,last; // half-open, in the original 192-pixel coordinate system
+};
+
+// Read-only layout shared with Tools/PackDock.mm. Keep the row directory
+// together so validating the mapping doesn't fault in every number.
 struct Atlas {
-    Pixel sky[side*side];
-    Pixel canopy[side*side];
-    Pixel layers[panoramaWidth*skyHeight*2];
-    Pixel glyphs[20][glyphWidth*glyphHeight];
-
-    static const Atlas *view(const void *bytes, size_t size) {
-        if (size!=sizeof(Atlas) || reinterpret_cast<uintptr_t>(bytes)%alignof(Atlas)) return nullptr;
-        return static_cast<const Atlas *>(bytes);
-    }
-};
-
-struct Glyph {
-    const Pixel *pixels=nullptr;
-    int first[glyphHeight], last[glyphHeight];
-
-    void prepare(const Pixel *source) {
-        pixels=source;
-        for (int y=0;y<glyphHeight;y++) {
-            const Pixel *p=pixels+glyphWidth*y;
-            int l=0, r=glyphWidth;
-            while (l<r && !p[l][3]) l++;
-            while (r>l && !p[r-1][3]) r--;
-            first[y]=l;
-            last[y]=r;
-        }
-    }
-};
-
-struct Raster {
-    const Atlas &art;
-    Glyph digits[20];
-    int first[skyHeight], last[skyHeight];
+    InkRow glyphs[20][glyphHeight];
     SkyRow rows[skyHeight];
-    uint8_t coverage[side][side] = {};
+    uint16_t first[skyHeight], last[skyHeight];
     int left[side], right[side];
+    uint8_t coverage[side][side];
+    Pixel colors[1<<16];
+    uint16_t sky[side*side], canopy[side*side];
+    uint16_t layers[panoramaWidth*skyHeight*2];
+    uint16_t ink[1<<18];
 
-    explicit Raster(const Atlas &source) : art(source) {}
-
+    // Called only by the asset packer and the synthetic raster tests.
     bool prepare() {
-        auto ctx = CGBitmapContextCreate(coverage,side,side,8,side,nullptr,kCGImageAlphaOnly);
+        memset(coverage,0,sizeof(coverage));
+        auto ctx=CGBitmapContextCreate(coverage,side,side,8,side,nullptr,kCGImageAlphaOnly);
         if (!ctx) return false;
-        auto path = CGPathCreateWithRoundedRect(CGRectMake(25,25,206,206),55,55,nullptr);
+        auto path=CGPathCreateWithRoundedRect(CGRectMake(inset,inset,skyHeight,skyHeight),55,55,nullptr);
         if (!path) { CGContextRelease(ctx); return false; }
         CGContextAddPath(ctx,path);
         CGContextFillPath(ctx);
         CGPathRelease(path);
         CGContextRelease(ctx);
         for (int y=0;y<side;y++) {
-            int l=0,r=side;
+            int l=inset,r=side-inset;
             while (l<r && !coverage[y][l]) l++;
             while (r>l && !coverage[y][r-1]) r--;
             left[y]=l;
@@ -89,10 +71,10 @@ struct Raster {
         constexpr int w=panoramaWidth;
         // Skip the near plane when the visible slice of this row is empty.
         for (int y=0;y<skyHeight;y++) {
-            auto row=art.layers+(skyHeight+y)*w;
+            auto row=layers+(skyHeight+y)*w;
             int l=0,r=w;
-            while (l<r && !row[l][3]) l++;
-            while (l<r && !row[r-1][3]) r--;
+            while (l<r && !colors[row[l]][3]) l++;
+            while (l<r && !colors[row[r-1]][3]) r--;
             rows[y]=SkyRow(y);
             first[y]=l;
             last[y]=r;
@@ -100,16 +82,41 @@ struct Raster {
         return true;
     }
 
+    static const Atlas *view(const void *bytes, size_t size) {
+        if (!bytes || size!=sizeof(Atlas) || reinterpret_cast<uintptr_t>(bytes)%alignof(Atlas)) return nullptr;
+        auto *art=static_cast<const Atlas *>(bytes);
+        for (const auto &glyph : art->glyphs) for (auto row : glyph) {
+            if (row.first>row.last || row.last>glyphWidth ||
+                size_t(row.offset)+glyphWidth>std::size(art->ink)) return nullptr;
+        }
+        for (int y=0;y<side;y++) {
+            if (art->left[y]<inset || art->right[y]>side-inset || art->left[y]>art->right[y]) return nullptr;
+        }
+        // The wrap logic assumes finite sine/cosine coefficients in [-1,1].
+        for (int y=0;y<skyHeight;y++) {
+            if (art->first[y]>art->last[y] || art->last[y]>panoramaWidth) return nullptr;
+            const auto &r=art->rows[y];
+            if (!(std::abs(r.s0)<=1 && std::abs(r.c0)<=1 && std::abs(r.s1)<=1 && std::abs(r.c1)<=1))
+                return nullptr;
+        }
+        return art;
+    }
+
+    void background(Pixel *dst) const {
+        for (int i=0;i<side*side;i++) dst[i]=colors[sky[i]];
+    }
+
     // Contiguous spans stop one pixel short of each wrap so both bilinear
     // samples are in the same row. Keep the common cruising path horizontal.
     template<bool foreground, bool transition>
-    static void span(Pixel *__restrict__ out,const Pixel *back,const Pixel *front,int count,
-                     _Float16 fx,_Float16 gx,_Float16 gy,_Float16 opacity) {
+    void span(Pixel *__restrict__ out,const uint16_t *back,const uint16_t *front,int count,
+              _Float16 fx,_Float16 gx,_Float16 gy,_Float16 opacity) const {
         using Pair=_Float16 __attribute__((ext_vector_type(8)));
-        auto load=[](const Pixel *p){ Pair v; memcpy(&v,p,sizeof(v)); return v; };
-        auto sample=[&](const Pixel *p,_Float16 t){
-            auto a=load(p);
-            return a+(load(p+1)-a)*t;
+        auto sample=[&](const uint16_t *p,_Float16 t){
+            auto a=colors[p[0]], b=colors[p[1]], c=colors[p[2]];
+            Pair ab=__builtin_shufflevector(a,b,0,1,2,3,4,5,6,7);
+            Pair bc=__builtin_shufflevector(b,c,0,1,2,3,4,5,6,7);
+            return ab+(bc-ab)*t;
         };
         #pragma clang loop unroll_count(8)
         for (int i=0;i<count;i+=2) {
@@ -123,7 +130,8 @@ struct Raster {
                 v=u+v*((_Float16)1-alpha);
             }
             if constexpr (transition) {
-                Pair base=load(out+i);
+                Pair base;
+                memcpy(&base,out+i,sizeof(base));
                 v=base+(v-base)*opacity;
             }
             memcpy(out+i,&v,sizeof(v));
@@ -143,7 +151,7 @@ struct Raster {
             double fy=y+wind.lift(y);
             int a=int(bx), b=int(fx), v=int(fy);
             _Float16 dx=bx-a, gx=fx-b, gy=fy-v;
-            auto back=art.layers+y*w, front=art.layers+(skyHeight+v)*w;
+            auto back=layers+y*w, front=layers+(skyHeight+v)*w;
             auto out=dst+row*side;
             while (x<end) {
                 int n=std::min({end-x,w-1-a,w-1-b});
@@ -161,14 +169,15 @@ struct Raster {
                 }
                 // Antialiased corners, panorama seams and odd tails.
                 int next=(b+1)%w;
-                Pixel base=back[a]+(back[(a+1)%w]-back[a])*dx;
-                Pixel cloud=front[b]+(front[next]-front[b])*gx;
-                if (gy) {
-                    Pixel below=front[b+w]+(front[next+w]-front[b+w])*gx;
-                    cloud+=(below-cloud)*gy;
-                }
+                auto sample=[&](uint16_t l,uint16_t r,_Float16 t) {
+                    Pixel p=colors[l];
+                    return p+(colors[r]-p)*t;
+                };
+                Pixel base=sample(back[a],back[(a+1)%w],dx);
+                Pixel cloud=sample(front[b],front[next],gx);
+                if (gy) cloud+=(sample(front[b+w],front[next+w],gx)-cloud)*gy;
                 Pixel c=cloud+base*(_Float16)(1.f-cloud[3]);
-                Pixel bg=art.sky[row*side+x];
+                Pixel bg=colors[sky[row*side+x]];
                 out[x]=bg+(c-bg)*(_Float16)(opacity*coverage[row][x]/255.);
                 x++;
                 if (++a==w) a=0;
@@ -179,25 +188,29 @@ struct Raster {
 
     // Glyphs have no rotation. Scan just the nontransparent spans, including
     // both contributing rows and the bilinear filter's one-pixel footprint.
-    void glyph(Pixel *dst,int index,double y,double scale,double alpha) {
-        auto &tex=digits[index];
-        if (!tex.pixels) tex.prepare(art.glyphs[index]);
+    void glyph(Pixel *dst,int index,double y,double scale,double alpha) const {
+        const auto &tex=glyphs[index];
         constexpr int w=glyphWidth, h=glyphHeight;
         if (scale==1 && y==0 && alpha==1) {
             for (int row=0;row<h;row++) {
-                auto p=tex.pixels+w*row;
-                auto out=dst+((side-h)/2+row)*side+(side-w)/2;
-                int x=tex.first[row],limit=tex.last[row];
+                auto line=tex[row];
+                auto p=ink+line.offset+line.first;
+                auto out=dst+((side-h)/2+row)*side+(side-w)/2+line.first;
+                int x=0,limit=line.last-line.first;
                 using Pair=_Float16 __attribute__((ext_vector_type(8)));
                 #pragma clang loop unroll_count(4)
                 for (;x+1<limit;x+=2) {
-                    Pair s,d;
-                    memcpy(&s,p+x,sizeof(s));memcpy(&d,out+x,sizeof(d));
+                    Pixel l=colors[p[x]], r=colors[p[x+1]];
+                    Pair s=__builtin_shufflevector(l,r,0,1,2,3,4,5,6,7), d;
+                    memcpy(&d,out+x,sizeof(d));
                     auto a=__builtin_shufflevector(s,s,3,3,3,3,7,7,7,7);
                     auto v=s+d*((_Float16)1-a);
                     memcpy(out+x,&v,sizeof(v));
                 }
-                if(x<limit)out[x]=p[x]+out[x]*(_Float16)(1.f-p[x][3]);
+                if (x<limit) {
+                    Pixel s=colors[p[x]];
+                    out[x]=s+out[x]*(_Float16)(1.f-s[3]);
+                }
             }
             return;
         }
@@ -209,16 +222,22 @@ struct Raster {
             if (v<0 || v>=h-1) continue;
             int r=(int)v;
             _Float16 fy=v-r;
-            auto p=tex.pixels+w*r, q=p+w;
-            int l=std::min(tex.first[r],tex.first[r+1]), hEnd=std::max(tex.last[r],tex.last[r+1]);
+            auto p=tex[r], q=tex[r+1];
+            int l=std::min(p.first,q.first), hEnd=std::max(p.last,q.last);
+            if (l>=hEnd) continue;
+            // Each row includes the ink of both neighbors plus one filter tap.
+            auto upper=ink+p.offset, lower=ink+q.offset;
+            int minU=std::max(l-1,0), maxU=std::min(hEnd,w-1);
             int xStart=std::max(left[j],(int)std::floor(leftEdge+(l-1)*scale));
             int xEnd=std::min(right[j],(int)std::ceil(leftEdge+(hEnd+1)*scale));
             float u=(xStart+.5-leftEdge)*step-.5;
             for (int x=xStart;x<xEnd;x++,u+=step) {
-                if (u<0 || u>=w-1) continue;
+                if (u<minU || u>=maxU) continue;
                 int i=(int)u;
                 _Float16 fx=u-i;
-                Pixel a=p[i]+(p[i+1]-p[i])*fx, b=q[i]+(q[i+1]-q[i])*fx;
+                Pixel a=colors[upper[i]], b=colors[lower[i]];
+                a+=(colors[upper[i+1]]-a)*fx;
+                b+=(colors[lower[i+1]]-b)*fx;
                 Pixel src=(a+(b-a)*fy)*(_Float16)(alpha*coverage[j][x]/255.);
                 auto &out=dst[j*side+x];
                 out=src+out*(_Float16)(1.f-src[3]);
@@ -228,8 +247,8 @@ struct Raster {
 
     // Map destination pixel centers back to a premultiplied texture. The
     // caller supplies the same 512-unit, bottom-up coordinates as AppKit.
-    void canopy(Pixel *dst, double cx, double cy, double w, double h,
-               double angle, double opacity) const {
+    void drawCanopy(Pixel *dst, double cx, double cy, double w, double h,
+                    double angle, double opacity) const {
         if (opacity<=0) return;
         double cs=std::cos(angle), sn=std::sin(angle);
         double rx=(std::abs(cs)*w+std::abs(sn)*h)*.25, ry=(std::abs(sn)*w+std::abs(cs)*h)*.25;
@@ -244,9 +263,11 @@ struct Raster {
             for (int x=start;x<end;x++,u+=du,v+=dv) {
                 if (u<0 || v<0 || u>=side-1 || v>=side-1) continue;
                 int col=(int)u, row=(int)v;
-                const Pixel *p=art.canopy+row*side+col, *q=p+side;
+                auto *p=canopy+row*side+col, *q=p+side;
                 _Float16 fx=u-col,fy=v-row;
-                Pixel a=p[0]+(p[1]-p[0])*fx, b=q[0]+(q[1]-q[0])*fx;
+                Pixel a=colors[p[0]], b=colors[q[0]];
+                a+=(colors[p[1]]-a)*fx;
+                b+=(colors[q[1]]-b)*fx;
                 Pixel src=(a+(b-a)*fy)*(_Float16)(opacity*coverage[y][x]/255.);
                 Pixel &out=dst[y*side+x];
                 out=src+out*(_Float16)(1.f-src[3]);
