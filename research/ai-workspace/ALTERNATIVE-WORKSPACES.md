@@ -197,3 +197,18 @@ In all six round trips A committed only on intentional Return in both directions
 The active tab preserved scroll in every arm. Both three-tab arms lost background-tab scroll; two no-move controls using the same focus/IME gate and CDP readback retained all three offsets. The exact event that reset scroll was not isolated. Form values, the live JavaScript token, per-tab session storage, and the synthetic cookie survived; actual authenticated sites were not tested. Same-document back and forward reached the expected entries on every tab. The single-tab result does not establish a general state-preserving park/restore path, so production wiring and the guarded parked-window relaunch remain unchanged.
 
 See [filtered trace](evidence/chrome-tab-transplant.jsonl), the research-only `fixture-debugger/tab-transplant.js`, and raw logs under `~/.devin-files/parachute-virtual-windows/transplant-b/`, `transplant-controls/`, and `transplant-followup/`. Physical capture detects the fixture marker, not arbitrary browser chrome or a flash between samples.
+
+### Three-tab scroll repair and the physical tail
+
+With the same Chrome-foreground, key-history B and marked-`か` gate, the fixture read each tab's top-level `[scrollX, scrollY]` through CDP, moved the tabs, restored the active tab, and then restored the offsets with instant scrolling. In both unmodified-visibility trials, one background tab read y=0 before repair on park and a different background tab read y=0 before repair on restore. All three read y=165 immediately after repair and on a separate readback in both directions. A committed only on Return. The test does not cover nested scrollers, focused elements, or selections.
+
+| Park variant (two trials each) | Marker frames from dispatch to end of observation | Marker frames after concealment acknowledgment or return | A committed only on Return |
+|---|---|---|---:|
+| Scroll repair, no concealment | 5/20, 7/34 | — | 2/2 |
+| Select a temporary blank tab in physical B before moving its original tabs | 10/50, 11/49 | 8/48, 9/47 | 0/2 |
+| External `SLSSetWindowAlpha(0)` | 9/26, 10/27 | 8/25, 9/26 | 2/2 |
+| External `SLSOrderWindow(…, 0, 0)` | 12/32, 9/36 | 10/30, 8/35 | 2/2 |
+
+Selecting a blank tab logged active key and main requests for the physical source B in both trials. Alpha returned 0 but B stayed at sampled alpha 1; order-out returned 1000 and B stayed on-screen until transplant. Neither native attempt logged active key/main requests. The active menu-bar display stayed physical in every trial. The last detected marker was 294–406 ms from dispatch, rounded to the nearest millisecond. The marker was absent after the observation intervals (0/78 complete samples), and replacement geometry was on V from its first on-screen sample. These are physical capture samples, not a guarantee against exposure between frames.
+
+The scroll gate passed for the fixture but the tail gate did not. No production path, installed E2E, ZIP, or product instructions changed. See [filtered trace](evidence/chrome-tab-transplant-tail.jsonl), `TransplantNativeHide.swift`, and raw logs under `~/.devin-files/parachute-virtual-windows/transplant-tail-a/`.

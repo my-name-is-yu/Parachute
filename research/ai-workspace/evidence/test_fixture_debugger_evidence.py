@@ -4,6 +4,45 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_chrome_tab_transplant_scroll_and_tail(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "chrome-tab-transplant-tail.jsonl").read_text().splitlines()]
+        self.assertCountEqual([row["name"] for row in rows],
+                              [f"{name}{n}" for name in ("scroll", "blank", "alpha", "order") for n in (1, 2)])
+        for row in rows:
+            with self.subTest(run=row["name"]):
+                mode = row["name"][:-1]
+                self.assertEqual(row["states"], [row["states"][0]] * 3)
+                tabs = row["park"]["replica"]["tabs"]
+                self.assertEqual(len(tabs), 3)
+                self.assertEqual([tab["active"] for tab in tabs], [False, True, False])
+                for direction in ("park", "restore"):
+                    result = row[direction]
+                    self.assertTrue(result["sourceClosed"])
+                    self.assertEqual(result["replica"]["tabs"], tabs)
+                    self.assertEqual(result["offsets"], [[0, 165]] * 3)
+                    self.assertEqual(result["offsets"], result["afterRepair"])
+                    self.assertEqual(result["first"]["spaces"], [243] if direction == "park" else [1])
+                    self.assertEqual(result["sampledPhysical"], direction == "restore")
+                    if direction == "park" and mode == "blank":
+                        self.assertIn("compositionend", result["early"])
+                        self.assertEqual(result["return"], [])
+                        self.assertGreater(result["markerAfterBlankAck"][0], 0)
+                    else:
+                        self.assertEqual((result["early"], result["return"]), ([], ["か"]))
+                park = row["park"]
+                self.assertEqual(park["sourceAlpha"], [1])
+                self.assertGreater(park["markerDuring"][0], 0)
+                self.assertEqual(park["markerAfter"][0], 0)
+                if mode in ("alpha", "order"):
+                    self.assertEqual(park["hideStatus"], 0 if mode == "alpha" else 1000)
+                    self.assertGreater(park["markerAfterNativeCall"][0], 0)
+                if mode == "scroll":
+                    self.assertNotEqual(park["beforeRepair"], park["afterRepair"])
+                    self.assertNotEqual(row["restore"]["beforeRepair"], row["restore"]["afterRepair"])
+                for history in row["history"]:
+                    self.assertEqual(history, [{"id":tab["id"], "steps":[1, 2]} for tab in tabs])
+
     def test_chrome_tab_transplant(self):
         rows = [json.loads(line) for line in Path(__file__).with_name(
             "chrome-tab-transplant.jsonl").read_text().splitlines()]

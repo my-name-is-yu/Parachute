@@ -56,6 +56,11 @@
     const bounds = op.startsWith("restore") ? physical : virtual;
     const active = w.tabs.find(tab => tab.active);
     const ids = w.tabs.map(tab => tab.id);
+    const preserve = op.endsWith("Preserve") || op.endsWith("Conceal");
+    const offsets = preserve ? await Promise.all(ids.map(id => evaluate(id, "[scrollX, scrollY]"))) : [];
+    const sourceBlank = op.endsWith("Conceal")
+      ? await chrome.tabs.create({windowId:w.id, active:true, url:"about:blank"}) : null;
+    if (sourceBlank) await report({op, stage:"source-blank-selected"});
     const to = await chrome.windows.create({...bounds, focused:false, url:"about:blank"});
     const blank = to.tabs[0].id;
     await report({op, stage:"created", value:shape(to)});
@@ -66,13 +71,22 @@
     } else {
       await chrome.tabs.move(ids, {windowId:to.id, index:-1});
     }
+    if (sourceBlank) await chrome.tabs.remove(sourceBlank.id);
     await chrome.tabs.remove(blank);
     const beforeActivation = shape(await chrome.windows.get(to.id,{populate:true}));
     if (!beforeActivation.tabs.find(tab => tab.id === active.id)?.active)
       await chrome.tabs.update(active.id,{active:true});
+    let offsetsBeforeRepair, offsetsAfterRepair;
+    if (preserve) {
+      const readOffsets = () => Promise.all(ids.map(id => evaluate(id, "[scrollX, scrollY]")));
+      offsetsBeforeRepair = await readOffsets();
+      await Promise.all(ids.map((id,i) => evaluate(id,
+        `scrollTo({left:${offsets[i][0]},top:${offsets[i][1]},behavior:"instant"}); true`)));
+      offsetsAfterRepair = await readOffsets();
+    }
     const window = shape(await chrome.windows.get(to.id,{populate:true}));
     const sourceClosed = await chrome.windows.get(w.id).then(() => false, () => true);
-    return {window, beforeActivation, sourceClosed};
+    return {window, beforeActivation, sourceClosed, offsets, offsetsBeforeRepair, offsetsAfterRepair};
   }
   async function operate(op) {
     try {
@@ -92,7 +106,8 @@
       while (true) {
         const response = await fetch(origin + "/debugger-next", {signal:AbortSignal.timeout(8000)});
         const op = await response.text();
-        if (["seed","read","parkAll","parkActiveFirst","restoreAll","restoreActiveFirst"].includes(op))
+        if (["seed","read","parkAll","parkActiveFirst","restoreAll","restoreActiveFirst",
+             "parkPreserve","restorePreserve","parkConceal"].includes(op))
           await operate(op);
       }
     } catch {} finally { setTimeout(poll, 1000); }
