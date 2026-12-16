@@ -18,6 +18,7 @@ Use a fresh output directory. The process hosting the CLI needs Accessibility; w
 ### Coordinate relay preview
 
 See [COORDINATE-RELAY](COORDINATE-RELAY.md) for the disposable-VM setup, matched Krita trials and separation between drawing and live video updates. The preview is a separate binary, not a new broker route.
+See [Phase 3 holdout](PHASE-3-HOLDOUT.md) for held proxy feedback, node movement and the matched foreground comparison in stock Inkscape.
 See [MENU-CONTINUITY](MENU-CONTINUITY.md) for the Blender 1 px holdout, the unheld-key menu race and result reconciliation.
 
 The harness emits one JSON line per trial and writes raw native fixture logs, AX inventories, and native before/control/after captures under the output directory. Native assertions require exact counter changes, duplicate suppression across broker invocations, and a held-state ablation. Pixels are a screenshot-byte change with a no-action baseline, not a semantic effect on their own.

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="420" viewBox="0 0 660 420">
+  <rect width="660" height="420" fill="white"/>
+  <path id="holdout-path" fill="#ddd" stroke="#202020" stroke-width="4" d="M175 135 L305 125 L405 225 L270 310 L175 135 Z"/>
+  <circle cx="260" cy="195" r="7" fill="#cc2038"/>
+  <circle cx="340" cy="170" r="7" fill="#215bca"/>
+</svg>

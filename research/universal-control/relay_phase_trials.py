@@ -4,7 +4,16 @@ from pathlib import Path
 import subprocess
 import time
 
-from coordinate_relay_trials import WORK, ready, rows, send, start, stop, windows
+from coordinate_relay_trials import WORK, proxy_gray, ready, rows, send, start, stop, windows
+
+
+def held_change(before, after, proxy, region):
+    baseline, width, sx, sy = proxy_gray(before, proxy)
+    held, *_ = proxy_gray(after, proxy)
+    x, y, w, h = region
+    return sum(abs(held[row * width + col] - baseline[row * width + col]) >= 24
+               for row in range(round(y * sy), round((y + h) * sy))
+               for col in range(round(x * sx), round((x + w) * sx)))
 
 
 def main():
@@ -14,15 +23,26 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("plan", type=Path, help="JSON array of [phase, x, y] in B-window points")
     parser.add_argument("--overlap", action="store_true")
+    parser.add_argument("--feedback", type=Path,
+                        help="JSON: held phase index, region, minimum changed pixels, continuation")
     args = parser.parse_args()
     plan = json.loads(args.plan.read_text())
-    held = False
-    for phase, _, _ in plan:
-        if phase not in ({"move", "up"} if held else {"hover", "down"}):
-            parser.error("plan must alternate complete press/drag/release cycles")
-        held = phase != "up" if held else phase == "down"
-    if held or not plan:
-        parser.error("plan must be nonempty and end unpressed")
+    feedback = json.loads(args.feedback.read_text()) if args.feedback else None
+    alternate = None
+    if feedback is not None:
+        index = feedback["index"]
+        if not 0 < index < len(plan) or plan[index][0] != "move":
+            parser.error("feedback must sample a held move")
+        alternate = plan[:index + 1] + feedback["continuation"]
+        plan = plan[:index + 1] + [["up", *plan[index][1:]]]
+    for candidate in (plan, alternate) if alternate is not None else (plan,):
+        held = False
+        for phase, _, _ in candidate:
+            if phase not in ({"move", "up"} if held else {"hover", "down"}):
+                parser.error("plan must alternate complete press/drag/release cycles")
+            held = phase != "up" if held else phase == "down"
+        if held or not candidate:
+            parser.error("plan must be nonempty and end unpressed")
 
     matches = [r for r in windows() if r["kCGWindowOwnerName"] == args.app
                and args.title in r.get("kCGWindowName", "")]
@@ -31,6 +51,11 @@ def main():
     target = matches[0]
     pid, wid = target["kCGWindowOwnerPID"], target["kCGWindowNumber"]
     box = target["kCGWindowBounds"]
+    if feedback is not None:
+        x, y, w, h = feedback["region"]
+        if not (0 <= x < x + w <= box["Width"] and 0 <= y < y + h <= box["Height"]
+                and feedback["minimum"] > 0):
+            parser.error("feedback region and minimum must be positive and in bounds")
     output = args.output.resolve()
     output.mkdir()
     a_log, b_log = output / "human.jsonl", output / "relay.jsonl"
@@ -58,12 +83,23 @@ def main():
         if args.overlap:
             send(a, "down", (85, 155))
         capture("before")
-        for index, (phase, x, y) in enumerate(plan):
+        index = 0
+        while index < len(plan):
+            phase, x, y = plan[index]
             if args.overlap:
                 send(a, "move", (110 + index * 12, 170 + index * 8))
             send(b, phase, (x * proxy["width"] / box["Width"], y * proxy["height"] / box["Height"]))
             time.sleep(.28)
             capture(index)
+            if feedback is not None and index == feedback["index"]:
+                changed = held_change(output / "proxy-before.png", output / f"proxy-{index}.png",
+                                      proxy, feedback["region"])
+                reroute = changed >= feedback["minimum"]
+                if reroute:
+                    plan = alternate
+                print(json.dumps({"held_phase": index, "changed_pixels": changed,
+                                  "reroute": reroute, "executed_plan": plan}), flush=True)
+            index += 1
         if args.overlap:
             send(a, "text", (0, 0))
             send(a, "up", (310, 290))

@@ -1,0 +1,12 @@
+{"event":"relay-ready","fps":15,"front":2845,"height":283.63636363636363,"physicalIntersection":false,"prime":"both","screens":[{"height":1200,"id":1,"overlapHeight":0,"overlapWidth":0,"scale":1,"width":1600,"x":0,"y":0},{"height":720,"id":2,"overlapHeight":650,"overlapWidth":1100,"scale":1,"width":1280,"x":-1280,"y":0}],"targetHeight":650,"targetWidth":1100,"time":439.83611304166669,"width":480,"window":490}
+{"cursorX":146,"cursorY":250,"event":"relay-post","kind":5,"pointerOverB":false,"sharedLeft":true,"time":440.82802641666672,"x":318,"y":228.70678617157489}
+{"cursorX":158,"cursorY":258,"event":"relay-post","kind":1,"pointerOverB":false,"sharedLeft":true,"time":441.27937245833334,"x":318,"y":228.70678617157489}
+{"cursorX":170,"cursorY":266,"event":"relay-post","kind":6,"pointerOverB":false,"sharedLeft":true,"time":441.71663016666668,"x":319,"y":228.70678617157489}
+{"cursorX":182,"cursorY":274,"event":"relay-post","kind":6,"pointerOverB":false,"sharedLeft":true,"time":442.27698387500004,"x":320,"y":228.70678617157489}
+{"cursorX":194,"cursorY":282,"event":"relay-post","kind":6,"pointerOverB":false,"sharedLeft":true,"time":442.71606295833334,"x":376,"y":228.70678617157489}
+{"cursorX":206,"cursorY":290,"event":"relay-post","kind":6,"pointerOverB":false,"sharedLeft":true,"time":443.16433804166667,"x":376,"y":290.62740076824582}
+{"cursorX":218,"cursorY":298,"event":"relay-post","kind":6,"pointerOverB":false,"sharedLeft":true,"time":444.13779400000004,"x":393,"y":301.61331626120358}
+{"cursorX":230,"cursorY":306,"event":"relay-post","kind":2,"pointerOverB":false,"sharedLeft":true,"time":444.7413455416667,"x":393,"y":301.61331626120358}
+{"cursorX":242,"cursorY":314,"event":"relay-post","kind":5,"pointerOverB":false,"sharedLeft":true,"time":445.18277670833334,"x":318,"y":301.61331626120358}
+{"cursorX":242,"cursorY":314,"event":"relay-post","kind":1,"pointerOverB":false,"sharedLeft":true,"time":445.62331491666669,"x":318,"y":301.61331626120358}
+{"cursorX":266,"cursorY":330,"event":"relay-post","kind":2,"pointerOverB":false,"sharedLeft":true,"time":446.06615604166672,"x":318,"y":301.61331626120358}
