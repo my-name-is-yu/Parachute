@@ -4,6 +4,52 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_chrome_tab_transplant(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "chrome-tab-transplant.jsonl").read_text().splitlines()]
+        expected_scroll = {
+            "all": [[165, 165, 165], [0, 165, 165], [0, 165, 0]],
+            "active": [[165, 165, 165], [0, 165, 0], [0, 165, 0]],
+            "single": [[165], [165], [165]],
+        }
+        self.assertCountEqual([row["name"] for row in rows],
+                              [f"{name}{n}" for name in expected_scroll for n in (1, 2)])
+        for row in rows:
+            with self.subTest(run=row["name"]):
+                self.assertEqual(row["inspectionErrors"], {})
+                tabs = row["seedWindow"]["tabs"]
+                boxes = [row["seedWindow"]["frame"]]
+                for operation, space, physical in (("park", 243, False), ("restore", 1, True)):
+                    result = row[operation]
+                    self.assertEqual(result["early"], [])
+                    self.assertEqual(result["returns"], ["か"])
+                    self.assertEqual(result["appearance"], [])
+                    self.assertEqual(len(result["menu"]), 1)
+                    self.assertTrue(result["window"]["sourceClosed"])
+                    dest = result["window"]["window"]
+                    boxes.append(dest["frame"])
+                    self.assertFalse(dest["focused"])
+                    self.assertEqual(dest["tabs"], tabs)
+                    self.assertEqual(result["first"][1]["spaces"], [space])
+                    self.assertEqual(result["first"][1]["physical"], physical)
+                    self.assertEqual(result["positive"][1]["physical"], physical)
+                    self.assertGreater(result["marker"][1][0], 0)
+                    self.assertGreater(result["marker"][2][1], 0)
+                self.assertEqual(boxes[0], boxes[2])
+                self.assertEqual(row["park"]["menu"], row["restore"]["menu"])
+                self.assertEqual(row["park"]["marker"][2][0], 0)
+                self.assertEqual(row["restore"]["marker"][0][0], 0)
+                self.assertGreater(row["restore"]["marker"][2][0], 0)
+                state = row["states"]
+                self.assertEqual([[tab["scroll"] for tab in snapshot] for snapshot in state],
+                                 expected_scroll[row["name"][:-1]])
+                comparable = [[{k:v for k, v in tab.items() if k != "scroll"} for tab in snapshot]
+                              for snapshot in state]
+                self.assertEqual(comparable[0], comparable[1])
+                self.assertEqual(comparable[0], comparable[2])
+                for history in row["history"]:
+                    self.assertEqual(history, [{"id":tab["id"], "steps":[1, 2]} for tab in tabs])
+
     def test_chrome_extension_placement(self):
         trials = [json.loads(line) for line in Path(__file__).with_name(
             "chrome-extension-placement.jsonl").read_text().splitlines()]
