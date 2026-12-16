@@ -182,15 +182,81 @@ static BOOL AXInWindow(AXUIElementRef node, pid_t pid, CGWindowID wid) {
         windowID(ref, &actual) == kAXErrorSuccess && actual == wid;
 }
 
+static AXUIElementRef AXWindow(id windows, CGWindowID wid) {
+    AXError (*windowID)(AXUIElementRef, CGWindowID *) = dlsym(RTLD_DEFAULT,"_AXUIElementGetWindow");
+    if (windowID && [windows isKindOfClass:NSArray.class]) {
+        for (id element in windows) {
+            CGWindowID number = 0;
+            AXUIElementRef node = AXNode(element);
+            if (node && windowID(node,&number) == kAXErrorSuccess && number == wid) return node;
+        }
+    }
+    return NULL;
+}
+
+static BOOL AXContains(AXUIElementRef node, CGPoint point) {
+    __attribute__((objc_precise_lifetime)) id position = AXRead(node,kAXPositionAttribute);
+    __attribute__((objc_precise_lifetime)) id size = AXRead(node,kAXSizeAttribute);
+    CGPoint origin;
+    CGSize extent;
+    return position && size &&
+        CFGetTypeID((__bridge CFTypeRef)position) == AXValueGetTypeID() &&
+        CFGetTypeID((__bridge CFTypeRef)size) == AXValueGetTypeID() &&
+        AXValueGetValue((__bridge AXValueRef)position,kAXValueTypeCGPoint,&origin) &&
+        AXValueGetValue((__bridge AXValueRef)size,kAXValueTypeCGSize,&extent) &&
+        CGRectContainsPoint((CGRect){origin,extent},point);
+}
+
+static id AXFixtureNode(AXUIElementRef window, BOOL canvas, CGPoint point) {
+    if (!window) return nil;
+    NSMutableArray *pending = [NSMutableArray arrayWithObject:(__bridge id)window];
+    NSMutableSet *visited = [NSMutableSet set];
+    id selection = nil;
+    while (pending.count && visited.count < 256) {
+        id item = pending.lastObject;
+        [pending removeLastObject];
+        if ([visited containsObject:item]) continue;
+        [visited addObject:item];
+        AXUIElementRef node = AXNode(item);
+        if (!node) continue;
+        id role = AXRead(node,kAXRoleAttribute);
+        id title = AXRead(node,kAXTitleAttribute);
+        id description = AXRead(node,kAXDescriptionAttribute);
+        if (canvas ? ([role isEqual:@"AXImage"] || [role isEqual:@"AXCanvas"]) &&
+                         ([title isEqual:@"Parachute fixture canvas"] || [description isEqual:@"Parachute fixture canvas"])
+                   : [role isEqual:@"AXTextField"] &&
+                         ([title isEqual:@"Fixture text"] || [description isEqual:@"Fixture text"])) {
+            if (selection) return nil;
+            selection = item;
+        }
+        id children = AXRead(node,kAXChildrenAttribute);
+        if ([children isKindOfClass:NSArray.class]) [pending addObjectsFromArray:children];
+    }
+    return !pending.count && selection && AXContains(AXNode(selection),point) ? selection : nil;
+}
+
 static int RelayAX(pid_t pid, CGWindowID wid, pid_t front, NSString *title, CGRect box,
                    CGPoint local, NSString *op, NSString *argument) {
     if (!AXIsProcessTrusted()) return 7;
     AXUIElementRef app = AXUIElementCreateApplication(pid);
     AXUIElementSetMessagingTimeout(app, 0.25);
+    CGPoint position = CGPointMake(box.origin.x + local.x, box.origin.y + local.y);
+    BOOL fixtureCanvas = [op isEqual:@"relay-fixture-canvas"];
+    BOOL fixtureValue = [op isEqual:@"relay-fixture-value"];
+    __attribute__((objc_precise_lifetime)) id windows = nil;
+    AXUIElementRef window = NULL;
+    if (fixtureCanvas || fixtureValue || ![op isEqual:@"relay-click"]) {
+        windows = AXRead(app,kAXWindowsAttribute);
+        window = AXWindow(windows,wid);
+    }
     int result = 7;
-    if ([op isEqual:@"relay-click"]) {
+    if (fixtureCanvas) {
+        __attribute__((objc_precise_lifetime)) id candidate = AXFixtureNode(window,YES,position);
+        AXUIElementRef canvas = AXNode(candidate);
+        if (canvas && AXInWindow(canvas,pid,wid)) result = 9;
+    } else if ([op isEqual:@"relay-click"]) {
         AXUIElementRef hit = NULL;
-        AXError hitStatus = AXUIElementCopyElementAtPosition(app, box.origin.x + local.x, box.origin.y + local.y, &hit);
+        AXError hitStatus = AXUIElementCopyElementAtPosition(app, position.x, position.y, &hit);
         BOOL owned = hit && AXInWindow(hit, pid, wid);
         if (hitStatus == kAXErrorSuccess && owned &&
             [AXRead(hit, kAXRoleAttribute) isEqual:(__bridge NSString *)kAXButtonRole] &&
@@ -212,21 +278,15 @@ static int RelayAX(pid_t pid, CGWindowID wid, pid_t front, NSString *title, CGRe
         }
         if (hit) CFRelease(hit);
     } else {
-        id windows = AXRead(app,kAXWindowsAttribute);
-        AXError (*windowID)(AXUIElementRef, CGWindowID *) = dlsym(RTLD_DEFAULT,"_AXUIElementGetWindow");
         __attribute__((objc_precise_lifetime)) id candidate = nil;
-        if (windowID && [windows isKindOfClass:NSArray.class]) {
-            for (id element in windows) {
-                CGWindowID number = 0;
-                if (AXNode(element) && windowID(AXNode(element),&number) == kAXErrorSuccess && number == wid) {
-                    candidate = AXRead(AXNode(element),kAXFocusedUIElementAttribute);
-                    break;
-                }
-            }
+        if (fixtureValue) {
+            candidate = AXFixtureNode(window,NO,position);
+        } else {
+            if (window) candidate = AXRead(window,kAXFocusedUIElementAttribute);
+            candidate = candidate ?: AXRead(app,kAXFocusedUIElementAttribute);
         }
-        candidate = candidate ?: AXRead(app,kAXFocusedUIElementAttribute);
         AXUIElementRef editor = AXNode(candidate);
-        CFStringRef property = [op isEqual:@"relay-value"] ? kAXValueAttribute : kAXSelectedTextAttribute;
+        CFStringRef property = ([op isEqual:@"relay-value"] || fixtureValue) ? kAXValueAttribute : kAXSelectedTextAttribute;
         Boolean settable = false;
         if (editor && AXInWindow(editor,pid,wid) &&
             [@[@"AXTextField",@"AXTextArea"] containsObject:AXRead(editor,kAXRoleAttribute) ?: @""] &&
@@ -337,8 +397,10 @@ int main(int argc, const char **argv) {
                 if (end == argv[index] || *end || !isfinite(value)) return 2;
             }
             if (!CGRectContainsPoint((CGRect){CGPointZero,box.size},local)) return 3;
-            if (relay && [@[@"relay-click",@"relay-value",@"relay-selected-text"] containsObject:op]) {
-                if ([op isEqual:@"relay-click"] ? ![@[@"ax",@"canvas"] containsObject:argument] : argument.length > 256)
+            if (relay && [@[@"relay-click",@"relay-value",@"relay-selected-text",@"relay-fixture-canvas",
+                            @"relay-fixture-value"] containsObject:op]) {
+                if ([op isEqual:@"relay-click"] ? ![@[@"ax",@"canvas"] containsObject:argument] :
+                    [op isEqual:@"relay-fixture-canvas"] ? ![argument isEqual:@"approve"] : argument.length > 256)
                     return 2;
                 int routed = RelayAX(pid,wid,front,title,box,local,op,argument);
                 if (routed != 9) {

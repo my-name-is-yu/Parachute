@@ -227,6 +227,14 @@ A's sampled front PID and AX focused window stayed unchanged in all eight interv
 
 [Synthetic results](evidence/two-display-isolation.jsonl) include the position checks, composition gate, relay result and queued-frame counts. The full orchestration remains VM-local at `~/.devin-files/parachute-virtual-windows/isolation-loop.py`.
 
+#### Explicit fixture approvals on two displays
+
+In the [follow-up](evidence/two-display-fixture-approvals.jsonl), B's fixture assigned the Canvas role `img` and accessible name `Parachute fixture canvas`; the editor kept the existing `Fixture text` label. The caller used new, explicit fixture-only routes. The helper resolved the exact CG window ID, then required a unique named AX node with the expected role and a rectangle containing the requested point. It did not treat a parked window's ordinary AX hit-test or focused editor as the approval.
+
+- **Canvas: 2/2.** Both disposable B windows received down with `metaKey=true`, up and click with `metaKey=false`, and the proxy queued eight frames in each relay interval.
+- **AXValue: 2/2.** Both inputs reflected exactly `にほんご比較` in the DOM, with five and six frames queued. The AX setter reported success but immediate AX readback did **not** exactly match in either trial. The DOM change, not AX readback or a frame count, verified delivery. This is a named synthetic field write, not generic unfocused text entry or form submission.
+- A's sampled front PID and AX focused window matched before and after all four relays, no early blur or composition end was logged, and Return committed `か` in A each time. No native Chrome key-window or first-responder state was read directly. The harness again called Drive directly, not a stock client.
+
 The earlier Electron B received DOM focus, but that run did not directly establish its native key/main history. In the rerun, B was explicitly selected first and WindowServer logged both active key and active main appearance for B. After selecting A again and establishing marked text, the same AX move changed B's Space but kept A focused and composing until Return in **2/2**. The Electron move did not log menu-bar acquisition or key-appearance resignation. Unlike Chrome in the matched trials, Electron logged an explicit **inactive key appearance** request for B on returning to A; both logged inactive main appearance. This is a useful distinction to probe, not proof that the appearance request controls later selection. Prior key/main status is not sufficient across apps.
 
 Evidence: `history-{background,key,min,order,electron-marked}-*.log`, `history-windowserver.jsonl`, and the per-window evidence paths printed in those logs. No product code was changed; the CDP creation route is diagnostic only.
