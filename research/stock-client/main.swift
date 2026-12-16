@@ -208,6 +208,91 @@ if args.contains("trace") {
     let tracking = NSTrackingArea(rect:echo.bounds, options:[.activeAlways,.mouseEnteredAndExited,.inVisibleRect], owner:echo)
     echo.addTrackingArea(tracking)
 }
+if name == "PineControl" && args.contains("cues") {
+    field.placeholderString = "ここをクリックし、あいうえおを繰り返す"
+    let cue = NSTextField(wrappingLabelWithString:"送信直後から入力。代理の初回操作まで入力を続けてください")
+    cue.frame = NSRect(x:16,y:164,width:428,height:159)
+    cue.font = .boldSystemFont(ofSize:22)
+    cue.drawsBackground = true
+    cue.backgroundColor = .windowBackgroundColor
+    root.addSubview(cue)
+    var began: Double?
+    var last = -1
+    var moveTime = 0.0
+    let messages = ["入力欄で「あいうえお」を連続入力", "入力を止め、この説明の上でマウスを動かすだけ", "この説明の上にカーソルがあればスクロールだけ", "この説明の上にカーソルがあれば1回だけクリック", "終了。手を止めてください"]
+    _ = NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.mouseMoved]) { e in
+        guard e.window === win else { return e }
+        if e.type == .keyDown && field.currentEditor() != nil && began == nil && !args.contains("sync") {
+            began = ProcessInfo.processInfo.systemUptime
+        }
+        if e.type == .mouseMoved && began != nil && e.timestamp-moveTime > 0.05 {
+            moveTime = e.timestamp
+            log("move")
+        }
+        return e
+    }
+    _ = Timer.scheduledTimer(withTimeInterval:0.1,repeats:true) { timer in
+        if began == nil && args.contains("sync") &&
+            FileManager.default.fileExists(atPath:folder.appendingPathComponent("refresh/go").path) {
+            began = ProcessInfo.processInfo.systemUptime
+        }
+        guard let began else { return }
+        let elapsed = ProcessInfo.processInfo.systemUptime-began
+        let i = [8,12,16,20].filter { elapsed >= Double($0) }.count
+        if i != last {
+            cue.stringValue = messages[i]
+            log("cue",String(i))
+            last=i
+            if i == 4 { timer.invalidate() }
+        }
+    }
+}
+if name == "PineControl" && args.contains("keyboardTrial") {
+    let trial = args.last!
+    let page = folder.appendingPathComponent("refresh/page.jsonl")
+    let cue = NSTextField(wrappingLabelWithString:"")
+    cue.frame = NSRect(x:16,y:88,width:430,height:235)
+    cue.font = .boldSystemFont(ofSize:21)
+    cue.drawsBackground = true
+    cue.backgroundColor = .windowBackgroundColor
+    root.addSubview(cue)
+    field.placeholderString = "送信後、ここで「あいうえお」を繰り返す"
+    var began: Double?
+    var count = 0
+    var finished = false
+    var lastClicks = -1
+    _ = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { e in
+        if !finished && e.window === win && field.currentEditor() != nil {
+            if began == nil {
+                began = ProcessInfo.processInfo.systemUptime
+                log("typingStart")
+            }
+            count += 1
+        }
+        return e
+    }
+    _ = Timer.scheduledTimer(withTimeInterval:0.2,repeats:true) { timer in
+        guard let rows = try? String(contentsOf:page,encoding:.utf8) else { return }
+        let clicks = rows.split(separator:"\n").filter { line in
+            guard let r = try? JSONSerialization.jsonObject(with:Data(line.utf8)) as? [String:Any] else { return false }
+            return r["trial"] as? String == trial && r["kind"] as? String == "click"
+        }.count
+        if lastClicks != clicks { log("pageClicks",String(clicks)); lastClicks = clicks }
+        let left = 30 - Int(began.map { ProcessInfo.processInfo.systemUptime-$0 } ?? 0)
+        let title: String
+        if left <= 0 || clicks >= 7 {
+            title = "終了　入力を止めてください"
+            finished = true
+            timer.invalidate()
+            log("typingEnd")
+        } else if began != nil {
+            title = "入力中　残り最大 \(left) 秒"
+        } else {
+            title = "送信準備　Skydive に一度だけ送信"
+        }
+        cue.stringValue = "\(title)\n\nChrome の操作成功　\(clicks) / 7\nキー押下　\(count) 回\n\n一時停止が出たら入力を終了。\n再開や再送は不要です。"
+    }
+}
 let events: [NSEvent.EventType:String] = [.leftMouseDown:"down",.leftMouseUp:"up",.leftMouseDragged:"drag",.scrollWheel:"wheel",.keyDown:"keyDown",.keyUp:"keyUp"]
 let monitor = NSEvent.addLocalMonitorForEvents(matching:[.leftMouseDown,.leftMouseUp,.leftMouseDragged,.scrollWheel,.keyDown,.keyUp]) { e in
     guard e.window === win, let kind = events[e.type] else { return e }

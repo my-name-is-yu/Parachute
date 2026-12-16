@@ -1,0 +1,45 @@
+<!doctype html><meta charset="utf-8"><title>Parachute Takeover B</title>
+<style>
+body {background:white;font:20px system-ui;margin:0;color:#152c44}
+#challenge {font-weight:700;position:fixed;top:6%;left:6%}
+button,output{position:fixed;width:132px;height:56px;border:0;color:black;
+display:grid;place-items:center;font:600 16px system-ui;border-radius:6px}
+output{width:205px}
+#band {position:fixed;bottom:1%;width:100%;height:17%;display:grid;place-items:center;font-size:26px}
+</style>
+<div id="challenge"></div><div id="band"></div><main></main>
+<script>
+const colors=['#e018a6','#18be4c','#187ae8','#f58e1b','#782ccc','#d72728','#12b4bd','#a4b918']
+const steps=['Review','Select','Reserve','Check','Confirm','Save','Finish']
+const main=document.querySelector('main'), title=document.querySelector('#challenge'), band=document.querySelector('#band')
+let trial=null,step=0,locked=false
+const log=(kind,extra={})=>fetch('/log',{method:'POST',body:JSON.stringify({trial:trial.id,step,kind,focus:document.hasFocus(),...extra})})
+function paint(){
+ main.replaceChildren()
+ const [index,code]=trial.plan[step]
+ const final=step===7
+ title.textContent=final?'Trip complete':'Trip planner   /   '+(step+1)+' of 7     •     '+steps[step]
+ band.style.background=trial.big?colors[step]+'38':'white'
+ band.textContent=trial.big?('Stage '+(step+1)):''
+ const node=document.createElement(final?'output':'button')
+ node.style.left=[10,42,68][index%3]+'%'
+ node.style.top=[23,58][Math.floor(index/3)]+'%'
+ node.style.background=colors[step]
+ node.style.color=[4,5].includes(step)?'white':'black'
+ node.textContent=final?'Saved '+code:steps[step]+' '+code
+ if(!final) node.onclick=e=>{
+   if(locked)return
+   locked=true
+   log('click',{trusted:e.isTrusted})
+   setTimeout(()=>{step++;paint()},trial.delay)
+ }
+ main.appendChild(node)
+ locked=false
+ log('paint',{index})
+ requestAnimationFrame(()=>requestAnimationFrame(()=>log('raf')))
+}
+setInterval(async()=>{
+ const next=await (await fetch('/current',{cache:'no-store'})).json()
+ if(!trial || trial.id!==next.id){trial=next;step=0;paint()}
+},350)
+</script>
