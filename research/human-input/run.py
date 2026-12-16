@@ -35,7 +35,8 @@ EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record"
                "cdp-dual", "alternative-dual",
                "shim-click", "shim-hover", "shim-click-view", "shim-hover-view", "shim-fault-view", "shim-wheel-view",
                "shim-cursor-view", "shim-cursor-native", "shim-tooltip-view", "shim-tooltip-native",
-               "shim-menu-native", "shim-dnd-view", "shim-dnd-native", "native-dnd", "shim-click-hit", "shim-hover-hit")
+               "shim-menu-native", "shim-dnd-view", "shim-dnd-native", "native-dnd", "shim-click-hit", "shim-hover-hit",
+               "shim-click-post", "shim-hover-post", "shim-fault-post", "shim-click-key-hit", "shim-hover-key-hit")
 
 
 def build_binary(source, output, frameworks):
@@ -190,6 +191,7 @@ def summarize(mode, rows, status):
             "selection": {k: final.get(k) for k in ("text", "anchor", "focus", "inLine", "hovered")},
             "focusPreserved": focus, "humanPosted": len(events), "humanMissing": missing,
             "extraMouseCallbacks": extras, "dragButtonsWrong": dragButtonsWrong,
+            "queuedFiltered": max((r["reply"].get("filtered", 0) for r in only(rows, "runner", "shim-reply")), default=0),
             "maxPointErrorPt": max(errors, default=None), "domCounts": dict(counts),
             "aiClicks": len(clicks), "aiWhileHumanHeld": len([r for r in overlaps if r["humanHeld"]]),
             "aiDuringObservedSelection": actual_overlap,
@@ -243,7 +245,7 @@ def open_cdp(profile, page_url):
 
 
 def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromium_snapshot=None, shim_screen_y_offset=0,
-          source_state=None, target=None):
+          source_state=None, target=None, text_widget="text"):
     dom = []
     probe_rows = []
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Page, rows=dom))
@@ -285,10 +287,12 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                 (Path(profile) / "user.js").write_text(
                     'user_pref("browser.shell.checkDefaultBrowser", false);\n'
                     'user_pref("browser.aboutwelcome.enabled", false);\n'
+                    'user_pref("browser.aboutwelcome.experimentsGate.enabled", false);\n'
+                    'user_pref("browser.preonboarding.enabled", false);\n'
                     'user_pref("browser.startup.homepage_override.mstone", "ignore");\n')
                 launch = ["--no-remote", "--profile", profile, url]
             elif target == "text":
-                launch = [str(Path(profile) / "text.ndjson")]
+                launch = [str(Path(profile) / "text.ndjson"), text_widget]
             env = None
             diagnostic_path = WORK / "chrome.log"
             if mode.startswith("shim-"):
@@ -331,6 +335,14 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                             ready = json.loads(first[0])
                             break
                 ready = next((row for row in dom if row["kind"] == "ready"), None)
+                if ready and target == "firefox":
+                    samples = [row for row in dom if row["kind"] == "sample" and "viewportOrigin" in row][-5:]
+                    if (len(samples) < 5 or samples[-1]["browserMs"] - ready["browserMs"] < 6000 or
+                        any((row["viewportOrigin"], row["viewport"]) !=
+                            (samples[-1]["viewportOrigin"], samples[-1]["viewport"]) for row in samples)):
+                        ready = None
+                    else:
+                        ready = {**ready, **{key: samples[-1][key] for key in ("viewportOrigin", "viewport")}}
                 if ready:
                     break
                 time.sleep(.1)
@@ -340,7 +352,7 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                 driver, messages = open_cdp(profile, url)
             config = {"mode": mode, "pid": chrome.pid, "display": display, "page": ready,
                       "chromiumSnapshot": bool(chromium_snapshot), "shimScreenYOffset": shim_screen_y_offset,
-                      "generic": target is not None}
+                      "generic": target is not None, "target": target}
             if source_state is not None:
                 config["sourceState"] = source_state
             if mode.startswith("shim-cursor-"):
@@ -371,7 +383,9 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                     proc.stdin.flush()
                 if row["kind"] == "shim-command":
                     cursor_zone = row["cursorZone"]
-                    route = (4 if mode.endswith("-hit") else int(mode.endswith("-view"))) | (2 if cursor_zone >= 0 else 0)
+                    route = (12 if mode.endswith("-key-hit") else 8 if mode.endswith("-post") else
+                             4 if mode.endswith("-hit") else int(mode.endswith("-view")))
+                    route |= 2 if cursor_zone >= 0 else 0
                     request = (row["window"], row["type"], *row["point"], route, *row["wheel"])
                     control.sendall((" ".join(map(str,request)) + "\n").encode())
                     reply = json.loads(shim_input.readline())
@@ -450,7 +464,12 @@ def main():
     parser.add_argument("--shim-screen-y-offset", type=int, default=0, metavar="POINTS")
     parser.add_argument("--source-state", type=int, choices=(-1, 0, 1), help="CGEventSource state ID for SkyLight controls")
     parser.add_argument("--target", choices=("chromium", *LAB_TARGETS), default="chromium")
+    parser.add_argument("--text-widget", choices=("text", "slider", "split", "table", "filter"), default="text")
     args = parser.parse_args()
+    if args.text_widget != "text" and args.target != "text":
+        parser.error("--text-widget requires --target text")
+    if args.text_widget == "filter" and args.modes != ["shim-click-post"]:
+        parser.error("The foreign-up control requires --modes shim-click-post")
     if args.output.exists() or not args.output.parent.is_dir() or not 1 <= args.runs <= 5:
         parser.error("use a fresh output path in an existing directory and 1–5 repetitions")
     if (args.lab_no_sandbox or args.chromium_snapshot is not None or args.shim_screen_y_offset) and not all(
@@ -458,9 +477,14 @@ def main():
         parser.error("Disposable browser options are only for shim modes")
     if args.source_state is not None and not all(mode in ("sky", "sky-dual", "sky-hover-dual") for mode in args.modes):
         parser.error("--source-state requires SkyLight control modes")
+    fixture_modes = {"shim-click-hit", "shim-hover-hit", "shim-click", "shim-hover", "shim-click-post", "shim-hover-post"}
+    firefox_controls = {"native", "shim-click-key-hit", "shim-hover-key-hit"}
+    if args.target != "firefox" and firefox_controls.intersection(args.modes) - {"native"}:
+        parser.error("Key-equivalent probes require --target firefox")
+    if args.target == "firefox":
+        fixture_modes |= firefox_controls
     if args.target in LAB_TARGETS and (args.lab_no_sandbox or args.chromium_snapshot is not None or
-                                      not all(mode in ("shim-click-hit", "shim-hover-hit", "shim-click", "shim-hover")
-                                              for mode in args.modes)):
+                                      not set(args.modes) <= fixture_modes):
         parser.error("Opt-in fixtures support the shim A/B routes only")
     chromium_snapshot = None
     if args.chromium_snapshot is not None:
@@ -497,7 +521,8 @@ def main():
                 if mode != "hold":
                     summaries.append(trial(mode, info["did"], round_index + 1, args.output, args.snapshot,
                                            args.lab_no_sandbox, chromium_snapshot, args.shim_screen_y_offset,
-                                           args.source_state, None if args.target == "chromium" else args.target))
+                                           args.source_state, None if args.target == "chromium" else args.target,
+                                           args.text_widget))
         if "hold" in args.modes:
             summaries.append(trial("hold", info["did"], 1, args.output, None))
     finally:
@@ -508,7 +533,9 @@ def main():
             return row["forcedRecoveryVerified"]
         if row["status"] != 0 or not row["normalRestore"]:
             return False
-        if mode == "shim-fault-view":
+        if args.text_widget == "filter":
+            return row["queuedFiltered"] == 1 and row["exactSelection"] and row["aiClicks"] == 3
+        if mode.startswith("shim-fault-"):
             return row["shimFaultRecovered"]
         if mode == "native-dnd":
             return row["exactTrustedDrops"] == 1

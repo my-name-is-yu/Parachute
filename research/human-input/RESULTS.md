@@ -303,3 +303,52 @@ python3 -B run.py --target firefox --runs 3 --modes shim-click-hit shim-hover-hi
 python3 -B run.py --target text --runs 1 --modes shim-hover-hit shim-click-hit \
   --output .work/phase9/text-final.jsonl
 ```
+
+## Phase 10: Queued AppKit tracking
+
+The shim posts window-local events using `NSApp postEvent:atStart:NO`. The socket handler schedules posting in the main run loop's tracking mode as well as its default mode. The shim scopes button/location overrides to dispatch and the nested tracking loop, and rejects untagged mouse events addressed to the window holding the synthetic gesture. Posting acknowledges enqueueing, not execution.
+
+| Target and route | A: drag-selection and real-pointer clicks | B: logical hover during real-pointer drag |
+|---|---|---|
+| Owned `NSTextView`, queued | Exact selection **1/1**, **3/3** AI clicks; no mouse-down timeout. | **11/11** matched logical moves with `buttons=0`, **10** sent during the real hold, **3/3** AI drag callbacks. The view reported its local I-beam on the last **10/11** tagged moves; no enter or cursor-update callback, and no visual parity check. |
+| Firefox 162.0.1, real-pointer control | Exact selection **3/3**, max matched error **1 pt**. The initial move was missing in each trial. | Not an overlap arm. |
+| Firefox, queued | Exact selection **3/3**, **24/24** drag callbacks with `buttons=1`, **9/9** AI clicks during selection. One pre-down move missing per trial. | **0/33** expected DOM moves, **9/9** AI drag callbacks. |
+| Firefox, key-equivalent direct hit-test | Exact selection **3/3**, **24/24** drag callbacks with `buttons=1`, **9/9** AI clicks during selection. All **33/33** expected DOM events arrived. | Trusted CSS hover with `buttons=0` during the real hold **30/30**, **9/9** AI drag callbacks. |
+| Electron 45.7.0, queued | Exact selection **3/3**, **9/9** AI clicks during selection, **0 pt** matched error. | **0/33** expected DOM moves, **9/9** AI drag callbacks. |
+| Chromium snapshot 1774315, queued | Exact selection **2/3**; one trial missed by **56 pt**. **9/9** AI clicks reached the panel. | **0/33** expected DOM moves, **9/9** AI drag callbacks. |
+
+Firefox's early trace showed its viewport origin move from `[4,115]` to `[4,153]` during an unsuccessful native drag. The runner waits for repeated stable viewport telemetry and maps from Firefox's reported screen origin; the calibrated native and both shim selection controls matched within **1 pt**. The main process was already frontmost at dispatch. Direct hit-test with callback-scoped `isKeyWindow`/`isActive` overrides worked under those conditions; this does not prove the overrides were necessary or that the route works without actual foreground activation. The runner exited **1** because its native gate requires the missing pre-down move, despite exact selection and all eight drags per trial.
+
+The same owned fixture moved an `NSSlider` from **0 to 99.043** (nine pressed value callbacks, one released callback), moved the `NSSplitView` divider from **380 to 605 pt**, and selected table rows **1–7** from an empty selection. Each is one trial. The foreign-up control observed **one** rejection and preserved exact selection and all three AI clicks. This control queued an untagged event in the target process; it is not a physical same-window pointer capture test. Dedicated window-drag and NSMenu controls were not run.
+
+All listed trials restored the cursor normally. On controller loss, the queued and direct Chromium routes both logged `release=1 realButtons=0`. The direct route passed the trusted recovery-button check **2/2**; the queued route did not pass it (**0/2**): in both runs the real click reached HTML **56 pt** below the intended target. That establishes a coordinate confound, not queued recovery parity.
+
+```sh
+mkdir -p .work/phase10-repro
+python3 -B run.py --target text --runs 1 --modes shim-click-post shim-hover-post --output .work/phase10-repro/text.jsonl
+for widget in filter slider split table; do
+  python3 -B run.py --target text --text-widget "$widget" --runs 1 --modes shim-click-post --output ".work/phase10-repro/$widget.jsonl"
+done
+python3 -B run.py --target firefox --runs 3 --modes native shim-click-post shim-hover-post shim-click-key-hit shim-hover-key-hit --output .work/phase10-repro/firefox.jsonl
+python3 -B run.py --target electron --runs 3 --modes shim-click-post shim-hover-post --output .work/phase10-repro/electron.jsonl
+python3 -B run.py --chromium-snapshot 1774315 --shim-screen-y-offset 56 --runs 3 --modes shim-click-post shim-hover-post --output .work/phase10-repro/chromium.jsonl
+```
+
+### No-injection follow-up: source state versus the stock query
+
+SIP stayed enabled. The owned AppKit receiver had no shim. The matrix crossed private, combined-session, and HID sources with an idle pointer or a synthetic HID left-button hold on the virtual display. It logged both event metadata and the result of independently querying the sender's actual state-table ID, the combined table, the HID table, and `NSEvent.pressedMouseButtons` inside the callback. For a private source, the query uses the live ID returned by `CGEventSourceGetSourceStateID`, not the `-1` creation sentinel. The sender and receiver are in the same owned process, so this does not prove cross-process access to a private table.
+
+| Path | Delivery and state observation |
+|---|---|
+| Stamped SkyLight PID post and stamped Quartz annotated-session post | Each delivered tagged down/drag/up in all six cells: **36/36** total, with no sampled cursor movement off V. AppKit, combined-session and HID read **0 on all 18 idle callbacks**, **1 on all 18 held callbacks**. In the private-source cells, the explicitly queried sender table instead read **1/1/0** across each down/drag/up sequence (**4/4** sequences). |
+| Public `CGEventPostToPid` | **0/24** expected callbacks in this fixture. The private sender table still changed **0/1/1/0** across the four post-dispatch samples, while AppKit and both shared tables followed the external hold. |
+| Quartz HID post, no tap | Both source controls moved the real pointer to the physical target and produced three tagged callbacks. The shared queries changed **0/1/1/0** across move/down/drag/up for both. |
+| Quartz HID post, tagged drop at the annotated tap | **6/6** down/drag/up events seen and dropped, **0/6** reached the view. Nevertheless all three shared queries still changed **0/1/1/0** in both trials, and the pointer moved to the physical target. Returning NULL at this tap did not undo either shared state update. Re-emitting after the drop was not measured. |
+
+The separate source table is real, but these routes did not make an ordinary AppKit receiver consult it. In particular, a stamped up reached the receiver with the private table released while all stock queries still reported the virtual-display hold. This extends the idle-only held-bit crossover described in `d5c2f4d`. Earlier connection readback in [POINTER-ARBITER.md](../ai-workspace/POINTER-ARBITER.md) found **432/432** agreeing own-versus-zero cursor reads across two processes and a cursor getter that ignores its connection argument on this OS build. No new second-connection allocation, connection-property mutation, or per-connection button setter was exercised here.
+
+All **22/22** matrix trials exited normally, released the button, and restored the cursor. The event-tap tests simulated HID input; physical hardware and the §7 overlap gates on an unchanged third-party app were not measured for these routes. Prefer verified semantic control for stock apps; treat the shim as opt-in, not an installation or security-policy requirement.
+
+```sh
+python3 -B native.py source-state --runs 1 --output .work/phase10-repro/owned-source-tables.jsonl
+```

@@ -53,6 +53,9 @@ static BOOL IsChrome(pid_t pid, BOOL snapshot) {
     return [[[NSRunningApplication runningApplicationWithProcessIdentifier:pid] bundleIdentifier]
         isEqual:snapshot ? @"org.chromium.Chromium" : ChromeBundle];
 }
+static BOOL OnDisplay(NSWindow *window, CGDirectDisplayID did) {
+    return [window.screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == did;
+}
 
 @interface Overlay : NSPanel
 @end
@@ -249,6 +252,13 @@ static int Run(NSDictionary *config) {
             @"actual":XY(Pointer()), @"expected":XY(initial)});
         return cleared && restored == kCGErrorSuccess ? 0 : 5;
     }
+    if ([config[@"target"] isEqual:@"firefox"] && Front() != pid) {
+        NSRunningApplication *target = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if ([target.bundleIdentifier isEqual:@"org.mozilla.firefox"]) {
+            BOOL activated = [target activateWithOptions:0];
+            Log(@"target-activation", @{@"accepted":@(activated)});
+        }
+    }
     for (int i = 0; i < 30 && Front() != pid; ++i) Pump(0.1);
     NSDictionary *row = ChromeWindow(pid);
     CGRect box = Bounds(row), main = CGDisplayBounds(CGMainDisplayID()), virtualBox = CGDisplayBounds(did);
@@ -262,13 +272,20 @@ static int Run(NSDictionary *config) {
     }
     NSDictionary *page = config[@"page"];
     CGPoint viewport = ReadPoint(page[@"viewport"]), outer = ReadPoint(page[@"outer"]);
+    BOOL reportedOrigin = [config[@"target"] isEqual:@"firefox"] && [page[@"viewportOrigin"] count] == 2;
     if (fabs(box.size.width - outer.x) > 2 || fabs(box.size.height - outer.y) > 2 ||
-        outer.y - viewport.y < 0 || outer.y - viewport.y > 100) {
+        outer.y - viewport.y < 0 || (!reportedOrigin && outer.y - viewport.y > 100)) {
         Log(@"bad-viewport", @{@"window":@[@(box.size.width),@(box.size.height)], @"page":page});
         return 3;
     }
     CGPoint origin = CGPointMake(box.origin.x + (outer.x - viewport.x) / 2,
         box.origin.y + outer.y - viewport.y + [config[@"shimScreenYOffset"] doubleValue]);
+    if (reportedOrigin) {
+        CGPoint reported = ReadPoint(page[@"viewportOrigin"]);
+        CGRect viewportBox = CGRectMake(reported.x, reported.y, viewport.x, viewport.y);
+        if (!CGRectContainsRect(CGRectInset(box, -2, -2), viewportBox)) return 3;
+        origin = reported;
+    }
     CGPoint (^global)(NSArray *) = ^CGPoint(NSArray *p) {
         CGPoint q = ReadPoint(p);
         return CGPointMake(origin.x + q.x, origin.y + q.y);
@@ -365,7 +382,7 @@ static int Run(NSDictionary *config) {
     BOOL dual = [mode hasSuffix:@"-dual"];
     BOOL shim = [mode hasPrefix:@"shim-"];
     BOOL hover = [mode hasPrefix:@"shim-hover"] || [mode isEqual:@"sky-hover-dual"];
-    BOOL shimFault = [mode isEqual:@"shim-fault-view"];
+    BOOL shimFault = [mode hasPrefix:@"shim-fault-"];
     BOOL wheel = [mode isEqual:@"shim-wheel-view"];
     BOOL cursorFixture = [mode hasPrefix:@"shim-cursor-"];
     BOOL nativeCursor = [mode isEqual:@"shim-cursor-native"];
@@ -383,8 +400,8 @@ static int Run(NSDictionary *config) {
     MarkerStream *capture = CGPreflightScreenCaptureAccess()
         ? Capture(wid, CGPointMake(marker.x - box.origin.x, marker.y - box.origin.y), box.size) : nil;
     for (int i = 0; i < 15 && capture && !capture.baseline; i++) Pump(0.1);
-    if (panel.screen != virtualScreen || !panel.visible || Front() != pid) {
-        Log(@"panel-gate", @{@"onVirtual":@(panel.screen == virtualScreen), @"visible":@(panel.visible),
+    if (!OnDisplay(panel, did) || !panel.visible || Front() != pid) {
+        Log(@"panel-gate", @{@"onVirtual":@(OnDisplay(panel, did)), @"visible":@(panel.visible),
             @"isFront":@(Front() == pid)});
         return 3;
     }
@@ -544,7 +561,7 @@ static int Run(NSDictionary *config) {
             break;
         }
         if ((dual || hover) && (i == -1 || i == 2 || i == 4 || i == 6 || i == 9)) {
-            if (panel.screen != virtualScreen || !panel.visible || Front() != pid) { healthy = NO; break; }
+            if (!OnDisplay(panel, did) || !panel.visible || Front() != pid) { healthy = NO; break; }
             CGEventType phase = i == -1 ? kCGEventLeftMouseDown : i == 9 ? kCGEventLeftMouseUp : kCGEventLeftMouseDragged;
             CGPoint target = CGPointMake(ai.x + (i == 9 ? 44 : i == -1 ? 0 : i * 7), ai.y);
             Send(aiRoute, sky, source, getpid(), panelID, panelBounds, phase, target, aiLast, target, group + 100);
@@ -554,7 +571,7 @@ static int Run(NSDictionary *config) {
             Log(@"overlap", @{@"humanSeq":@(seq), @"humanHeld":@(held), @"aiCount":@(counter.count),
                 @"aiHeld":@(aiHeld), @"system":XY(Pointer()), @"target":XY(target), @"front":@(Front() == pid)});
         } else if (hasAI && !dual && !hover && (i == 2 || i == 4 || i == 6)) {
-            if (panel.screen != virtualScreen || !panel.visible || Front() != pid) { healthy = NO; break; }
+            if (!OnDisplay(panel, did) || !panel.visible || Front() != pid) { healthy = NO; break; }
             CGPoint target = CGPointMake(ai.x + (i-4)*22, ai.y);
             for (CGEventType t : {kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseUp}) {
                 Send(aiRoute, sky, source, getpid(), panelID, panelBounds, t, target, target, target, group + i);
@@ -568,12 +585,15 @@ static int Run(NSDictionary *config) {
             }
         }
     }
-    if (aiHeld && panel.screen == virtualScreen && panel.visible)
+    CGPoint endPointer = Pointer();
+    if (aiHeld && ((OnDisplay(panel, did) && panel.visible) ||
+                  (!inverse && CGRectContainsPoint(virtualBox, endPointer) && hypot(aiLast.x-endPointer.x, aiLast.y-endPointer.y) < 2)))
         Send(aiRoute, sky, source, getpid(), panelID, panelBounds, kCGEventLeftMouseUp, aiLast, aiLast, aiLast, group + 100);
     if (held && !cdp && (!shim || nativeDnD) && Front() == pid && WID(ChromeWindow(pid)) == wid)
         Send(native ? @"native" : ([mode isEqual:@"rewrite"] ? @"native" : mode), sky,
             source, pid, wid, box, kCGEventLeftMouseUp, last, last, ai, group);
     Pump(0.35);
+    BOOL unreleasedAI = aiHeld && CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
     Log(@"finish", @{@"healthy":@(healthy), @"aiCount":@(counter.count), @"front":@(Front() == pid),
         @"globalHeld":@(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft)),
         @"system":XY(Pointer())});
@@ -581,6 +601,11 @@ static int Run(NSDictionary *config) {
     [overlay orderOut:nil];
     [panel orderOut:nil];
     [capture.stream stopCaptureWithCompletionHandler:nil];
+    if (unreleasedAI) {
+        Log(@"held-cleanup-gate", @{@"system":XY(Pointer()), @"ai":XY(ai)});
+        CFRelease(source);
+        return 5;
+    }
     CGError restored = CGWarpMouseCursorPosition(initial);
     Log(@"restored", @{@"status":@(restored), @"system":XY(Pointer()), @"initial":XY(initial)});
     CFRelease(source);

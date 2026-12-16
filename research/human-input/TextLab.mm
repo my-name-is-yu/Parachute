@@ -20,6 +20,7 @@ static void Emit(NSString *kind, NSDictionary *fields) {
 }
 
 @interface TextSurface : NSTextView
+@property BOOL checkFilter;
 @end
 @implementation TextSurface
 - (void)record:(NSString *)kind event:(NSEvent *)event {
@@ -34,12 +35,22 @@ static void Emit(NSString *kind, NSDictionary *fields) {
         NSPoint p = [self.window convertPointToScreen:event.locationInWindow];
         fields[@"point"] = XY(NSMakePoint(p.x - NSMinX(content), NSMaxY(content) - p.y));
         fields[@"buttons"] = @(NSEvent.pressedMouseButtons);
+        fields[@"eventNumber"] = @(event.eventNumber);
         fields[@"target"] = @"text";
         fields[@"trusted"] = @NO;
     }
     Emit(kind, fields);
 }
-- (void)mouseDown:(NSEvent *)event { [self record:@"mousedown" event:event]; [super mouseDown:event]; }
+- (void)mouseDown:(NSEvent *)event {
+    [self record:@"mousedown" event:event];
+    if (self.checkFilter) {
+        NSEvent *foreign = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:event.locationInWindow
+            modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:event.windowNumber
+            context:nil eventNumber:0 clickCount:1 pressure:0];
+        [NSApp postEvent:foreign atStart:NO];
+    }
+    [super mouseDown:event];
+}
 - (void)mouseDragged:(NSEvent *)event { [self record:@"mousemove" event:event]; [super mouseDragged:event]; }
 - (void)mouseUp:(NSEvent *)event { [self record:@"mouseup" event:event]; [super mouseUp:event]; }
 - (void)mouseMoved:(NSEvent *)event { [self record:@"mousemove" event:event]; [super mouseMoved:event]; }
@@ -47,9 +58,24 @@ static void Emit(NSString *kind, NSDictionary *fields) {
 - (void)cursorUpdate:(NSEvent *)event { [super cursorUpdate:event]; [self record:@"cursorupdate" event:event]; }
 @end
 
+@interface WidgetObserver : NSObject <NSTableViewDataSource>
+- (void)sliderChanged:(NSSlider *)slider;
+@end
+
+@implementation WidgetObserver
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return 12; }
+- (id)tableView:(NSTableView *)table objectValueForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    return [NSString stringWithFormat:@"Synthetic row %ld", (long)row];
+}
+- (void)sliderChanged:(NSSlider *)slider {
+    Emit(@"widget-change", @{@"value":@(slider.doubleValue), @"buttons":@(NSEvent.pressedMouseButtons)});
+}
+@end
+
 int main(int argc, char *argv[]) {
     @autoreleasepool {
-        if (argc != 2 || !(logFile = fopen(argv[1], "w"))) return 2;
+        if (argc != 3 || !(logFile = fopen(argv[1], "w"))) return 2;
+        NSString *widget = @(argv[2]);
         NSApplication *app = NSApplication.sharedApplication;
         app.activationPolicy = NSApplicationActivationPolicyRegular;
         [app finishLaunching];
@@ -58,6 +84,7 @@ int main(int argc, char *argv[]) {
         window.title = @"Parachute NSTextView fixture";
         window.acceptsMouseMovedEvents = YES;
         TextSurface *text = [[TextSurface alloc] initWithFrame:window.contentView.bounds];
+        text.checkFilter = [widget isEqual:@"filter"];
         text.editable = NO;
         text.selectable = YES;
         text.string = @"前置き｜青い空に白い雲が流れる｜後書き";
@@ -66,26 +93,81 @@ int main(int argc, char *argv[]) {
         [text addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
             options:NSTrackingInVisibleRect | NSTrackingActiveInKeyWindow | NSTrackingCursorUpdate |
                 NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved owner:text userInfo:nil]];
-        window.contentView = text;
+        NSView *root = text;
+        NSSlider *slider = nil;
+        NSSplitView *split = nil;
+        NSTableView *table = nil;
+        WidgetObserver *observer = [WidgetObserver new];
+        if ([widget isEqual:@"slider"]) {
+            root = [[NSView alloc] initWithFrame:text.frame];
+            slider = [NSSlider sliderWithValue:0 minValue:0 maxValue:100 target:observer action:@selector(sliderChanged:)];
+            slider.continuous = YES;
+            slider.frame = NSMakeRect(150, 240, 600, 24);
+            [root addSubview:slider];
+        } else if ([widget isEqual:@"split"]) {
+            split = [[NSSplitView alloc] initWithFrame:text.frame];
+            split.vertical = YES;
+            split.dividerStyle = NSSplitViewDividerStyleThick;
+            for (int i = 0; i < 2; ++i)
+                [split addSubview:[[NSView alloc] initWithFrame:NSMakeRect(i * 460, 0, 450, 495)]];
+            root = split;
+        } else if ([widget isEqual:@"table"]) {
+            NSScrollView *scroll = [[NSScrollView alloc] initWithFrame:text.frame];
+            table = [[NSTableView alloc] initWithFrame:scroll.bounds];
+            table.headerView = nil;
+            table.rowHeight = 26;
+            table.allowsMultipleSelection = YES;
+            NSTableColumn *column = [[NSTableColumn alloc] initWithIdentifier:@"synthetic"];
+            column.width = 500;
+            [table addTableColumn:column];
+            table.dataSource = observer;
+            scroll.documentView = table;
+            root = scroll;
+        }
+        window.contentView = root;
         [window makeKeyAndOrderFront:nil];
-        [window makeFirstResponder:text];
+        [window makeFirstResponder:table ? (NSView *)table : root];
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         [app activateIgnoringOtherApps:YES];
 #pragma clang diagnostic pop
-        [text.layoutManager ensureLayoutForTextContainer:text.textContainer];
         NSRect content = [window contentRectForFrameRect:window.frame];
-        NSRect first = [text firstRectForCharacterRange:NSMakeRange(4, 1) actualRange:NULL];
-        NSRect last = [text firstRectForCharacterRange:NSMakeRange(14, 1) actualRange:NULL];
-        NSArray *start = XY(NSMakePoint(NSMinX(first) + 2 - NSMinX(content), NSMaxY(content) - NSMidY(first)));
-        NSArray *end = XY(NSMakePoint(NSMaxX(last) - 2 - NSMinX(content), NSMaxY(content) - NSMidY(last)));
+        NSArray *start, *end;
+        if (slider) {
+            start = @[@158, @243];
+            end = @[@730, @243];
+        } else if (split) {
+            [split adjustSubviews];
+            [split setPosition:380 ofDividerAtIndex:0];
+            start = @[@(NSMaxX(split.subviews[0].frame) + split.dividerThickness / 2), @220];
+            end = @[@610, @220];
+        } else if (table) {
+            [table reloadData];
+            start = @[@150, @(NSMidY([table rectOfRow:1]))];
+            end = @[@150, @(NSMidY([table rectOfRow:7]))];
+        } else {
+            [text.layoutManager ensureLayoutForTextContainer:text.textContainer];
+            NSRect first = [text firstRectForCharacterRange:NSMakeRange(4, 1) actualRange:NULL];
+            NSRect last = [text firstRectForCharacterRange:NSMakeRange(14, 1) actualRange:NULL];
+            start = XY(NSMakePoint(NSMinX(first) + 2 - NSMinX(content), NSMaxY(content) - NSMidY(first)));
+            end = XY(NSMakePoint(NSMaxX(last) - 2 - NSMinX(content), NSMaxY(content) - NSMidY(last)));
+        }
         Emit(@"ready", @{@"start":start, @"end":end, @"marker":@[@54, @64], @"recovery":@[@140, @260],
             @"viewport":XY(NSMakePoint(content.size.width, content.size.height)),
             @"outer":XY(NSMakePoint(window.frame.size.width, window.frame.size.height))});
-        [NSTimer scheduledTimerWithTimeInterval:.08 repeats:YES block:^(NSTimer *timer) {
-            [text record:@"sample" event:nil];
+        NSTimer *timer = [NSTimer timerWithTimeInterval:.08 repeats:YES block:^(NSTimer *unused) {
+            if (slider) Emit(@"widget-sample", @{@"widget":widget, @"value":@(slider.doubleValue)});
+            else if (split) Emit(@"widget-sample", @{@"widget":widget, @"divider":@(NSMaxX(split.subviews[0].frame))});
+            else if (table) {
+                NSMutableArray *rows = [NSMutableArray array];
+                [table.selectedRowIndexes enumerateIndexesUsingBlock:^(NSUInteger i, BOOL *stop) { [rows addObject:@(i)]; }];
+                Emit(@"widget-sample", @{@"widget":widget, @"rows":rows});
+            } else [text record:@"sample" event:nil];
         }];
+        [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+        [NSRunLoop.mainRunLoop addTimer:timer forMode:NSEventTrackingRunLoopMode];
         [app run];
+        [timer invalidate];
         fclose(logFile);
     }
     return 0;

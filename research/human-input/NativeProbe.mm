@@ -82,6 +82,8 @@ struct Sender {
 
 @interface Surface : NSView
 @property NSMutableArray *seen;
+@property BOOL sourceProbe;
+@property CGEventSourceStateID probeSourceID;
 @end
 @implementation Surface
 - (void)updateTrackingAreas {
@@ -95,6 +97,18 @@ struct Sender {
         @"ns":@(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)),
         @"logical":XY(NSEvent.mouseLocation), @"buttons":@(NSEvent.pressedMouseButtons),
         @"ibeam":@([NSCursor.currentCursor.image.TIFFRepresentation isEqual:NSCursor.IBeamCursor.image.TIFFRepresentation])} mutableCopy];
+    if (self.sourceProbe && [@[@"down", @"drag", @"up", @"move"] containsObject:type]) {
+        row[@"senderTableButtons"] = @(CGEventSourceButtonState(self.probeSourceID, kCGMouseButtonLeft));
+        row[@"combinedButtons"] = @(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft));
+        row[@"hidButtons"] = @(CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, kCGMouseButtonLeft));
+        CGEventRef cg = event.CGEvent;
+        if (cg) {
+            row[@"sourceStateID"] = @(CGEventGetIntegerValueField(cg, kCGEventSourceStateID));
+            row[@"sourceUserData"] = @(CGEventGetIntegerValueField(cg, kCGEventSourceUserData));
+            row[@"buttonNumber"] = @(CGEventGetIntegerValueField(cg, kCGMouseEventButtonNumber));
+            row[@"clickState"] = @(CGEventGetIntegerValueField(cg, kCGMouseEventClickState));
+        }
+    }
     if ([type isEqual:@"wheel"]) {
         row[@"phase"] = @(event.phase);
         row[@"momentum"] = @(event.momentumPhase);
@@ -229,6 +243,88 @@ static void Activate(NSApplication *app) {
 
 static int Geometry(NSString *route, NSWindow *window, Surface *view, CGRect origin, CGPoint waypoint);
 
+struct TapTrial {
+    CFMachPortRef tap = nullptr;
+    CFRunLoopSourceRef loop = nullptr;
+    int64_t tag;
+    unsigned dropped = 0;
+    bool disabled = false;
+    explicit TapTrial(int64_t tag) : tag(tag) {}
+    static CGEventRef filter(CGEventTapProxy, CGEventType type, CGEventRef event, void *context) {
+        auto &trial = *static_cast<TapTrial *>(context);
+        if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+            trial.disabled = true;
+            return event;
+        }
+        if (CGEventGetIntegerValueField(event, kCGEventSourceUserData) != trial.tag) return event;
+        ++trial.dropped;
+        return nullptr;
+    }
+    bool start() {
+        tap = CGEventTapCreate(kCGAnnotatedSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
+            CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventLeftMouseUp) |
+            CGEventMaskBit(kCGEventLeftMouseDragged), filter, this);
+        if (!tap) return false;
+        loop = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
+        if (!loop) return false;
+        CFRunLoopAddSource(CFRunLoopGetMain(), loop, kCFRunLoopDefaultMode);
+        return true;
+    }
+    ~TapTrial() {
+        if (loop) {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), loop, kCFRunLoopDefaultMode);
+            CFRelease(loop);
+        }
+        if (tap) {
+            CFMachPortInvalidate(tap);
+            CFRelease(tap);
+        }
+    }
+};
+
+static int SourceState(NSString *route, NSWindow *window, Surface *view, CGRect bounds, CGPoint virtualPoint) {
+    NSArray *parts = [route componentsSeparatedByString:@":"];
+    if (parts.count != 3) return 2;
+    CGEventSourceStateID state = (CGEventSourceStateID)[parts[1] intValue];
+    BOOL held = [parts[2] isEqual:@"held"];
+    VirtualHold ai(virtualPoint);
+    if (held && !ai.start(getpid())) return 5;
+    BOOL drop = [parts[0] isEqual:@"native-drop"];
+    Sender sender(drop ? @"native" : parts[0], getpid(), (CGWindowID)window.windowNumber, bounds, state);
+    if (!sender.source || ([parts[0] hasPrefix:@"sky"] && !sender.sky.available())) return 5;
+    TapTrial tap(sender.group);
+    if (drop && !tap.start()) {
+        Emit(@"tap-unavailable", @{@"listenAccess":@(CGPreflightListenEventAccess())});
+        return 5;
+    }
+    view.sourceProbe = YES;
+    view.probeSourceID = CGEventSourceGetSourceStateID(sender.source);
+    [view.seen removeAllObjects];
+    CGPoint start = CGPointMake(bounds.origin.x + 90, bounds.origin.y + 140);
+    const CGEventType types[] = {kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseDragged, kCGEventLeftMouseUp};
+    NSMutableArray *samples = [NSMutableArray array];
+    for (NSUInteger index = 0; index < 4; ++index) {
+        CGPoint point = CGPointMake(start.x + (index >= 2 ? 105 : 0), start.y);
+        CGEventRef event = CGEventCreateMouseEvent(sender.source, types[index], point, kCGMouseButtonLeft);
+        if (!event) return 5;
+        CGEventSetIntegerValueField(event, kCGEventSourceUserData, sender.group);
+        CGEventSetIntegerValueField(event, kCGEventSourceStateID, view.probeSourceID);
+        CGEventSetIntegerValueField(event, kCGMouseEventButtonNumber, kCGMouseButtonLeft);
+        CGEventSetIntegerValueField(event, kCGMouseEventClickState, index ? 1 : 0);
+        sender.send(event, point);
+        CFRelease(event);
+        Pump(.12);
+        [samples addObject:@{@"system":XY(Pointer()), @"appkit":@(NSEvent.pressedMouseButtons),
+            @"senderTable":@(CGEventSourceButtonState(view.probeSourceID, kCGMouseButtonLeft)),
+            @"combined":@(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft)),
+            @"hid":@(CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, kCGMouseButtonLeft))}];
+    }
+    Emit(@"source-state", @{@"route":route, @"events":view.seen, @"samples":samples, @"tag":@(sender.group),
+        @"senderTableID":@(view.probeSourceID), @"dropped":@(tap.dropped), @"tapDisabled":@(tap.disabled),
+        @"virtual":XY(virtualPoint), @"aiEvents":ai.view.seen ?: @[]});
+    return 0;
+}
+
 static int AppKit(NSString *route, CGPoint virtualPoint) {
     NSApplication *app = NSApplication.sharedApplication;
     app.activationPolicy = NSApplicationActivationPolicyRegular;
@@ -248,6 +344,7 @@ static int AppKit(NSString *route, CGPoint virtualPoint) {
     if (!window.keyWindow || Front() != getpid() || !CGRectContainsRect(Primary(), b)) return 3;
     if (CGWarpMouseCursorPosition(virtualPoint) != kCGErrorSuccess) return 3;
     Pump(.1);
+    if ([route containsString:@":"]) return SourceState(route, window, view, b, virtualPoint);
     if ([route hasPrefix:@"geometry-"] || [route isEqual:@"handover"])
         return Geometry(route, window, view, b, virtualPoint);
     if ([route isEqual:@"tracking"]) return Tracking(window, view);

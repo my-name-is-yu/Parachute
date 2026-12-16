@@ -54,7 +54,7 @@ def trial(mode, route, display, title, output, index):
 
 def main():
     parser = argparse.ArgumentParser(description="Unlocked research VM only: leave all hardware input idle.")
-    parser.add_argument("target", choices=("appkit", "textedit", "geometry"))
+    parser.add_argument("target", choices=("appkit", "textedit", "geometry", "source-state"))
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--runs", default=3, type=int, choices=range(1, 6))
     parser.add_argument("--source-overlap", action="store_true", help="Compare source states with the virtual panel held or idle")
@@ -99,10 +99,14 @@ def main():
                 routes.append("shim")
             if args.source_overlap:
                 routes = [f"sky:{state}:{real}" for state in (-1, 0, 1) for real in ("idle", "held")]
+            if args.target == "source-state":
+                routes = [f"{route}:{state}:{real}" for route in ("pid", "sky", "sky-annotated")
+                          for state in (-1, 0, 1) for real in ("idle", "held")]
+                routes.extend(f"{route}:{state}:idle" for route in ("native", "native-drop") for state in (-1, 1))
             ok = True
             for index in range(1, args.runs + 1):
                 for route in routes:
-                    target = "appkit" if args.target == "geometry" else args.target
+                    target = "appkit" if args.target in ("geometry", "source-state") else args.target
                     ok = trial(target, route, info["did"], title, output, index) and ok
             if not ok:
                 raise SystemExit("A probe failed; inspect JSONL")

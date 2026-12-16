@@ -14,9 +14,115 @@ static NSUInteger buttons;
 static unsigned reads[4];
 static IMP originalLocation, originalButtons, originalOutside;
 static IMP originalCursorSet, originalCursorPush;
+static IMP originalAppNextEvent, originalWindowNextEvent, originalInternalNextEvent, originalSendEvent;
+static IMP originalKeyWindow, originalAppActive;
+static __weak NSWindow *logicalKeyWindow;
 static bool (*realButtonState)(CGEventSourceStateID, CGMouseButton);
 static NSCursor *reportedCursor;
 static __weak NSView *hitCapture;
+static unsigned int trackingWindow;
+static NSInteger queuedEventNumber;
+static unsigned int queuedWindow;
+static const char consumedTag = 0;
+static unsigned int filteredEvents, trackedEvents;
+static unsigned int sendDepth;
+
+static BOOL IsMouseEvent(NSEvent *event) {
+    switch (event.type) {
+        case NSEventTypeMouseMoved:
+        case NSEventTypeLeftMouseDown:
+        case NSEventTypeLeftMouseDragged:
+        case NSEventTypeLeftMouseUp:
+        case NSEventTypeRightMouseDown:
+        case NSEventTypeRightMouseDragged:
+        case NSEventTypeRightMouseUp:
+        case NSEventTypeOtherMouseDown:
+        case NSEventTypeOtherMouseDragged:
+        case NSEventTypeOtherMouseUp:
+        case NSEventTypeScrollWheel:
+            return YES;
+        default:
+            return NO;
+    }
+}
+static BOOL IsQueued(NSEvent *event) {
+    if (!queuedWindow || event.windowNumber != queuedWindow) return NO;
+    switch (event.type) {
+        case NSEventTypeMouseMoved:
+        case NSEventTypeLeftMouseDown:
+        case NSEventTypeLeftMouseDragged:
+        case NSEventTypeLeftMouseUp:
+            return event.eventNumber == queuedEventNumber;
+        default:
+            return NO;
+    }
+}
+
+static void QueuedState(NSEvent *event) {
+    location = [event.window convertPointToScreen:event.locationInWindow];
+    buttons = event.type == NSEventTypeLeftMouseDown || event.type == NSEventTypeLeftMouseDragged;
+    if (event.type == NSEventTypeLeftMouseDown) trackingWindow = (unsigned int)event.windowNumber;
+    if (event.type == NSEventTypeLeftMouseUp) trackingWindow = 0;
+    active = true;
+}
+
+static NSEvent *NextEvent(IMP original, id self, SEL cmd, NSEventMask mask, NSDate *date, NSRunLoopMode mode, BOOL dequeue) {
+    auto next = reinterpret_cast<NSEvent *(*)(id, SEL, NSEventMask, NSDate *, NSRunLoopMode, BOOL)>(original);
+    for (;;) {
+        NSEvent *event = next(self, cmd, mask, date, mode, dequeue);
+        if (!pthread_main_np() || !event || !trackingWindow || event.windowNumber != trackingWindow || !IsMouseEvent(event))
+            return event;
+        if (IsQueued(event)) {
+            if (dequeue && sendDepth && !objc_getAssociatedObject(event, &consumedTag)) {
+                objc_setAssociatedObject(event, &consumedTag, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                QueuedState(event);
+                ++trackedEvents;
+            }
+            return event;
+        }
+        if (!dequeue) return nil;
+        ++filteredEvents;
+    }
+}
+
+static NSEvent *NextApp(NSApplication *self, SEL cmd, NSEventMask mask, NSDate *date, NSRunLoopMode mode, BOOL dequeue) {
+    return NextEvent(originalAppNextEvent, self, cmd, mask, date, mode, dequeue);
+}
+
+static NSEvent *NextWindow(NSWindow *self, SEL cmd, NSEventMask mask, NSDate *date, NSRunLoopMode mode, BOOL dequeue) {
+    return NextEvent(originalWindowNextEvent, self, cmd, mask, date, mode, dequeue);
+}
+
+static NSEvent *NextInternal(NSApplication *self, SEL cmd, NSEventMask mask, NSDate *date, NSRunLoopMode mode, BOOL dequeue) {
+    return NextEvent(originalInternalNextEvent, self, cmd, mask, date, mode, dequeue);
+}
+
+static void SendEvent(NSApplication *self, SEL cmd, NSEvent *event) {
+    BOOL owned = IsQueued(event);
+    bool wasActive = active;
+    if (owned) {
+        QueuedState(event);
+        ++sendDepth;
+    } else if (!sendDepth) {
+        active = false;
+    }
+    @try {
+        reinterpret_cast<void (*)(id, SEL, NSEvent *)>(originalSendEvent)(self, cmd, event);
+    } @finally {
+        if (owned) --sendDepth;
+        active = wasActive;
+    }
+}
+
+static BOOL KeyWindow(NSWindow *window, SEL cmd) {
+    return (pthread_main_np() && window == logicalKeyWindow) ||
+        reinterpret_cast<BOOL (*)(id, SEL)>(originalKeyWindow)(window, cmd);
+}
+
+static BOOL AppActive(NSApplication *app, SEL cmd) {
+    return (pthread_main_np() && logicalKeyWindow != nil) ||
+        reinterpret_cast<BOOL (*)(id, SEL)>(originalAppActive)(app, cmd);
+}
 
 static CGPoint MouseLocation(id self, SEL cmd) {
     if (!pthread_main_np() || !active) return ((CGPoint (*)(id, SEL))originalLocation)(self,cmd);
@@ -77,7 +183,13 @@ static NSView *WebView(NSView *root, NSPoint point) {
 static NSDictionary *Deliver(unsigned int wid, unsigned int type, double x, double y, unsigned int route,
                              int delta = 0, int phase = 0, int momentum = 0, bool cursorImage = false) {
     NSWindow *window = [NSApp windowWithWindowNumber:wid];
-    if (!window || !window.keyWindow || !window.visible || !NSApp.active ||
+    bool release = route == 8 && trackingWindow == wid && type == kCGEventLeftMouseUp;
+    bool logicalFocus = route == 12;
+    if (release && !window) {
+        trackingWindow = queuedWindow = 0;
+        active = false;
+    }
+    if (!window || (!release && (!window.visible || (!logicalFocus && (!window.keyWindow || !NSApp.active)))) ||
         !CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()), CGPointMake(x,y))) return @{@"delivered":@NO, @"why":@"window gate"};
     if (type == kCGEventNull) return @{@"delivered":@YES, @"cursor":CursorInfo(cursorImage)};
     NSEventType kind;
@@ -86,12 +198,15 @@ static NSDictionary *Deliver(unsigned int wid, unsigned int type, double x, doub
         case kCGEventLeftMouseDown: kind = NSEventTypeLeftMouseDown; break;
         case kCGEventLeftMouseDragged: kind = NSEventTypeLeftMouseDragged; break;
         case kCGEventLeftMouseUp: kind = NSEventTypeLeftMouseUp; break;
-        case kCGEventScrollWheel: kind = NSEventTypeScrollWheel; break;
+        case kCGEventScrollWheel:
+            if (route == 8) return @{@"delivered":@NO, @"why":@"queued scroll not supported"};
+            kind = NSEventTypeScrollWheel;
+            break;
         default: return @{@"delivered":@NO, @"why":@"event gate"};
     }
     double screenHeight = CGRectGetMaxY(CGDisplayBounds(CGMainDisplayID()));
-    location = CGPointMake(x, screenHeight - y);
-    CGPoint local = [window convertPointFromScreen:location];
+    CGPoint screen = CGPointMake(x, screenHeight - y);
+    CGPoint local = [window convertPointFromScreen:screen];
     CGPoint point = {x,y};
     CGEventRef cg = type == kCGEventScrollWheel
         ? CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, delta)
@@ -108,13 +223,22 @@ static NSDictionary *Deliver(unsigned int wid, unsigned int type, double x, doub
     CGEventSetIntegerValueField(cg, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, wid);
     NSEvent *event = [NSEvent eventWithCGEvent:cg];
     CFRelease(cg);
-    buttons = kind == NSEventTypeLeftMouseDragged || kind == NSEventTypeLeftMouseDown;
+    bool pressed = kind == NSEventTypeLeftMouseDragged || kind == NSEventTypeLeftMouseDown;
     if (kind != NSEventTypeScrollWheel) event = [NSEvent mouseEventWithType:kind location:local modifierFlags:event.modifierFlags
-        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:wid context:nil eventNumber:719
-        clickCount:kind == NSEventTypeMouseMoved ? 0 : 1 pressure:buttons ? 1 : 0];
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:wid context:nil eventNumber:route == 8 ? queuedEventNumber : 719
+        clickCount:kind == NSEventTypeMouseMoved ? 0 : 1 pressure:pressed ? 1 : 0];
     if (!event) return @{@"delivered":@NO, @"why":@"AppKit event allocation"};
+    if (route == 8) {
+        queuedWindow = wid;
+        [NSApp postEvent:event atStart:NO];
+        return @{@"delivered":@YES, @"queued":@YES, @"eventNumber":@(queuedEventNumber),
+                 @"tracked":@(trackedEvents), @"filtered":@(filteredEvents),
+                 @"cursor":CursorInfo(cursorImage)};
+    }
+    location = screen;
+    buttons = pressed;
     NSView *view = nil;
-    if (route == 4) {
+    if (route == 4 || logicalFocus) {
         NSView *root = window.contentView;
         view = kind == NSEventTypeLeftMouseDragged || kind == NSEventTypeLeftMouseUp
             ? hitCapture : [root hitTest:[root.superview convertPoint:local fromView:nil]];
@@ -127,6 +251,7 @@ static NSDictionary *Deliver(unsigned int wid, unsigned int type, double x, doub
     bool real = CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
     memset(reads, 0, sizeof(reads));
     active = true;
+    if (logicalFocus) logicalKeyWindow = window;
     @try {
         if (!route) {
             [window sendEvent:event];
@@ -136,7 +261,7 @@ static NSDictionary *Deliver(unsigned int wid, unsigned int type, double x, doub
             [view mouseMoved:event];
         } else if (kind == NSEventTypeLeftMouseDown) {
             [view mouseDown:event];
-            if (route == 4) hitCapture = view;
+            if (route == 4 || logicalFocus) hitCapture = view;
         } else if (kind == NSEventTypeLeftMouseDragged) {
             [view mouseDragged:event];
         } else {
@@ -144,7 +269,8 @@ static NSDictionary *Deliver(unsigned int wid, unsigned int type, double x, doub
         }
     } @finally {
         active = false;
-        if (route == 4 && kind == NSEventTypeLeftMouseUp) hitCapture = nil;
+        logicalKeyWindow = nil;
+        if ((route == 4 || logicalFocus) && kind == NSEventTypeLeftMouseUp) hitCapture = nil;
     }
     return @{@"delivered":@YES, @"real":@(real), @"logical":@(buttons), @"reads":@[@(reads[0]),@(reads[1]),@(reads[2]),@(reads[3])],
         @"cursor":CursorInfo(cursorImage),
@@ -153,7 +279,14 @@ static NSDictionary *Deliver(unsigned int wid, unsigned int type, double x, doub
         @"view":view ? NSStringFromClass(view.class) : @"window", @"local":@[@(local.x),@(local.y)]};
 }
 
-static void Serve(const char *path) {
+static void PerformInTrackingModes(dispatch_block_t block) {
+    CFRunLoopRef loop = CFRunLoopGetMain();
+    CFRunLoopPerformBlock(loop, (__bridge CFArrayRef)@[NSDefaultRunLoopMode, NSEventTrackingRunLoopMode,
+        NSModalPanelRunLoopMode, (__bridge NSString *)kCFRunLoopCommonModes], block);
+    CFRunLoopWakeUp(loop);
+}
+
+static void Serve(const char *path, bool firefox) {
     sockaddr_un address = {};
     address.sun_family = AF_UNIX;
     if (strlen(path) >= sizeof(address.sun_path)) return;
@@ -180,15 +313,27 @@ static void Serve(const char *path) {
         double x,y;
         int delta = 0, phase = 0, momentum = 0;
         int fields = sscanf(line,"%u %u %lf %lf %u %d %d %d",&wid,&kind,&x,&y,&direct,&delta,&phase,&momentum);
-        if ((fields != 5 && fields != 8) || (direct != 0 && direct != 1 && direct != 2 && direct != 3 && direct != 4) ||
+        if ((fields != 5 && fields != 8) ||
+            (direct != 0 && direct != 1 && direct != 2 && direct != 3 && direct != 4 && direct != 8 &&
+             !(firefox && direct == 12)) ||
             !isfinite(x) || !isfinite(y) ||
             (held && (wid != capture || direct != route))) break;
         @autoreleasepool {
             __block NSDictionary *reply;
-            dispatch_sync(dispatch_get_main_queue(), ^{
+            void (^deliver)(void) = ^{
                 @try { reply = Deliver(wid,kind,x,y,direct & ~2U,delta,phase,momentum,direct & 2); }
                 @catch (NSException *exception) { reply = @{@"delivered":@NO,@"why":exception.reason ?: exception.name}; }
-            });
+            };
+            if (direct == 8) {
+                dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+                PerformInTrackingModes(^{
+                    deliver();
+                    dispatch_semaphore_signal(finished);
+                });
+                dispatch_semaphore_wait(finished, DISPATCH_TIME_FOREVER);
+            } else {
+                dispatch_sync(dispatch_get_main_queue(), deliver);
+            }
             if ([reply[@"delivered"] boolValue] &&
                 (kind == kCGEventLeftMouseDown || kind == kCGEventLeftMouseDragged || kind == kCGEventLeftMouseUp)) {
                 held = kind != kCGEventLeftMouseUp;
@@ -199,14 +344,21 @@ static void Serve(const char *path) {
         }
     }
     fclose(stream);
-    if (held) dispatch_async(dispatch_get_main_queue(), ^{
-        bool released = false;
-        @try {
-            released = [Deliver(capture,kCGEventLeftMouseUp,lastX,lastY,route & ~2U)[@"delivered"] boolValue];
-        } @catch (NSException *exception) {}
-        fprintf(stderr, "chrome-lab: controller loss release=%d realButtons=%lu\n",
-                released, (unsigned long)NSEvent.pressedMouseButtons);
-    });
+    if (held) {
+        void (^release)(void) = ^{
+            bool released = false;
+            @try {
+                released = [Deliver(capture,kCGEventLeftMouseUp,lastX,lastY,route & ~2U)[@"delivered"] boolValue];
+            } @catch (NSException *exception) {}
+            fprintf(stderr, "chrome-lab: controller loss release=%d realButtons=%lu\n",
+                    released, (unsigned long)((NSUInteger (*)(id,SEL))originalButtons)(NSEvent.class,@selector(pressedMouseButtons)));
+        };
+        if (route == 8) {
+            PerformInTrackingModes(release);
+        } else {
+            dispatch_async(dispatch_get_main_queue(), release);
+        }
+    }
 }
 
 __attribute__((constructor)) static void LoadChromeLab() {
@@ -222,6 +374,7 @@ __attribute__((constructor)) static void LoadChromeLab() {
          !strstr(actual,"/human-input/.work/text-lab"))) return;
     char *controlPath = strdup(path);
     if (!controlPath) return;
+    bool firefox = strstr(actual,"/FirefoxLab.app/Contents/MacOS/firefox") != nullptr;
     unsetenv("DYLD_INSERT_LIBRARIES");
     unsetenv("PARACHUTE_CHROME_LAB_CONTROL");
     unsetenv("PARACHUTE_CHROME_LAB_EXECUTABLE");
@@ -233,11 +386,25 @@ __attribute__((constructor)) static void LoadChromeLab() {
         if (realButtonState == &ButtonState) realButtonState = nullptr;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
+        queuedEventNumber = 0x4000 + arc4random_uniform(0x4000);
         originalLocation = method_setImplementation(class_getClassMethod(NSEvent.class,@selector(mouseLocation)),(IMP)MouseLocation);
         originalButtons = method_setImplementation(class_getClassMethod(NSEvent.class,@selector(pressedMouseButtons)),(IMP)Pressed);
         originalOutside = method_setImplementation(class_getInstanceMethod(NSWindow.class,@selector(mouseLocationOutsideOfEventStream)),(IMP)Outside);
         originalCursorSet = method_setImplementation(class_getInstanceMethod(NSCursor.class,@selector(set)),(IMP)CursorSet);
         originalCursorPush = method_setImplementation(class_getInstanceMethod(NSCursor.class,@selector(push)),(IMP)CursorPush);
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{ Serve(controlPath); free(controlPath); });
+        originalAppNextEvent = method_setImplementation(class_getInstanceMethod(NSApplication.class,
+            @selector(nextEventMatchingMask:untilDate:inMode:dequeue:)),(IMP)NextApp);
+        originalWindowNextEvent = method_setImplementation(class_getInstanceMethod(NSWindow.class,
+            @selector(nextEventMatchingMask:untilDate:inMode:dequeue:)),(IMP)NextWindow);
+        originalSendEvent = method_setImplementation(class_getInstanceMethod(NSApplication.class,
+            @selector(sendEvent:)),(IMP)SendEvent);
+        Method internal = class_getInstanceMethod(NSApplication.class,
+            NSSelectorFromString(@"_nextEventMatchingEventMask:untilDate:inMode:dequeue:"));
+        if (internal) originalInternalNextEvent = method_setImplementation(internal,(IMP)NextInternal);
+        if (firefox) {
+            originalKeyWindow = method_setImplementation(class_getInstanceMethod(NSWindow.class,@selector(isKeyWindow)),(IMP)KeyWindow);
+            originalAppActive = method_setImplementation(class_getInstanceMethod(NSApplication.class,@selector(isActive)),(IMP)AppActive);
+        }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{ Serve(controlPath,firefox); free(controlPath); });
     });
 }

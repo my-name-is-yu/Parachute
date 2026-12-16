@@ -41,8 +41,11 @@
       inLine: s.anchorNode === line.firstChild && s.focusNode === line.firstChild};
   };
   function report(kind, data = {}) {
+    const viewportOrigin = typeof window.mozInnerScreenY === "number"
+      ? [window.mozInnerScreenX, window.mozInnerScreenY] : undefined;
     fetch("/observe", {method:"POST", body:JSON.stringify({kind, serial: ++serial,
-      browserMs: performance.now(), focused: document.hasFocus(), hovered: line.matches(":hover"), ...data}),
+      browserMs: performance.now(), focused: document.hasFocus(), hovered: line.matches(":hover"),
+      viewportOrigin, ...data}),
       keepalive:true}).catch(() => {});
   }
   function edge(offset, end) {
@@ -60,7 +63,8 @@
     "mousedown", "mouseup", "mousemove", "mouseover", "mouseout", "mouseleave",
     "pointerdown", "pointerup", "pointercancel", "lostpointercapture"
   ].forEach(kind => document.addEventListener(kind, e => report(kind, {
-    point:[e.clientX,e.clientY], buttons:e.buttons, target:e.target.id || e.target.nodeName, trusted:e.isTrusted,
+    point:[e.clientX,e.clientY], screen:[e.screenX,e.screenY], buttons:e.buttons,
+    target:e.target.id || e.target.nodeName, trusted:e.isTrusted,
     ...selection()
   }), true));
   for (const kind of ["focus", "blur"]) window.addEventListener(kind, () => report(kind, selection()));
@@ -104,5 +108,5 @@
       drag:[center(drag),center(drop)],
       viewport:[innerWidth,innerHeight], outer:[outerWidth,outerHeight], scale:devicePixelRatio});
   });
-  setInterval(() => report("sample", selection()), 100);
+  setInterval(() => report("sample", {...selection(), viewport:[innerWidth,innerHeight]}), 100);
 </script>
