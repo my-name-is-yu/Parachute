@@ -2,7 +2,7 @@ ROOT := ..
 APP := $(ROOT)/.work/Parachute Live Relay.app
 BIN := $(APP)/Contents/MacOS/RelayLab
 APP_TARGET := $(ROOT)/.work/Parachute\ Live\ Relay.app/Contents/MacOS/RelayLab
-SOURCES := Info.plist Surface.h Probe.h Cursor.h Makefile $(ROOT)/Lab.m $(ROOT)/build.sh \
+SOURCES := Info.plist Surface.h Intent.h Probe.h Cursor.h Makefile $(ROOT)/Lab.m $(ROOT)/build.sh \
 	$(ROOT)/Info.plist $(ROOT)/Discover.m \
 	$(wildcard $(ROOT)/../proxy-window/*.h) \
 	$(addprefix $(ROOT)/../proxy-window/,Proxy.m Video.m Workspace.m WorkspaceDisplay.m)

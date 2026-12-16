@@ -72,3 +72,29 @@ python3 generic/session_probe.py .work/ax-text ax-text
 python3 generic/session_probe.py .work/ax-text-off ax-text-off --reps 1
 python3 run.py .work/ax-text-pixels pixels --mixed --variants regular-generic-ax-text-proxy --routes pid --reps 1
 ```
+
+## Chrome scroll with zero-height destinations
+
+Use a long page where the destination below the viewport has a nonzero width but zero AX height. With B behind A, compare the same proxy wheel gesture under `make run WID=12345 FLAGS="--reuse-display=71 --chrome-gestures"` and with `--chrome-zero-height-scroll` added. Record the DOM scroll position independently, the candidate height in `generic-scroll-destination`, and the live pixels. No DOM motion means the attempt failed, even if AX returned success. Check A’s marked text, focus, and cursor before and after.
+
+## Fresh pixels when Chrome B is covered
+
+Use the same harmless, high-contrast state-changing button with B unobscured, fully covered by A, or on the workspace display. For each, run `make run WID=12345 FLAGS="--reuse-display=71 --video-freshness --intent-trace"`. After **one** click, compare the independently observed page state, B's window screenshot, the incoming stream hashes, and window/display screenshots of the proxy. Use two matching expected proxy frames as the ready criterion. Record the first missing stage rather than retrying. To distinguish a capture-only issue from a repaint issue, expose B only after recording the stale result and check whether it immediately shows the new state. Do that separately from the A interference check.
+
+VM: `python3 run.py .work/stale-covered pixels --mixed --variants regular-generic-video-freshness --routes pid --reps 1 --video-target covered` from the parent directory. Compare fresh output folders for `background` and `virtual`. The fixture traces are in `stages.jsonl`, the stream in `host.log`, and the external captures in `sender.log`. Staged render/ready evidence belongs to the external fixture harness; production use of `--intent-trace` exposes receipt and dispatch stages, not a page-independent proof of completion. An unknown click is not replayed.
+
+## Bounded editing without focusing Chrome B
+
+Run `make run WID=12345 FLAGS="--reuse-display=71 --intent-trace --extra --edit-intents"`. Select an editable field by clicking its proxy image, then compare Cmd+A and a simple replacement with and without the flag. The experimental clipboard is private to the relay and bound to the sender; Cmd+Z is a guarded single value undo. Tab changes the relay's editable target in AX traversal order, not Chrome's focus. Return is attempted once only if the field advertises AXConfirm. Verify B's value and selection independently and stop if the client makes the helper active. This does not establish native shortcuts, new-tab or dialog support.
+
+VM fixture scripts: from the parent directory, run `python3 run.py .work/catalog pixels --variants regular-generic-video-freshness --routes pid --reps 1 --video-target background --workflow catalog`, then use `.work/travel` and `--workflow travel`. The catalog journey uses numeric input, submit and a same-tab result link; the travel journey checks an option, edits a field and saves. These fixtures use colored state markers so the sender can find each control without the proxy AX tree.
+
+## Chrome debugger versus WindowServer capture
+
+In a disposable Chrome profile, use `python3 generic/cdp_probe.py .work/cdp --manual-extension` from the parent directory. In the Chrome window it opens, go to `chrome://extensions`, enable Developer mode, load `generic/cdp` unpacked, and open the printed localhost B URL. The script covers B with A and attempts to establish marked text before triggering the extension. Expect a separate DOM report of `7`, distinct screenshot hashes, an inactive new tab in B, and unchanged A focus/cursor/marked text. Observe and record any debugger banner in A or B; do not turn off Chrome's security warnings for this test. The extension is a fixture-only spike, not the proxy executor or video source.
+
+Separately, inspect `chrome://inspect/#remote-debugging` on an already-running **disposable** profile. On the VM, enabling the toggle opened a loopback listener without restarting Chrome, but the legacy `/json/version` and `/json/list` endpoints gave 404. Record whether the build offers a consent flow for a supported local client. Disable the toggle after inspection. Do not expose a debug listener or attach to a live-account profile.
+
+## Agent event tap: scope and negative control
+
+In an isolated VM, run `python3 run.py .work/intercept pixels --variants regular-generic-video-freshness --routes intercept-hid intercept-session --reps 1 --video-target background --workflow catalog` from the parent directory. Only events carrying the research client's tag and originating from that exact process are filtered. Other input passes through untouched. The research client needs event observation/posting permission. Compare intercepted event counts, physical cursor movement, the app/view arrival logs, and independent B state. The VM caught six events per route but moved the cursor and did not update B; this is not a fix for stock Skydive, whose runtime source PID and posting route remain unverified.

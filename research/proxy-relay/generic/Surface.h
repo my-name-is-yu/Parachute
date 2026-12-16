@@ -1,3 +1,19 @@
+#import "Intent.h"
+
+@implementation RelayIntent
+@end
+
+static NSString *const IntentTraceKey = @"ParachuteRelayIntent";
+
+static void IntentStage(NSString *stage, NSDictionary *details) {
+    NSNumber *identity = NSThread.currentThread.threadDictionary[IntentTraceKey];
+    if (!identity) return;
+    NSMutableDictionary *row = [details mutableCopy];
+    row[@"intent"] = identity;
+    row[@"stage"] = stage;
+    Log(@"relay-intent", row);
+}
+
 static BOOL AXElement(id item) {
     return item && CFGetTypeID((__bridge CFTypeRef)item) == AXUIElementGetTypeID();
 }
@@ -80,8 +96,10 @@ static BOOL Apply(Mirror *mirror, id item, NSString *operation, id value) {
     BOOL supported = value ? CanSet(item, operation) : [ActionNames(item) containsObject:operation];
     if (supported && Allowed(mirror, item, front, focused)) {
         CFStringRef name = (__bridge CFStringRef)operation;
+        IntentStage(@"target-resolved", @{@"operation": operation, @"targetWindow": @(mirror.wid)});
         if (value) status = AXUIElementSetAttributeValue(Ref(item), name, (__bridge CFTypeRef)value);
         else status = AXUIElementPerformAction(Ref(item), name);
+        IntentStage(@"executor-ran", @{@"operation": operation, @"status": @(status)});
     }
     BOOL changed = Front() != front || (front == mirror.pid && focused &&
         ![Read(Ref(mirror.app), @"AXFocusedWindow") isEqual:focused]);
@@ -195,7 +213,28 @@ static BOOL TextIndex(id item, NSPoint point, CFIndex *index) {
 @property(nonatomic, copy) NSArray<Node *> *axTextNodes;
 @property(nonatomic, weak) Node *axTextFocus;
 @property(nonatomic) NSTimeInterval axTextChecked;
+@property(nonatomic, strong) id<RelayExecutor> executor;
+@property(nonatomic) BOOL traceIntents;
+@property(nonatomic) BOOL editIntents;
+@property(nonatomic, copy) NSString *relayClipboard;
+@property(nonatomic) int64_t clipboardSender;
+@property(nonatomic, strong) id undoTarget;
+@property(nonatomic, copy) NSString *undoBefore;
+@property(nonatomic, copy) NSString *undoAfter;
+@property(nonatomic) int64_t undoSender;
+@property(nonatomic, strong) NSMutableArray<NSValue *> *dragPoints;
 - (BOOL)ready;
+- (BOOL)dispatchIntent:(RelayIntent *)intent;
+- (BOOL)executeAXIntent:(RelayIntent *)intent;
+- (BOOL)executeTextWrite:(RelayIntent *)intent;
+@end
+
+@interface AXRelayExecutor : NSObject <RelayExecutor>
+@property(nonatomic, weak) GenericSurface *surface;
+@end
+
+@implementation AXRelayExecutor
+- (BOOL)executeIntent:(RelayIntent *)intent { return [self.surface executeAXIntent:intent]; }
 @end
 
 static NSRect EditableTextFrame(Mirror *mirror, id item) {
@@ -216,6 +255,7 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
 }
 
 @interface TextProxyNode : Node
+@property(nonatomic, copy) NSString *intentIdentifier;
 @end
 
 @implementation TextProxyNode
@@ -257,6 +297,9 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
         CanSet(self.origin, operation);
 }
 - (void)setAccessibilityFocused:(BOOL)focused {
+    [self relay:@"AXFocused" value:@(focused) path:@"ax"];
+}
+- (BOOL)writeProxyFocus:(BOOL)focused {
     GenericSurface *surface = self.textSurface;
     BOOL accepted = [surface ready] && [self isAccessibilityElement] &&
         Allowed(self.mirror, self.origin, Front(), Read(Ref(self.mirror.app), @"AXFocusedWindow"));
@@ -265,8 +308,25 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
         else if (surface.axTextFocus == self) surface.axTextFocus = nil;
     }
     Log(@"generic-ax-text-write", @{@"attribute": @"AXFocused", @"path": @"proxy-only", @"accepted": @(accepted)});
+    return accepted;
 }
 - (BOOL)relay:(NSString *)name value:(id)value path:(NSString *)path {
+    RelayIntent *intent = [RelayIntent new];
+    intent.kind = RelayTextWrite;
+    intent.attribute = name;
+    intent.elementIdentifier = self.intentIdentifier;
+    intent.value = value;
+    if ([value isKindOfClass:NSString.class]) intent.text = value;
+    intent.timestamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    NSRect frame = self.accessibilityFrame;
+    GenericSurface *surface = self.textSurface;
+    intent.proxyPoint = [surface convertPoint:[surface.window convertPointFromScreen:
+        NSMakePoint(NSMidX(frame), NSMidY(frame))] fromView:nil];
+    intent.targetPoint = SourcePoint(surface, intent.proxyPoint);
+    return [surface dispatchIntent:intent];
+}
+- (BOOL)write:(NSString *)name value:(id)value {
+    if ([name isEqual:@"AXFocused"]) return [self writeProxyFocus:[value boolValue]];
     Mirror *mirror = self.mirror;
     id item = self.origin;
     BOOL accepted = NO;
@@ -304,6 +364,53 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
 @end
 
 @implementation GenericSurface
+- (BOOL)dispatchIntent:(RelayIntent *)intent {
+    if (!_executor) {
+        AXRelayExecutor *executor = [AXRelayExecutor new];
+        executor.surface = self;
+        _executor = executor;
+    }
+    NSMutableDictionary *context = NSThread.currentThread.threadDictionary;
+    id prior = context[IntentTraceKey];
+    if (self.traceIntents && intent.kind != RelayPointerDown && intent.kind != RelayKeyUp)
+        context[IntentTraceKey] = @(intent.timestamp);
+    @try {
+        IntentStage(@"received", @{@"inputKind": @(intent.kind), @"proxyWindow": @(self.window.windowNumber),
+                    @"targetWindow": @(self.mirror.wid)});
+        BOOL consumed = [_executor executeIntent:intent];
+        IntentStage(@"dispatch-returned", @{@"consumed": @(consumed)});
+        return consumed;
+    } @finally {
+        if (prior) context[IntentTraceKey] = prior;
+        else [context removeObjectForKey:IntentTraceKey];
+    }
+}
+- (RelayIntent *)eventIntent:(NSEvent *)event kind:(RelayIntentKind)kind point:(NSPoint)point {
+    RelayIntent *intent = [RelayIntent new];
+    intent.kind = kind;
+    intent.proxyPoint = point;
+    intent.targetPoint = SourcePoint(self, point);
+    intent.modifiers = event.modifierFlags;
+    intent.timestamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    return intent;
+}
+- (BOOL)executeTextWrite:(RelayIntent *)intent {
+    for (TextProxyNode *target in self.axTextNodes) {
+        if ([target.intentIdentifier isEqual:intent.elementIdentifier])
+            return [target write:intent.attribute value:intent.value];
+    }
+    return NO;
+}
+- (BOOL)executeAXIntent:(RelayIntent *)intent {
+    switch (intent.kind) {
+        case RelayPointerDown: [self executePointerDown:intent]; return YES;
+        case RelayClick: case RelayDrag: [self executePointerUp:intent]; return YES;
+        case RelayScroll: [self executeScroll:intent]; return YES;
+        case RelayKeyDown: case RelayKeyUp: return [self executeKey:intent];
+        case RelayTextWrite: return [self executeTextWrite:intent];
+    }
+    return NO;
+}
 - (BOOL)isAccessibilityElement { return self.axTextProxy; }
 - (NSArray *)accessibilityChildren {
     if (!self.axTextProxy || !self.window.isVisible || ![self.mirror valid]) return @[];
@@ -316,10 +423,11 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
     for (id item in items) {
         if (nodes.count >= 48) break;
         if (NSIsEmptyRect(EditableTextFrame(self.mirror, item))) continue;
-        Node *node = [previous objectForKey:item];
+        TextProxyNode *node = [previous objectForKey:item];
         if (node) [previous removeObjectForKey:item];
         else {
             node = [TextProxyNode new];
+            node.intentIdentifier = NSUUID.UUID.UUIDString;
             node.mirror = self.mirror;
             node.parent = self;
             node.origin = item;
@@ -348,15 +456,22 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
 }
 - (void)mouseDown:(NSEvent *)event {
     [self receipt:event];
+    NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
+    self.dragPoints = [NSMutableArray arrayWithObject:[NSValue valueWithPoint:local]];
+    [self dispatchIntent:[self eventIntent:event kind:RelayPointerDown point:local]];
+}
+- (void)executePointerDown:(RelayIntent *)intent {
     self.sender = 0;
     self.textTarget = nil;
     self.dragged = NO;
-    self.dragStart = [self convertPoint:event.locationInWindow fromView:nil];
+    self.dragStart = intent.proxyPoint;
     self.pressed = [self ready] ? HitPath(self, self.dragStart, self.hitOnly) : nil;
     self.rangePath = nil;
 }
 - (void)mouseDragged:(NSEvent *)event {
     [self receipt:event];
+    if (self.dragPoints.count < 128)
+        [self.dragPoints addObject:[NSValue valueWithPoint:[self convertPoint:event.locationInWindow fromView:nil]]];
     if (!self.dragged && self.chromeGestures && !self.hitOnly && [self ready] &&
         NSPointInRect(self.dragStart, self.bounds))
         self.rangePath = RangePath(self.mirror, SourcePoint(self, self.dragStart));
@@ -364,11 +479,20 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
 }
 - (void)mouseUp:(NSEvent *)event {
     [self receipt:event];
+    NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
+    RelayIntent *intent = [self eventIntent:event kind:self.dragged ? RelayDrag : RelayClick point:local];
+    intent.clickCount = event.clickCount;
+    [self.dragPoints addObject:[NSValue valueWithPoint:local]];
+    intent.dragPath = self.dragPoints;
+    self.dragPoints = nil;
+    [self dispatchIntent:intent];
+}
+- (void)executePointerUp:(RelayIntent *)intent {
     NSArray *pressed = self.pressed;
     self.pressed = nil;
     if (![self ready]) return;
-    NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
-    if (self.dragged) {
+    NSPoint local = intent.proxyPoint;
+    if (intent.kind == RelayDrag) {
         if (self.selectionDrag && NSPointInRect(local, self.bounds)) {
             NSArray *released = HitPath(self, local, self.hitOnly);
             for (id item in pressed) {
@@ -394,7 +518,7 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
         for (id item in range) {
             if (![Read(Ref(item), @"AXRole") isEqual:@"AXSlider"]) continue;
             NSRect frame = [self.mirror map:Bounds(Ref(item)) inWindow:Bounds(Ref(self.mirror.origin))];
-            NSPoint point = [self.window convertPointToScreen:event.locationInWindow];
+            NSPoint point = [self.window convertPointToScreen:[self convertPoint:local toView:nil]];
             NSNumber *min = Read(Ref(item), @"AXMinValue"), *max = Read(Ref(item), @"AXMaxValue");
             BOOL vertical = [Read(Ref(item), @"AXOrientation") isEqual:@"AXVerticalOrientation"];
             CGFloat length = vertical ? NSHeight(frame) : NSWidth(frame);
@@ -450,6 +574,13 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
         inWindow = [self.window convertPointFromScreen:NSMakePoint(p.x, top - p.y)];
     }
     NSPoint local = [self convertPoint:inWindow fromView:nil];
+    RelayIntent *intent = [self eventIntent:event kind:RelayScroll point:local];
+    intent.scrollDelta = delta;
+    [self dispatchIntent:intent];
+}
+- (void)executeScroll:(RelayIntent *)intent {
+    NSPoint local = intent.proxyPoint;
+    CGFloat delta = intent.scrollDelta;
     NSArray *path = HitPath(self, local, self.hitOnly);
     NSString *step = delta < 0 ? @"AXIncrement" : @"AXDecrement";
     NSString *page = delta < 0 ? @"AXScrollDownByPage" : @"AXScrollUpByPage";
@@ -472,7 +603,7 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
         }
     }
     if (self.chromeGestures) {
-        id destination = ScrollDestination(self.mirror, path, SourcePoint(self, local), delta < 0, self.zeroHeightScroll);
+        id destination = ScrollDestination(self.mirror, path, intent.targetPoint, delta < 0, self.zeroHeightScroll);
         if (destination) Apply(self.mirror, destination, @"AXScrollToVisible", nil);
         else Unsupported(@"scroll", path);
         return;
@@ -486,14 +617,27 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
     Unsupported(@"scroll", path);
 }
 - (BOOL)relayKey:(NSEvent *)event sender:(int64_t)sender {
-    id item = self.textTarget;
-    if (![self ready] || !item || self.sender != sender || sender <= 1) return NO;
+    if (![self ready] || !self.textTarget || self.sender != sender || sender <= 1) return NO;
     [self receipt:event];
-    if (event.type == NSEventTypeKeyUp) return YES;
-    NSString *chars = event.characters;
-    if (!chars.length || [chars rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
-        (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption)) ||
-        !Allowed(self.mirror, item, Front(), Read(Ref(self.mirror.app), @"AXFocusedWindow"))) return YES;
+    RelayIntent *intent = [self eventIntent:event kind:event.type == NSEventTypeKeyUp ? RelayKeyUp : RelayKeyDown
+                                      point:self.dragStart];
+    intent.sender = sender;
+    intent.text = event.characters;
+    intent.keyCode = event.keyCode;
+    return [self dispatchIntent:intent];
+}
+- (BOOL)executeKey:(RelayIntent *)intent {
+    id item = self.textTarget;
+    if (![self ready] || !item || self.sender != intent.sender || intent.sender <= 1) return NO;
+    if (intent.kind == RelayKeyUp) return YES;
+    NSString *chars = intent.text;
+    NSEventModifierFlags modifiers = intent.modifiers & (NSEventModifierFlagCommand | NSEventModifierFlagControl |
+        NSEventModifierFlagOption | NSEventModifierFlagShift);
+    BOOL ordinaryText = chars.length &&
+        [chars rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound;
+    if (!self.editIntents && (!ordinaryText ||
+        (modifiers & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption)))) return YES;
+    if (!Allowed(self.mirror, item, Front(), Read(Ref(self.mirror.app), @"AXFocusedWindow"))) return YES;
     NSString *text = Read(Ref(item), @"AXValue");
     id selected = Read(Ref(item), @"AXSelectedTextRange");
     CFRange range;
@@ -505,9 +649,77 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
         Unsupported(@"text", @[item]);
         return YES;
     }
+    if (self.editIntents && intent.keyCode == kVK_Tab && !(modifiers & ~NSEventModifierFlagShift)) {
+        NSMutableArray *fields = [NSMutableArray array];
+        for (id field in GenericElements(self.mirror.origin, NO)) {
+            if (!NSIsEmptyRect(EditableTextFrame(self.mirror, field))) [fields addObject:field];
+        }
+        NSUInteger current = [fields indexOfObject:item];
+        if (current != NSNotFound && fields.count > 1) {
+            NSUInteger next = (current + (modifiers ? fields.count - 1 : 1)) % fields.count;
+            self.textTarget = fields[next];
+        }
+        return YES;
+    }
+    if (self.editIntents && modifiers == NSEventModifierFlagCommand) {
+        switch (intent.keyCode) {
+            case kVK_ANSI_A: {
+                CFRange all = CFRangeMake(0, text.length);
+                id value = CFBridgingRelease(AXValueCreate(kAXValueCFRangeType, &all));
+                if (value) Apply(self.mirror, item, @"AXSelectedTextRange", value);
+                return YES;
+            }
+            case kVK_ANSI_C:
+                self.relayClipboard = [text substringWithRange:NSMakeRange(range.location, range.length)];
+                self.clipboardSender = intent.sender;
+                return YES;
+            case kVK_ANSI_V:
+                if (self.clipboardSender != intent.sender || !self.relayClipboard.length) return YES;
+                chars = self.relayClipboard;
+                ordinaryText = YES;
+                modifiers = 0;
+                break;
+            case kVK_ANSI_Z:
+                if (self.undoSender == intent.sender && [item isEqual:self.undoTarget] && [text isEqual:self.undoAfter]) {
+                    NSString *before = self.undoBefore;
+                    self.undoTarget = nil;
+                    self.undoBefore = self.undoAfter = nil;
+                    Apply(self.mirror, item, @"AXValue", before);
+                }
+                return YES;
+        }
+    }
+    if (self.editIntents && !modifiers && (intent.keyCode == kVK_LeftArrow || intent.keyCode == kVK_RightArrow)) {
+        NSUInteger position = range.location;
+        if (intent.keyCode == kVK_LeftArrow && !range.length && position)
+            position = [text rangeOfComposedCharacterSequenceAtIndex:position - 1].location;
+        if (intent.keyCode == kVK_RightArrow) {
+            position += range.length;
+            if (!range.length && position < text.length)
+                position = NSMaxRange([text rangeOfComposedCharacterSequenceAtIndex:position]);
+        }
+        CFRange caret = CFRangeMake(position, 0);
+        id value = CFBridgingRelease(AXValueCreate(kAXValueCFRangeType, &caret));
+        if (value) Apply(self.mirror, item, @"AXSelectedTextRange", value);
+        return YES;
+    }
+    if (self.editIntents && !modifiers && (intent.keyCode == kVK_Return || intent.keyCode == kVK_ANSI_KeypadEnter)) {
+        if ([ActionNames(item) containsObject:@"AXConfirm"]) Apply(self.mirror, item, @"AXConfirm", nil);
+        else Unsupported(@"Return", @[item]);
+        return YES;
+    }
+    if (!ordinaryText ||
+        (modifiers & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption))) return YES;
     NSString *updated = [text stringByReplacingCharactersInRange:NSMakeRange(range.location, range.length) withString:chars];
     if (CanSet(item, @"AXValue") && CanSet(item, @"AXSelectedTextRange")) {
-        if (Apply(self.mirror, item, @"AXValue", updated) && [Read(Ref(item), @"AXValue") isEqual:updated]) {
+        if (Apply(self.mirror, item, @"AXValue", updated)) {
+            if (self.editIntents) {
+                self.undoTarget = item;
+                self.undoBefore = text;
+                self.undoAfter = updated;
+                self.undoSender = intent.sender;
+            }
+            if (![Read(Ref(item), @"AXValue") isEqual:updated]) return YES;
             CFRange caret = CFRangeMake(range.location + (CFIndex)chars.length, 0);
             id next = CFBridgingRelease(AXValueCreate(kAXValueCFRangeType, &caret));
             if (next) Apply(self.mirror, item, @"AXSelectedTextRange", next);

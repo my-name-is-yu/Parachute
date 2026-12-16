@@ -442,7 +442,8 @@ int main(int argc, const char **argv) {
             }
             if (![@[@"--physical", @"--read-only", @"--extra", @"--native-input", @"--hit-only", @"--chrome-gestures", @"--selection-drag",
                     @"--chrome-ax-manual", @"--chrome-ax-enhanced", @"--chrome-zero-height-scroll",
-                    @"--key-diagnostics", @"--video-freshness", @"--restore-cursor", @"--ax-text-proxy"] containsObject:flag]) return 2;
+                    @"--key-diagnostics", @"--video-freshness", @"--restore-cursor", @"--ax-text-proxy",
+                    @"--intent-trace", @"--edit-intents"] containsObject:flag]) return 2;
         }
         if (reuseDisplay && [flags containsObject:@"--physical"]) return 2;
         if ([flags containsObject:@"--chrome-ax-manual"] && [flags containsObject:@"--chrome-ax-enhanced"]) return 2;
@@ -504,6 +505,8 @@ int main(int argc, const char **argv) {
                 surface.hitOnly = [flags containsObject:@"--hit-only"];
                 surface.selectionDrag = [flags containsObject:@"--selection-drag"];
                 surface.axTextProxy = axTextProxy;
+                surface.traceIntents = [flags containsObject:@"--intent-trace"] || [kind isEqual:@"generic-video-freshness"];
+                surface.editIntents = [flags containsObject:@"--edit-intents"];
                 surface.zeroHeightScroll = [flags containsObject:@"--chrome-zero-height-scroll"] ||
                     [kind isEqual:@"generic-chrome-zero-height"];
                 if ([flags containsObject:@"--chrome-ax-manual"] || [kind isEqual:@"generic-ax-manual"])

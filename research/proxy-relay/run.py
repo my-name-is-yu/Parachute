@@ -35,7 +35,45 @@ def now():
     return time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
 
 
-def run(out, chrome, series, variant, route, operation, draft_only):
+def video_stages(host, effects, captures):
+    def first(stage, step):
+        return next((row for row in captures if row["stage"] == stage and row.get("step") == step
+                     and row.get("expectedPixels", True)), None)
+
+    result = []
+    for step in range(1, 4):
+        ready = first("pixel", step)
+        prior = first("pixel", step - 1)
+        if not prior:
+            break
+        def record(stage, **evidence):
+            result.append(dict(step=step, intent=identity, stage=stage, **evidence))
+
+        incoming = [r for r in host if r["kind"] == "relay-intent" and r["t"] >= prior["t"]
+                    and (not ready or r["t"] < ready["t"])]
+        identity = next((r["intent"] for r in reversed(incoming) if r["stage"] == "executor-ran"), None)
+        if identity is None:
+            identity = next((r["intent"] for r in incoming if r["stage"] == "received"), None)
+        for row in incoming:
+            if row["intent"] == identity and row["stage"] != "dispatch-returned":
+                record(row["stage"], t=row["t"], **{k: row[k] for k in ("operation", "status") if k in row})
+        state = next((r for r in effects if r.get("clicks") == step), None)
+        if state:
+            record("app-state-changed", t=state["received"], source="fixture-dom")
+        for stage, capture in (("app-rendered", "target-screenshot"), ("proxy-video-reflected", "window-screenshot")):
+            current, previous = first(capture, step), first(capture, step - 1)
+            if current and previous and current["hash"] != previous["hash"]:
+                record(stage, t=current["t"], hash=current["hash"], source=capture)
+        observed = {row["stage"] for row in result if row["step"] == step}
+        if ready and {"received", "target-resolved", "executor-ran", "app-state-changed",
+                      "app-rendered", "proxy-video-reflected"} <= observed:
+            record("ready", t=ready["t"], source="two-matching-proxy-frames")
+        else:
+            record("unknown", replayed=False)
+    return result
+
+
+def run(out, chrome, series, variant, route, operation, draft_only, video_target=None, workspace=None, workflow=None):
     data = lab.rows(out / "identify.jsonl")[-1]
     target = 0 if variant in ("fixture", "background-fixture") else data["b"]
     owner, separator, mode = variant.partition("-")
@@ -48,8 +86,17 @@ def run(out, chrome, series, variant, route, operation, draft_only):
     def invoke(name, *args, timeout=6):
         return lab.invoke(out / f"{name}.log", *map(str, args), timeout=timeout)
 
+    if video_target == "covered":
+        if invoke("refocus-coverage", BIN, "refocus", chrome) or invoke(
+            "place-behind", lab.BIN, "place-behind", chrome, "occluded"
+        ):
+            raise RuntimeError("could not place B behind A")
+        if not any(r.get("occluded") for r in lab.rows(out / "place-behind.log")):
+            raise RuntimeError("B is not fully occluded by A")
+    host_args = ("generic", str(target), f"--reuse-display={workspace}", "--intent-trace", "--video-freshness",
+                 *(("--extra", "--edit-intents") if workflow else ())) if workspace else ("host", policy, chrome, str(target), mode)
     with ExitStack() as stack:
-        host = stack.enter_context(lab.child(out / "host.log", BIN, "host", policy, chrome, str(target), mode))
+        host = stack.enter_context(lab.child(out / "host.log", BIN, *host_args))
         ready = lab.wait_for(out / "host.log", lambda row: row["kind"] == "lab-ready")
         x, y, w, h = ready["frame"]
         if not w or not h:
@@ -142,7 +189,11 @@ def run(out, chrome, series, variant, route, operation, draft_only):
                     status = invoke("sender", discover, app, title)
                 else:
                     capture = "--pixels-metrics" if mode == "generic-video-freshness" else "--pixels"
-                    status = invoke("sender", discover, app, title, capture, route, timeout=15)
+                    metrics_args = [target] if video_target else []
+                    if workflow:
+                        metrics_args.append(0 if workflow == "catalog" else 1)
+                    status = invoke("sender", discover, app, title, capture, route,
+                                    *metrics_args, timeout=25 if video_target else 15)
             else:
                 app, title = (("Google Chrome", "Parachute Takeover B") if route == "direct" else
                               ("Parachute Relay Research", "Parachute AX Proxy"))
@@ -199,6 +250,9 @@ def run(out, chrome, series, variant, route, operation, draft_only):
                       discovery=sender if series in ("pixels", "listing", "discovery") else None,
                       restoredMs=(restoration["t"] - departure[0]["t"]) / 1e6 if restoration else None)
         (out / "result.json").write_text(json.dumps(result, ensure_ascii=False) + "\n")
+        if video_target:
+            stages = video_stages(host_rows, effects, sender)
+            (out / "stages.jsonl").write_text("".join(json.dumps(row) + "\n" for row in stages))
         print(out.name, json.dumps(result, ensure_ascii=False), flush=True)
 
 
@@ -213,14 +267,24 @@ def main():
     parser.add_argument("--draft-only", action="store_true")
     parser.add_argument("--mixed", action="store_true")
     parser.add_argument("--reuse-chrome", action="store_true")
+    parser.add_argument("--video-target", choices=("background", "covered", "virtual"))
+    parser.add_argument("--workflow", choices=("catalog", "travel"))
     args = parser.parse_args()
     if args.reuse_chrome and not args.draft_only:
         parser.error("--reuse-chrome requires --draft-only")
     if args.reuse_chrome and args.series == "pixels":
         parser.error("pixel trials require a fresh fixture per run")
+    if args.video_target and (args.series != "pixels" or args.variants != ["regular-generic-video-freshness"]):
+        parser.error("--video-target requires pixels --variants regular-generic-video-freshness")
+    if args.workflow and (not args.video_target or not args.routes or
+                          not set(args.routes) <= {"pid", "intercept-hid", "intercept-session"}):
+        parser.error("--workflow requires --video-target and PID or interception routes")
     args.out.mkdir(parents=True, exist_ok=True)
     if args.series in ("pixels", "manual"):
-        script = (ROOT / ("generic/mixed-fixture.js" if args.mixed else "pixel-fixture.js")).read_bytes()
+        fixture = "generic/task-fixture.js" if args.workflow else "generic/mixed-fixture.js" if args.mixed else "pixel-fixture.js"
+        script = (ROOT / fixture).read_bytes()
+        if args.workflow:
+            script = script.replace(b"TASK_NAME", json.dumps(args.workflow).encode())
         lab.HTML = lab.HTML.replace(b"</script>", b"\n" + script + b"\n</script>")
     if args.series == "manual":
         with lab.pages(args.out) as url:
@@ -243,7 +307,7 @@ def main():
         lab.HTML = lab.HTML.replace(b'<form id="form">', b'<label>Fixture range <input id="relay-range" type="range" min="0" max="100" value="50" style="width: 240px"></label><form id="form">')
         lab.HTML = lab.HTML.replace(b'  human: valid(', b'  relayRange: element("relay-range")?.value,\n  human: valid(')
 
-    def cases(common=None, chrome=None):
+    def cases(common=None, chrome=None, display=None):
         for variant in variants:
             for route in routes:
                 operations = args.operations if args.series == "mouse" else (args.series,)
@@ -264,7 +328,9 @@ def main():
                                 run(out, chrome, args.series, variant, route, operation, args.draft_only)
                             else:
                                 lab.trial(out, lambda path, pid: run(path, pid, args.series, variant, route,
-                                          operation, args.draft_only), force=True, enhanced=False)
+                                          operation, args.draft_only, args.video_target, display, args.workflow), force=True,
+                                          enhanced=False, cover=args.video_target == "covered",
+                                          display=display if args.video_target == "virtual" else None)
                         except (RuntimeError, subprocess.TimeoutExpired) as error:
                             (out / "result.json").write_text(json.dumps({"setupFailure": str(error)}) + "\n")
                             print(out.name, str(error), flush=True)
@@ -273,6 +339,10 @@ def main():
 
     if args.reuse_chrome:
         lab.trial(args.out / "browser", cases, force=True, enhanced=False)
+    elif args.video_target:
+        with lab.child(args.out / "display.log", BIN, "hold-display"):
+            ready = lab.wait_for(args.out / "display.log", lambda r: r["kind"] == "display-ready")
+            cases(display=ready["display"])
     else:
         cases()
 
