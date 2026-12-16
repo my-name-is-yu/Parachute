@@ -28,6 +28,8 @@ Open the menu bar item and choose **Mac** or **iPhone** to pick a camera. **Star
 
 **Show Both Previews** and **Hide Both Previews** change both previews at once; each submenu also has its own controls. Drag a preview to move it and drag a corner to resize it. Hover over a preview to show its controls: collapse it to a small icon, or hide it. Click the icon to restore the preview. Positions are kept until the app quits.
 
+Previews and short notes such as toasts are left out of screen sharing and screenshots. Turn this off with **Hide Previews from Screen Sharing**. This is best effort: some apps that capture through ScreenCaptureKit on macOS 15 or later may still show them, so check with the app you share from before relying on it.
+
 Hiding a preview does not stop the camera. The virtual display keeps showing video, so anyone you are sharing it with can still see it. Stop the camera to stop the video.
 
 ### Cursor

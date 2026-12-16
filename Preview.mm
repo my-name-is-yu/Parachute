@@ -1,6 +1,8 @@
 #import "Camera.h"
 #import "Glyphs.h"
 #import "Preview.h"
+#import "Sharing.h"
+#import "Toast.h"
 #include "Layout.hpp"
 
 @implementation CameraView
@@ -25,6 +27,7 @@ enum Mode { Hidden, Card, Icon };
 @property NSMenu *menu;
 @property BOOL phone;
 @property(weak) Preview *peer;
+@property(weak) NSMenuItem *captureItem;
 @property Mode mode;
 @property NSRect area, cardFrame, iconFrame;
 @property CameraView *card;
@@ -133,6 +136,7 @@ enum Mode { Hidden, Card, Icon };
     _panel.backgroundColor = NSColor.clearColor;
     _panel.hasShadow = YES;
     _panel.hidesOnDeactivate = NO;
+    _panel.sharingType = localSharingType();
     _panel.level = NSFloatingWindowLevel;
     _panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
         NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorTransient;
@@ -245,6 +249,22 @@ enum Mode { Hidden, Card, Icon };
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:@"Show Both Previews" action:@selector(showBoth:) keyEquivalent:@""].target = self;
     [menu addItemWithTitle:@"Hide Both Previews" action:@selector(hideBoth:) keyEquivalent:@""].target = self;
+    NSMenuItem *capture = [menu addItemWithTitle:@"Hide Previews from Screen Sharing"
+        action:@selector(toggleCapture:) keyEquivalent:@""];
+    capture.target = self;
+    capture.toolTip = @"Some apps that use ScreenCaptureKit on macOS 15 or later may still capture the previews.";
+    capture.state = hideFromCapture() ? NSControlStateValueOn : NSControlStateValueOff;
+    _captureItem = capture;
+}
+- (void)applyCapture:(BOOL)hidden {
+    _panel.sharingType = sharingType(hidden);
+    _peer.panel.sharingType = sharingType(hidden);
+}
+- (void)toggleCapture:(NSMenuItem *)sender {
+    BOOL hidden = !hideFromCapture();
+    [NSUserDefaults.standardUserDefaults setBool:hidden forKey:HideFromCaptureKey];
+    [self applyCapture:hidden];
+    sender.state = hidden ? NSControlStateValueOn : NSControlStateValueOff;
 }
 - (void)showBoth:(id)sender {
     [self show:Card];
@@ -279,6 +299,24 @@ enum Mode { Hidden, Card, Icon };
     [self showBoth:nil];
     NSRect original = other.panel.frame;
     BOOL ok = _panel.visible && other.panel.visible && !NSIntersectsRect(original,_panel.frame);
+    // Toggle through the menu item, then restore the stored choice.
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    id saved = [defaults objectForKey:HideFromCaptureKey];
+    auto matches = [&](BOOL hidden) {
+        return _panel.sharingType == sharingType(hidden) && other.panel.sharingType == sharingType(hidden)
+            && _captureItem.state == (hidden ? NSControlStateValueOn : NSControlStateValueOff);
+    };
+    BOOL hidden = hideFromCapture();
+    ok = ok && matches(hidden);
+    [NSApp sendAction:_captureItem.action to:_captureItem.target from:_captureItem];
+    ok = ok && matches(!hidden);
+    [NSApp sendAction:_captureItem.action to:_captureItem.target from:_captureItem];
+    ok = ok && matches(hidden);
+    Toast *toast = [Toast showText:@"Test" button:nil action:nil near:NSZeroPoint duration:1];
+    ok = ok && toast.panel.sharingType == sharingType(hidden);
+    [toast close];
+    if (saved) [defaults setObject:saved forKey:HideFromCaptureKey];
+    else [defaults removeObjectForKey:HideFromCaptureKey];
     [self show:Icon];
     ok = ok && other.mode == Card && NSEqualRects(original,other.panel.frame);
     [self show:Hidden];
