@@ -56,8 +56,13 @@ static void checkSky(dock::Atlas &art,dock::Pixel *dst) {
                     Pixel back=sample(y,wrap(251-13*phase+2*std::sin(phase*.5+y*.038)+x));
                     Pixel front=sample(h+int(sy),fx);
                     if (int(sy)+1<h) front+=(sample(h+int(sy)+1,fx)-front)*(_Float16)(sy-int(sy));
-                    Pixel expected=(front+back*(_Float16)(1.f-front[3]))*
-                        (_Float16)(wind.opacity()*art.coverage[row][x]/255.);
+                    Pixel sky=front+back*(_Float16)(1.f-front[3]);
+                    // Reference the selected falloff directly, independent of the mirrored table.
+                    double radius=std::hypot((x+.5-128)/116.,(row+.5-136)/105.);
+                    double t=std::clamp((1.-radius)/.78,0.,1.);
+                    const Pixel blue{.10156,.21289,.67773,1};
+                    sky+=(blue-sky)*(_Float16)(.31*t*t*(3-2*t)*speed);
+                    Pixel expected=sky*(_Float16)(wind.opacity()*art.coverage[row][x]/255.);
                     for (int i=0;i<4;i++) assert(std::abs((float)(expected[i]-dst[row*side+x][i]))<.002);
                 }
             }

@@ -8,6 +8,17 @@ namespace dock {
 constexpr int panoramaWidth=768, skyHeight=206, inset=25;
 constexpr double launchDuration=.63, returnDuration=.91, cloudInterval=.125;
 
+// Soft Display P3 wash behind the count. Coordinates are measured from
+// the top of the 256-pixel tile, slightly below the optical center.
+struct CountTint {
+    static constexpr int x=128, y=136, radiusX=116, radiusY=105;
+    static constexpr double red=.10156, green=.21289, blue=.67773;
+    static double opacity(double radius) {
+        double t=std::clamp((1-radius)/.78,0.,1.);
+        return .31*t*t*(3-2*t);
+    }
+};
+
 inline double wrap(double x) {
     double u=std::fmod(x,panoramaWidth);
     if (u<0) u+=panoramaWidth;

@@ -45,10 +45,15 @@ struct Atlas {
     uint16_t first[skyHeight], last[skyHeight];
     int left[side], right[side];
     uint8_t coverage[side][side];
+    // Rows equidistant from the tint center share the same weights.
+    static constexpr int tintRows=std::max(CountTint::y-inset,side-inset-CountTint::y);
+    _Float16 tint[tintRows][skyHeight];
     Pixel colors[1<<16];
     uint16_t sky[side*side], canopy[side*side];
     uint16_t layers[panoramaWidth*skyHeight*2];
     uint16_t ink[1<<18];
+
+    static constexpr Pixel blue{CountTint::red,CountTint::green,CountTint::blue,1};
 
     // Called only by the asset packer and the synthetic raster tests.
     bool prepare() {
@@ -67,6 +72,13 @@ struct Atlas {
             while (r>l && !coverage[y][r-1]) r--;
             left[y]=l;
             right[y]=r;
+        }
+        for (int dy=0;dy<tintRows;dy++) {
+            double v=(dy+.5)/CountTint::radiusY;
+            for (int x=0;x<skyHeight;x++) {
+                double u=(x+inset+.5-CountTint::x)/CountTint::radiusX;
+                tint[dy][x]=CountTint::opacity(std::sqrt(u*u+v*v));
+            }
         }
         constexpr int w=panoramaWidth;
         // Skip the near plane when the visible slice of this row is empty.
@@ -110,8 +122,11 @@ struct Atlas {
     // samples are in the same row. Keep the common cruising path horizontal.
     template<bool foreground, bool transition>
     void span(Pixel *__restrict__ out,const uint16_t *back,const uint16_t *front,int count,
-              _Float16 fx,_Float16 gx,_Float16 gy,_Float16 opacity) const {
+              _Float16 fx,_Float16 gx,_Float16 gy,_Float16 opacity,
+              const _Float16 *weights,_Float16 speed) const {
         using Pair=_Float16 __attribute__((ext_vector_type(8)));
+        using Weights=_Float16 __attribute__((ext_vector_type(2)));
+        constexpr Pair color=__builtin_shufflevector(blue,blue,0,1,2,3,4,5,6,7);
         auto sample=[&](const uint16_t *p,_Float16 t){
             auto a=colors[p[0]], b=colors[p[1]], c=colors[p[2]];
             Pair ab=__builtin_shufflevector(a,b,0,1,2,3,4,5,6,7);
@@ -129,6 +144,10 @@ struct Atlas {
                 Pair alpha=__builtin_shufflevector(u,u,3,3,3,3,7,7,7,7);
                 v=u+v*((_Float16)1-alpha);
             }
+            Weights w;
+            memcpy(&w,weights+i,sizeof(w));
+            if constexpr (transition) w*=speed;
+            v+=(color-v)*__builtin_shufflevector(w,w,0,0,0,0,1,1,1,1);
             if constexpr (transition) {
                 Pair base;
                 memcpy(&base,out+i,sizeof(base));
@@ -153,17 +172,19 @@ struct Atlas {
             _Float16 dx=bx-a, gx=fx-b, gy=fy-v;
             auto back=layers+y*w, front=layers+(skyHeight+v)*w;
             auto out=dst+row*side;
+            const auto *weights=tint[row<CountTint::y ? CountTint::y-1-row : row-CountTint::y];
             while (x<end) {
                 int n=std::min({end-x,w-1-a,w-1-b});
                 while (n && coverage[row][x+n-1]!=255) n--;
                 n-=n%2;
                 if (n && coverage[row][x]==255) {
+                    const auto *t=weights+(x-inset);
                     if (opacity<1)
-                        span<true,true>(out+x,back+a,front+b,n,dx,gx,gy,opacity);
+                        span<true,true>(out+x,back+a,front+b,n,dx,gx,gy,opacity,t,wind.speed);
                     else if (b<last[y] && b+n>=first[y])
-                        span<true,false>(out+x,back+a,front+b,n,dx,gx,0,1);
+                        span<true,false>(out+x,back+a,front+b,n,dx,gx,0,1,t,1);
                     else
-                        span<false,false>(out+x,back+a,front+b,n,dx,gx,0,1);
+                        span<false,false>(out+x,back+a,front+b,n,dx,gx,0,1,t,1);
                     x+=n; a+=n; b+=n;
                     continue;
                 }
@@ -177,6 +198,7 @@ struct Atlas {
                 Pixel cloud=sample(front[b],front[next],gx);
                 if (gy) cloud+=(sample(front[b+w],front[next+w],gx)-cloud)*gy;
                 Pixel c=cloud+base*(_Float16)(1.f-cloud[3]);
+                c+=(blue-c)*(weights[x-inset]*(_Float16)wind.speed);
                 Pixel bg=colors[sky[row*side+x]];
                 out[x]=bg+(c-bg)*(_Float16)(opacity*coverage[row][x]/255.);
                 x++;

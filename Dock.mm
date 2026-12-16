@@ -87,6 +87,7 @@ struct Motion {
 
 @implementation ParachuteDock {
     NSImage *sky, *canopy, *numbers, *clouds;
+    NSGradient *countTint;
     Sprites<5,4> digits;
     Sprites<1,2> planes;
     id link; // CADisplayLink from macOS 14 onwards.
@@ -224,6 +225,7 @@ struct Motion {
     digits.clear();
     planes.clear();
     sky=canopy=numbers=clouds=nil;
+    countTint=nil;
 }
 
 - (void)tick:(id)sender { [self refresh]; }
@@ -324,6 +326,24 @@ struct Motion {
             if (x+h>w) planes.draw(clouds,plane,CGRectMake(origin-x+w,origin+lift,w,h),1);
             CGContextRestoreGState(ctx);
         }
+    }
+    if (weather.speed>0) {
+        using Tint=dock::CountTint;
+        if (!countTint) {
+            NSMutableArray<NSColor *> *stops=[NSMutableArray arrayWithCapacity:33];
+            for (int i=0;i<=32;i++) {
+                [stops addObject:[NSColor colorWithDisplayP3Red:Tint::red green:Tint::green
+                    blue:Tint::blue alpha:Tint::opacity(i/32.)]];
+            }
+            countTint=[[NSGradient alloc] initWithColors:stops atLocations:nullptr
+                                                 colorSpace:NSColorSpace.displayP3ColorSpace];
+        }
+        CGContextSaveGState(ctx);
+        CGContextSetAlpha(ctx,weather.speed);
+        CGContextTranslateCTM(ctx,Tint::x,256-Tint::y);
+        CGContextScaleCTM(ctx,Tint::radiusX,Tint::radiusY);
+        [countTint drawFromCenter:NSZeroPoint radius:0 toCenter:NSZeroPoint radius:1 options:0];
+        CGContextRestoreGState(ctx);
     }
     CGContextEndTransparencyLayer(ctx);
     CGContextRestoreGState(ctx);

@@ -72,7 +72,7 @@ int main() {
 #if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
             assert(![tile valueForKey:@"artwork"]);
 #endif
-            for (NSString *key in @[@"sky",@"canopy",@"numbers",@"clouds"])
+            for (NSString *key in @[@"sky",@"canopy",@"numbers",@"clouds",@"countTint"])
                 assert(![tile valueForKey:key]);
         };
         BOOL motion=!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
@@ -93,6 +93,7 @@ int main() {
         running(motion);
         if (motion) {
             assert([[tile valueForKey:@"timer"] timeInterval]==.125);
+            if ([tile valueForKey:@"clouds"]) assert([tile valueForKey:@"countTint"]);
             uint64_t first=tile.checksum;
             pump(.4);
             if (first) assert(first!=tile.checksum);
