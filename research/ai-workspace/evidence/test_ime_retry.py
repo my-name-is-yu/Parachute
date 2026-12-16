@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from ime_retry import compose_a, marked_a
+from ime_retry import compose_a, debugger_page_events, marked_a
 
 
 def event(kind, received, **fields):
@@ -52,3 +52,12 @@ class RetryTest(unittest.TestCase):
         self.assertFalse(marked_a([update], 2))
         for stop in ("blur", "compositionend"):
             self.assertFalse(marked_a([update, event(stop, 2)], 1))
+
+    def test_chrome_fixture_requires_a_fresh_focused_mark(self):
+        a = dict(role="A", kind="compositionupdate", ns=10, value="か", marked="か", focused=True)
+        rows = [dict(a, role="B"), dict(a, ns=9), dict(a, ns=11, focused=False)]
+        self.assertFalse(marked_a(list(debugger_page_events(rows)), 10))
+        rows.append(dict(a, ns=12))
+        events = list(debugger_page_events(rows))
+        self.assertTrue(marked_a(events, 10))
+        self.assertEqual(events[-1]["human"], "か")

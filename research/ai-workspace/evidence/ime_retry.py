@@ -3,8 +3,19 @@ import time
 
 def marked_a(events, started):
     recent = [e for e in events if e["role"] == "A" and e["received"] >= started]
-    updates = [e.get("compositionData") for e in recent if e["kind"] == "compositionupdate"]
-    return updates[-1:] == ["か"] and not any(e["kind"] in ("blur", "compositionend") for e in recent)
+    updates = [e for e in recent if e["kind"] == "compositionupdate"]
+    return (bool(updates) and updates[-1].get("compositionData") == "か"
+            and updates[-1].get("focused") is not False
+            and not any(e["kind"] in ("blur", "compositionend") for e in recent))
+
+
+def debugger_page_events(rows):
+    for row in rows:
+        if row.get("role") == "A" and "ns" in row and "kind" in row:
+            normalized = dict(row, received=row["ns"], compositionData=row.get("marked"))
+            if "value" in row:
+                normalized["human"] = row["value"]
+            yield normalized
 
 
 def compose_a(*, events, focused, focus, select_abc, clear, select_japanese, post_keys, emit,
