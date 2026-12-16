@@ -29,3 +29,25 @@ class TransplantReplayTests(unittest.TestCase):
         gates = park_gates(sorted(events, key=lambda row: row["ns"]))
         self.assertEqual(gates["last_marker_ns"], preview - 1)
         self.assertIsNone(gates["confirmed_clear_ns"])
+
+    def test_delayed_old_frame_revokes_clean_result_until_another_clean_frame(self):
+        events = self.fixture("d")
+        gates = park_gates(events)
+        clear = gates["confirmed_clear_ns"]
+        first_clean = next(row for row in events if row["ns"] == clear)
+        old_frame = next(row for row in events if row["ns"] == gates["last_marker_ns"])
+        self.assertLess(old_frame["pts"], first_clean["pts"])
+        before_delay = [row for row in events if row["stage"] != "physical-frame" or row["ns"] <= clear]
+        self.assertEqual(park_gates(before_delay)["confirmed_clear_ns"], clear)
+
+        delayed = dict(old_frame, ns=clear + 100_000_000)
+        with_delay = sorted([*before_delay, delayed], key=lambda row: row["ns"])
+        held = park_gates(with_delay)
+        self.assertEqual(held["last_marker_ns"], delayed["ns"])
+        self.assertIsNone(held["confirmed_clear_ns"])
+
+        recovered = next(row for row in events if row["stage"] == "physical-frame"
+                         and row["ns"] > delayed["ns"] + 100_000_000
+                         and row["status"] == 0 and row["marker_pixels"] <= 100)
+        with_recovery = sorted([*with_delay, recovered], key=lambda row: row["ns"])
+        self.assertEqual(park_gates(with_recovery)["confirmed_clear_ns"], recovered["ns"])
