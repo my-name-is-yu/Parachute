@@ -4,6 +4,30 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_minimize_capture_and_fixed_build_composition(self):
+        trials = [json.loads(line) for line in Path(__file__).with_name(
+            "chrome-minimize-capture.jsonl").read_text().splitlines()]
+        captures = [trial for trial in trials if trial["kind"] == "capture"]
+        self.assertCountEqual([trial["mode"] for trial in captures],
+                              ["control", "focus", "focus", "active", "active", "nopoll", "nopoll"])
+        for trial in captures:
+            self.assertEqual(len(trial["callbackGapMs"]), 3)
+            self.assertGreater(min(trial["callbackGapMs"]), 1000)
+            self.assertLess(trial["nextFrameProductionDeltaMs"], 200)
+            self.assertGreater(trial["nextFrameAgeMs"], 1000)
+            chrome, native = trial["sckChangedInsideGap"]
+            self.assertGreater(chrome, 0)
+            self.assertGreater(native, 0)
+            self.assertEqual(trial["pollSuspended"], trial["mode"] == "nopoll")
+        first, second = (trial for trial in trials if trial["kind"] == "compose")
+        for trial in (first, second):
+            self.assertEqual(trial["texts"], ["代理入力616", "代理入力1196", "代理入力1661"])
+            self.assertEqual(trial["canvasAdvanced"], [True, True, True])
+            self.assertEqual((trial["mark"], trial["commitOnReturn"], trial["earlyStops"]), ("か", "か", []))
+            self.assertEqual((trial["markerWindows"], trial["markerFrames"]), ([616, 1196], 0))
+            self.assertGreater(trial["physicalFrames"], 0)
+        self.assertEqual(second["counterAfter"], [n + 1 for n in first["counterAfter"]])
+
     def test_installed_relaunch_layout_and_idle_heartbeats(self):
         layout, *idle = (json.loads(line) for line in Path(__file__).with_name(
             "chrome-engine-relaunch.jsonl").read_text().splitlines())

@@ -1,0 +1,9 @@
+{"kind":"capture","mode":"control","callbackGapMs":[1795,1723,1737],"nextFrameProductionDeltaMs":116,"nextFrameAgeMs":1688,"sckChangedInsideGap":[14,13],"pollSuspended":false}
+{"kind":"capture","mode":"focus","callbackGapMs":[1781,1742,1783],"nextFrameProductionDeltaMs":133,"nextFrameAgeMs":1644,"sckChangedInsideGap":[16,14],"pollSuspended":false}
+{"kind":"capture","mode":"focus","callbackGapMs":[2213,2106,2106],"nextFrameProductionDeltaMs":133,"nextFrameAgeMs":2077,"sckChangedInsideGap":[15,17],"pollSuspended":false}
+{"kind":"capture","mode":"active","callbackGapMs":[1993,2008,2012],"nextFrameProductionDeltaMs":118,"nextFrameAgeMs":1863,"sckChangedInsideGap":[16,15],"pollSuspended":false}
+{"kind":"capture","mode":"active","callbackGapMs":[1783,1826,1820],"nextFrameProductionDeltaMs":133,"nextFrameAgeMs":1653,"sckChangedInsideGap":[14,14],"pollSuspended":false}
+{"kind":"capture","mode":"nopoll","callbackGapMs":[1798,1750,1768],"nextFrameProductionDeltaMs":132,"nextFrameAgeMs":1665,"sckChangedInsideGap":[14,14],"pollSuspended":true}
+{"kind":"capture","mode":"nopoll","callbackGapMs":[1749,1681,1681],"nextFrameProductionDeltaMs":134,"nextFrameAgeMs":1616,"sckChangedInsideGap":[14,14],"pollSuspended":true}
+{"kind":"compose","texts":["代理入力616","代理入力1196","代理入力1661"],"counterAfter":[4,4,2],"canvasAdvanced":[true,true,true],"mark":"か","commitOnReturn":"か","earlyStops":[],"physicalFrames":239,"markerWindows":[616,1196],"markerFrames":0}
+{"kind":"compose","texts":["代理入力616","代理入力1196","代理入力1661"],"counterAfter":[5,5,3],"canvasAdvanced":[true,true,true],"mark":"か","commitOnReturn":"か","earlyStops":[],"physicalFrames":264,"markerWindows":[616,1196],"markerFrames":0}
