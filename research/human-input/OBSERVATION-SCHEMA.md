@@ -40,3 +40,16 @@ python3 -B phase31.py --historical .work/phase25
 ```
 
 The first command is the JSONL example generator. The last only reads existing local files and prints aggregate timing; it does not launch any app, open a connection, or emit endpoint identifiers.
+
+## Live VM records
+
+```sh
+mkdir -p .work/phase31
+python3 -B phase31_live.py --output .work/phase31/live.jsonl
+python3 -B phase31.py --live .work/phase31/live.jsonl > .work/phase31/scored.jsonl
+python3 -B phase31_live.py --app Chrome --ime --output .work/phase31/ime.jsonl
+```
+
+Use an isolated VM with existing Accessibility and event permissions. Do not authorize new permissions, enable new input sources, or run another interactive experiment concurrently. The harness only posts input after the per-trial identity/window checks. The Chrome run uses a per-trial local fixture callback, not CDP; the exported records omit the callback address and per-trial fixture identifier. TextEdit preflight rejects an existing instance and checks the launched application's AX document path. The harness never posts B through HID or warps the cursor.
+
+The live route labels are `local` (direct view handlers) and `normal` (ordinary **in-process AppKit event queue** after a direct B first stroke). Both send to the disposable B window, not the WindowServer hit-test path. The B region label and `requestedARegionPoint` express the corresponding geometry against A's active range/window; the delivered B event's point is in the proxy's own coordinate space. They are not tests of a shared global B hit at those coordinates. `selectionTimeline` carries independent checkpoints. For Chrome, a browser timestamp and HTTP receipt are both kept; for TextEdit, AX query start and end bound each sample. PID receipt and a stable selection after post-release movement do not prove which private TextEdit handler ran.

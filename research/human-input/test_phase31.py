@@ -1,6 +1,6 @@
 import unittest
 
-from phase31 import REGIONS, model_matrix, model_trial, score_model
+from phase31 import REGIONS, live_trial, model_matrix, model_trial, score_model
 
 
 class WholeTrialTests(unittest.TestCase):
@@ -34,6 +34,23 @@ class WholeTrialTests(unittest.TestCase):
         self.assertEqual(release["actorDown"], {"A": False, "B": True})
         self.assertEqual(release["effect"]["captureOwner"]["A"], "A")
         self.assertEqual(release["receipts"][0]["target"], "B")
+
+    def test_textedit_pid_release_alone_does_not_prove_effect(self):
+        raw = {"app": "TextEdit", "arm": "normal", "region": "inside-selection",
+               "moves": False, "repeat": 1, "status": 0, "dom": [], "probe": [
+                   {"kind": "phase31-post", "id": 1, "ns": 100, "actor": "A", "checkpoint": "a-release",
+                    "type": 2, "point": [40, 40], "actorDown": {"A": False, "B": True}, "sharedButtons": {}},
+                   {"kind": "phase31-tap", "id": 1, "ns": 105, "recipient": "A", "type": 2},
+                   {"kind": "phase31-sample", "checkpoint": "idle-after-a-release", "range": [4, 2],
+                    "ns": 300, "queryStartNs": 250},
+                   {"kind": "phase31-sample", "checkpoint": "settled-after-follow-up", "range": [15, 0],
+                    "ns": 500, "queryStartNs": 450},
+               ]}
+        score = live_trial(raw)["score"]
+        self.assertEqual(score["aReleaseReceipts"][0]["layer"], "pid-tap")
+        self.assertEqual(score["aNextCaret"], [15, 15])
+        self.assertIsNone(score["aReleaseApplied"])
+        self.assertIsNone(score["aSelectionContinuesAfterRelease"])
 
 
 if __name__ == "__main__":

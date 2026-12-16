@@ -76,6 +76,7 @@
     return {text: String(s), anchor: s.anchorOffset, focus: s.focusOffset,
       inLine: s.anchorNode === line.firstChild && s.focusNode === line.firstChild};
   };
+  if (location.search.startsWith("?phase31=")) document.title += " " + location.search.slice(9);
   function report(kind, data = {}) {
     const viewportOrigin = typeof window.mozInnerScreenY === "number"
       ? [window.mozInnerScreenX, window.mozInnerScreenY] : undefined;
@@ -153,6 +154,7 @@
     const broadHits = Array.from({length:11}, (_, i) =>
       document.elementFromPoint(Math.round(start[0] + i * (end[0] - start[0]) / 10), Math.round(start[1]))?.id);
     report("ready", {start, end, broadHits, marker:center(marker), recovery:center(button), ime:center(ime), wheel:center(wheel),
+      ...(location.search.startsWith("?phase31=") ? {phase31Follow:edge(17,false), fixture:location.search.slice(9)} : {}),
       ...(clickHistory ? {clickHistory:[edge(16,false),edge(29,false)]} : {}),
       textBounds:[textBox.left, textBox.top, textBox.right, textBox.bottom],
       hover:[edge(4,false), edge(7,true)],

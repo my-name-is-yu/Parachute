@@ -1051,6 +1051,250 @@ static NSEvent *DragMouse(NSEventType type, NSPoint local, NSInteger window, NSI
         context:nil eventNumber:number clickCount:1 pressure:type == NSEventTypeLeftMouseUp ? 0 : 1];
 }
 
+static constexpr int64_t phase31Tag = 0x50333100;
+
+@interface Phase31View : Counter
+@end
+@implementation Phase31View
+- (void)record:(NSEvent *)event {
+    CGEventRef cg = event.CGEvent;
+    int64_t tag = cg ? CGEventGetIntegerValueField(cg,kCGEventSourceUserData) : 0;
+    Log(@"phase31-view", @{@"aEvent":tag > phase31Tag && tag < phase31Tag+128 ? @(tag-phase31Tag) : NSNull.null,
+        @"type":@(event.type), @"point":XY(event.locationInWindow), @"held":@(self.held)});
+}
+- (void)mouseDown:(NSEvent *)event { [super mouseDown:event]; [self record:event]; }
+- (void)mouseUp:(NSEvent *)event { [super mouseUp:event]; [self record:event]; }
+- (void)mouseDragged:(NSEvent *)event { [super mouseDragged:event]; [self record:event]; }
+- (void)mouseMoved:(NSEvent *)event { [self record:event]; }
+@end
+
+static CGEventRef Phase31Tap(CGEventTapProxy, CGEventType type, CGEventRef event, void *context) {
+    int64_t tag = CGEventGetIntegerValueField(event,kCGEventSourceUserData);
+    if (tag > phase31Tag && tag < phase31Tag+128)
+        Log(@"phase31-tap", @{@"id":@(tag-phase31Tag), @"recipient":(uintptr_t)context == 1 ? @"A" : @"B",
+            @"type":@(type), @"point":XY(CGEventGetLocation(event)), @"eventNs":@(CGEventGetTimestamp(event))});
+    return event;
+}
+
+static bool Phase31Hit(CGWindowID wid, CGPoint point) {
+    for (NSDictionary *row in CFBridgingRelease(CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly,kCGNullWindowID))) {
+        if ([row[(__bridge NSString *)kCGWindowLayer] intValue] == 0 && CGRectContainsPoint(Bounds(row),point))
+            return WID(row) == wid;
+    }
+    return false;
+}
+
+static int RunPhase31(NSDictionary *config) {
+    pid_t pid = [config[@"pid"] intValue];
+    CGDirectDisplayID did = [config[@"display"] unsignedIntValue];
+    bool text = [config[@"text"] boolValue];
+    bool access = AXIsProcessTrusted() && CGPreflightListenEventAccess() && CGPreflightPostEventAccess();
+    bool display = CGDisplayIsActive(did) && !CGDisplayIsMain(did) && !CGDisplayIsInMirrorSet(did)
+        && CGDisplaySerialNumber(did) == [config[@"displayOwner"] unsignedIntValue];
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    bool bundle = [app.bundleIdentifier isEqual:text ? @"com.apple.TextEdit" : ChromeBundle];
+    if (!access || !display || !bundle) {
+        Log(@"phase31-preflight", @{@"access":@(access), @"display":@(display), @"bundle":@(bundle)});
+        return 3;
+    }
+    AXUIElementRef axApp = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(axApp,.15);
+    id window = nil;
+    for (int i=0; i<20 && !window; ++i) {
+        for (id candidate in ReadAX(axApp,kAXWindowsAttribute)) {
+            auto ax = (__bridge AXUIElementRef)candidate;
+            id value = ReadAX(ax,text ? kAXDocumentAttribute : kAXTitleAttribute);
+            if (text && [value isKindOfClass:NSString.class]) {
+                NSURL *url = [NSURL URLWithString:value];
+                if (url.isFileURL) value = url.path;
+            }
+            if ([value isEqual:config[@"identity"]]) { window = candidate; break; }
+        }
+        if (!window) Pump(.1);
+    }
+    CFRelease(axApp);
+    static auto windowID = reinterpret_cast<AXError (*)(AXUIElementRef,CGWindowID *)>(
+        dlsym(RTLD_DEFAULT,"_AXUIElementGetWindow"));
+    CGWindowID wid = 0;
+    pid_t owner = 0;
+    bool verifiedWindow = window && windowID &&
+        windowID((__bridge AXUIElementRef)window,&wid) == kAXErrorSuccess && wid &&
+        AXUIElementGetPid((__bridge AXUIElementRef)window,&owner) == kAXErrorSuccess && owner == pid;
+    CGRect box = AXBounds(window);
+    bool region = !CGRectIsNull(box) && CGRectContainsRect(CGDisplayBounds(CGMainDisplayID()),box);
+    Log(@"phase31-preflight", @{@"access":@(access), @"display":@(display), @"bundle":@(bundle),
+        @"window":@(verifiedWindow), @"region":@(region)});
+    if (!verifiedWindow || !region) return 3;
+    [app activateWithOptions:0];
+    Pump(.2);
+    bool front = Front() == pid && [FocusedWindowID(pid) isEqual:@(wid)];
+    Log(@"phase31-focus-gate", @{@"frontWindow":@(front), @"buttonClear":@(!NSEvent.pressedMouseButtons)});
+    if (!front || NSEvent.pressedMouseButtons) return 3;
+
+    id editor = text ? FindAX(window,@"AXTextArea",6) : nil;
+    CGPoint start, finish, follow, imePoint = {};
+    if (text) {
+        if (!editor) return 3;
+        CGRect a = TextGlyph(editor,4), b = TextGlyph(editor,15), c = TextGlyph(editor,23);
+        if (CGRectIsNull(a) || CGRectIsNull(b) || CGRectIsNull(c)) return 3;
+        start = CGPointMake(CGRectGetMinX(a)+1,CGRectGetMidY(a));
+        finish = CGPointMake(CGRectGetMinX(b)+1,CGRectGetMidY(b));
+        follow = CGPointMake(CGRectGetMinX(c)+1,CGRectGetMidY(c));
+    } else {
+        NSDictionary *page = config[@"page"];
+        CGPoint view = ReadPoint(page[@"viewport"]), outer = ReadPoint(page[@"outer"]);
+        bool boundsMatch = fabs(outer.x-box.size.width)<=2 && fabs(outer.y-box.size.height)<=2
+            && outer.y-view.y>=0 && outer.y-view.y<100;
+        Log(@"phase31-geometry-gate", @{@"boundsMatch":@(boundsMatch)});
+        if (!boundsMatch) return 3;
+        CGPoint origin = CGPointMake(box.origin.x+(outer.x-view.x)/2,box.origin.y+outer.y-view.y);
+        auto global = [&](NSString *key) {
+            CGPoint p = ReadPoint(page[key]);
+            return CGPointMake(p.x+origin.x,p.y+origin.y);
+        };
+        start=global(@"start"); finish=global(@"end"); follow=global(@"phase31Follow"); imePoint=global(@"ime");
+    }
+    if (!Phase31Hit(wid,start) || !Phase31Hit(wid,finish) || !Phase31Hit(wid,follow)) return 3;
+    [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    CGRect bounds = CGDisplayBounds(did);
+    NSRect frame = NSMakeRect(bounds.origin.x+100,0,260,140);
+    NSScreen *screen = nil;
+    for (NSScreen *item in NSScreen.screens)
+        if ([item.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == did) screen = item;
+    if (!screen) return 3;
+    frame.origin = NSMakePoint(NSMidX(screen.frame)-130,NSMidY(screen.frame)-70);
+    Overlay *panel = [[Overlay alloc] initWithContentRect:frame
+        styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
+        backing:NSBackingStoreBuffered defer:NO];
+    Phase31View *proxy = [[Phase31View alloc] initWithFrame:NSMakeRect(0,0,260,140)];
+    panel.contentView = proxy;
+    panel.acceptsMouseMovedEvents = YES;
+    [panel orderFrontRegardless];
+    bool proxyDisplay = OnDisplay(panel,did);
+    Log(@"phase31-proxy-gate", @{@"display":@(proxyDisplay), @"frontUnchanged":@(Front()==pid)});
+    if (!proxyDisplay || Front()!=pid) return 3;
+
+    CGEventMask mask = CGEventMaskBit(kCGEventLeftMouseDown)|CGEventMaskBit(kCGEventLeftMouseUp)|
+        CGEventMaskBit(kCGEventLeftMouseDragged)|CGEventMaskBit(kCGEventMouseMoved);
+    CFMachPortRef taps[] = {
+        CGEventTapCreateForPid(pid,kCGTailAppendEventTap,kCGEventTapOptionListenOnly,mask,Phase31Tap,(void *)1),
+        CGEventTapCreateForPid(getpid(),kCGTailAppendEventTap,kCGEventTapOptionListenOnly,mask,Phase31Tap,(void *)2)
+    };
+    for (auto tap : taps) if (tap) {
+        auto source = CFMachPortCreateRunLoopSource(nullptr,tap,0);
+        CFRunLoopAddSource(CFRunLoopGetCurrent(),source,kCFRunLoopCommonModes);
+        CFRelease(source);
+    }
+    Log(@"phase31-receipt-gate", @{@"aTap":@(taps[0]!=nullptr), @"bTap":@(taps[1]!=nullptr)});
+    if (!taps[0] || !taps[1]) return 3;
+    CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    if (!source) return 3;
+    Route sky;
+    bool aHeld = false, safe = true;
+    int id = 0;
+    CGPoint previous = Pointer();
+    auto send = [&](NSString *stage, CGEventType type, CGPoint point) {
+        if (!safe || Front()!=pid || !Phase31Hit(wid,point)) {
+            Log(@"phase31-dispatch-gate", @{@"safe":@NO});
+            safe = false;
+            return;
+        }
+        if (type == kCGEventLeftMouseDown || type == kCGEventLeftMouseUp)
+            aHeld = type == kCGEventLeftMouseDown;
+        CGEventSourceSetUserData(source,phase31Tag+(++id));
+        Log(@"phase31-post", @{@"id":@(id), @"actor":@"A", @"checkpoint":stage, @"type":@(type), @"point":XY(point),
+            @"actorDown":@{@"A":@(aHeld), @"B":@(proxy.held)}, @"sharedButtons":Phase25Buttons()});
+        Send(@"native",sky,source,pid,wid,box,type,point,previous,previous,Now());
+        previous = point;
+    };
+    auto sample = [&](NSString *stage) {
+        uint64_t start = Now();
+        CFRange range = {};
+        bool valid = editor && ReadAXValue(editor,kAXSelectedTextRangeAttribute,kAXValueTypeCFRange,range);
+        Log(@"phase31-sample", @{@"checkpoint":stage, @"queryStartNs":@(start),
+            @"range":valid ? @[@(range.location),@(range.length)] : NSNull.null,
+            @"aDown":@(aHeld), @"bDown":@(proxy.held), @"sharedButtons":Phase25Buttons()});
+    };
+    if ([config[@"arm"] isEqual:@"ime"]) {
+        bool kana = [CurrentInputSourceID() isEqual:@"com.apple.inputmethod.Kotoeri.KanaTyping.Japanese"];
+        bool romaji = [CurrentInputSourceID() isEqual:@"com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese"];
+        Log(@"phase31-ime-gate", @{@"japaneseAlreadyActive":@(kana||romaji)});
+        if (kana || romaji) {
+            send(@"ime-focus",kCGEventMouseMoved,imePoint); Pump(.07);
+            send(@"ime-focus",kCGEventLeftMouseDown,imePoint); Pump(.07);
+            send(@"ime-focus",kCGEventLeftMouseUp,imePoint); Pump(.18);
+            CGKeyCode keys[] = {(CGKeyCode)(kana ? kVK_ANSI_3 : kVK_ANSI_A),
+                (CGKeyCode)(kana ? kVK_ANSI_E : kVK_ANSI_I),kVK_Return,
+                (CGKeyCode)(kana ? kVK_ANSI_4 : kVK_ANSI_U),kVK_Return};
+            for (CGKeyCode key : keys) {
+                if (!safe || Front()!=pid || ![FocusedWindowID(pid) isEqual:@(wid)]) { safe=false; break; }
+                for (bool down : {true,false}) {
+                    CGEventRef event = CGEventCreateKeyboardEvent(nullptr,key,down);
+                    CGEventPost(kCGHIDEventTap,event);
+                    CFRelease(event);
+                }
+                Pump(.2);
+            }
+        }
+    } else {
+        auto between = [&](double fraction) {
+            return CGPointMake(start.x+fraction*(finish.x-start.x),start.y);
+        };
+        NSString *arm = config[@"arm"], *regionName = config[@"region"];
+        bool solo = [arm isEqual:@"solo"], normal = [arm isEqual:@"normal"];
+        CGPoint requested = [regionName isEqual:@"inside-selection"] ? between(.2) :
+            [regionName isEqual:@"outside-selection-in-window"] ? follow : CGPointMake(CGRectGetMaxX(box)+5,start.y);
+        CGFloat bX = [regionName isEqual:@"inside-selection"] ? 70 :
+            [regionName isEqual:@"outside-selection-in-window"] ? 115 : 180;
+        auto b = [&](NSString *stage, NSEventType type, CGFloat x, bool queued) {
+            CGPoint before = Pointer();
+            NSEvent *event = DragMouse(type,NSMakePoint(x,70),panel.windowNumber,411);
+            Log(@"phase31-post", @{@"id":@(++id), @"actor":@"B", @"checkpoint":stage, @"type":@(type),
+                @"point":XY(event.locationInWindow), @"requestedARegionPoint":XY(requested), @"queued":@(queued),
+                @"actorDown":@{@"A":@(aHeld), @"B":@(type != NSEventTypeLeftMouseUp)},
+                @"sharedButtons":Phase25Buttons()});
+            if (queued) {
+                [NSApp postEvent:event atStart:NO];
+                Pump(.03);
+            } else if (type == NSEventTypeLeftMouseDown) [proxy mouseDown:event];
+            else if (type == NSEventTypeLeftMouseUp) [proxy mouseUp:event];
+            else [proxy mouseDragged:event];
+            Log(@"phase31-b-check", @{@"checkpoint":stage, @"type":@(type), @"held":@(proxy.held),
+                @"cursorUnchanged":@(CGPointEqualToPoint(before,Pointer()))});
+        };
+        send(@"approach",kCGEventMouseMoved,start); Pump(.12);
+        send(@"first-a",kCGEventLeftMouseDown,start); Pump(.08);
+        send(@"initial-selection",kCGEventLeftMouseDragged,between(.42)); Pump(.13);
+        sample(@"active-selection");
+        if (!solo && safe) {
+            b(@"first-b-local",NSEventTypeLeftMouseDown,65,false);
+            b(@"first-b-local",NSEventTypeLeftMouseDragged,82,false);
+            b(@"first-b-local",NSEventTypeLeftMouseUp,82,false);
+            b(@"next-b",NSEventTypeLeftMouseDown,bX,normal);
+        } else Pump(.03);
+        if ([config[@"moves"] boolValue]) {
+            send(@"during-next-b",kCGEventLeftMouseDragged,between(.7)); Pump(.07);
+            send(@"during-next-b",kCGEventLeftMouseDragged,finish); Pump(.07);
+        } else Pump(.14);
+        send(@"a-release",kCGEventLeftMouseUp,previous); Pump(.05);
+        sample(@"immediately-after-release");
+        if (!solo && safe) b(@"next-b",NSEventTypeLeftMouseUp,bX,normal);
+        Pump(.24);
+        sample(@"idle-after-a-release");
+        send(@"move-after-a-release",kCGEventMouseMoved,follow); Pump(.2);
+        sample(@"after-post-release-move");
+        send(@"a-follow-up",kCGEventLeftMouseDown,follow); Pump(.09);
+        send(@"a-follow-up",kCGEventLeftMouseUp,follow); Pump(.25);
+        sample(@"settled-after-follow-up");
+    }
+    for (auto tap : taps) { CFMachPortInvalidate(tap); CFRelease(tap); }
+    CFRelease(source);
+    bool done = safe && !aHeld && !NSEvent.pressedMouseButtons;
+    Log(@"phase31-end", @{@"complete":@(done)});
+    return done ? 0 : 5;
+}
+
 static bool CompareClickHistory(NSDictionary *config, const Route &sky, CGEventSourceRef source,
                                 Counter *view, pid_t pid, CGWindowID wid, CGRect box, CGPoint origin) {
     NSString *mode = config[@"mode"];
@@ -2493,6 +2737,7 @@ static void MotionMatrix(StreamCapture &stream, CGRect chrome, CGPoint target, B
 }
 
 static int Run(NSDictionary *config) {
+    if ([config[@"mode"] isEqual:@"phase31-live"]) return RunPhase31(config);
     if (!CGPreflightListenEventAccess() || !CGPreflightPostEventAccess()) return 2;
     NSString *mode = config[@"mode"];
     if ([mode isEqual:@"recover-comparison"]) {
@@ -3140,6 +3385,23 @@ static int Run(NSDictionary *config) {
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
+        if (argc == 3 && !strcmp(argv[1],"--phase31-textedit")) {
+            auto configuration = NSWorkspaceOpenConfiguration.configuration;
+            configuration.createsNewApplicationInstance = YES;
+            NSURL *app = [NSURL fileURLWithPath:@"/System/Applications/TextEdit.app"];
+            NSURL *doc = [NSURL fileURLWithPath:@(argv[2])];
+            __block pid_t launched = 0;
+            [NSWorkspace.sharedWorkspace openURLs:@[doc] withApplicationAtURL:app configuration:configuration
+                completionHandler:^(NSRunningApplication *target, NSError *) {
+                    launched = target ? target.processIdentifier : -1;
+                }];
+            for (int i=0; !launched && i<40; ++i) Pump(.1);
+            if (launched <= 0) return 3;
+            printf("%d\n",launched);
+            fflush(stdout);
+            while ([NSRunningApplication runningApplicationWithProcessIdentifier:launched]) Pump(.1);
+            return 0;
+        }
         if (argc == 3 && !strcmp(argv[1],"--mouse-peer")) {
             NSData *data = [@(argv[2]) dataUsingEncoding:NSUTF8StringEncoding];
             NSDictionary *config = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];

@@ -180,7 +180,7 @@ class Page(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path not in ("/", "/?clickHistory"):
+        if self.path not in ("/", "/?clickHistory") and self.path != getattr(self.server, "phase31_path", None):
             self.send_error(404)
             return
         self.send_response(200)

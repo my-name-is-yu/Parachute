@@ -893,7 +893,26 @@ python3 -B phase30.py .work/phase29/matrix.jsonl .work/phase30/solo.jsonl
 
 ## Phase 31: B's second press during A's drag
 
-**Chrome/TextEdit live matrix: 0 cells run; Qt result unverified on macOS.** The existing A-native harness uses a HID mouse post on the shared cursor path and warps back on comparison cleanup. The disposable Chrome launch supplies a dedicated profile, but the existing harness is not a Phase 31 pre-operation identity gate covering PID, profile, exact window and virtual display together. A PID-directed substitute would not show what the normal shared mouse delivery path does. We did not launch or terminate an app, operate the cursor, use CDP, change settings or request approvals. The permitted offline fallback was used.
+**Live VM: no release leak observed in either stock app with B routed directly to its owned view or through its AppKit event queue.** Synthetic A uses the usual native HID mouse route; B never warps or posts to HID. Before input, the runner checks the launched Chrome PID, its dedicated profile and fixture arguments, and the fixture callback; the probe checks the matching AX title and owner/window. TextEdit uses the PID returned by a new-instance Launch Services open and checks the disposable document path in that PID's AX window. The virtual display must be active, non-main, unmirrored, and carry the display helper's serial; the B panel must be on it. The A window must be focused and the top layer-zero hit at each posted point. No CDP, settings changes or unrelated Chrome input/termination.
+
+| Per stock app | A solo | B second press: direct view | B second press: AppKit queue |
+|---|---:|---:|---:|
+| Complete trials (moves present / omitted) | 3 / 3 | 9 / 9 | 9 / 9 |
+| A release received at A PID | 6/6 | 18/18 | 18/18 |
+| Selection unchanged at idle and after diagnostic button-up move | 6/6 | 18/18 | 18/18 |
+| Next down/up received and next caret matched solo | 6/6 | 18/18 | 18/18 |
+
+All 84 scheduled trials completed, three per cell. A's 336 input events per app were received at the intended PID tap; Chrome additionally reported all 336 matching trusted DOM mouse events. No tagged A event was seen at B's PID tap or view. With B active, all 180 B edges per app reached its view; B's next down preceded the post of A's up by 142–376 ms in Chrome and 141–203 ms in TextEdit. All 360 B edge checks sampled an unchanged cursor. Median is not reported here: A release post-to-PID receipt spanned 0.200–0.510 ms in Chrome and 0.199–0.572 ms in TextEdit.
+
+Both apps selected offsets 4–9 before B's next press. With interleaved A drags the released selection was 4–15; with those drags omitted it remained 4–9. The sampled selection remained stable immediately after release, at idle, and after the diagnostic move in every trial; the subsequent caret was 17 in Chrome and 23 in TextEdit. Chrome's trusted DOM release had buttons=0. For TextEdit this establishes PID receipt and sampled AX effect, **not** which private view handler handled release. No delayed change appeared at the sampled checkpoints; sub-sample delays are not ruled out.
+
+Both B routes target an owned proxy window on the virtual display. Three B proxy points are labeled against A's actual selected range (inside it, outside it but inside the window, and outside the window), and the A-space reference and proxy-local delivered point are recorded separately. **The queue arm is normal AppKit dispatch to B's window, not native WindowServer hit-testing at those A-space points.** It cannot rule out the Qt counterexample when returning B to system-wide mouse routing with shared capture. No app instrumentation or post-release recovery counted as a successful trial.
+
+IME: three guarded stock Chrome solo attempts found that a Japanese input source was not already active (0/3 readiness). The no-settings-change rule meant no selection or enablement of a source, no composing key posts, and no overlap arm. IME remains pending; this is not a 0/3 failure of Japanese composition.
+
+Reproduce and score with [OBSERVATION-SCHEMA.md](OBSERVATION-SCHEMA.md). Full local VM traces are `.work/phase31/{live,scored,ime}.jsonl`. [`phase31-evidence.jsonl`](phase31-evidence.jsonl) preserves four scored trials (one overlapping queued trial with and one without moves per app), without connection or target identity values.
+
+### Historical controls and offline counterexamples
 
 | Existing VM evidence | Chrome | TextEdit | What it does not test |
 |---|---:|---:|---|
@@ -901,11 +920,11 @@ python3 -B phase30.py .work/phase29/matrix.jsonl .work/phase30/solo.jsonl
 | Phase 25: B's handled follow-up logged **after** A's release post | 12/12, +397.2–426.9 ms | 12/12, +399.8–431.7 ms | No B next press during A's held selection; completion timestamp is not B's down timestamp. In the implementation the B follow-up's down/up are called consecutively after both gestures finish. |
 | Phase 29: A release after small-motion click at PID tap | Covered | Covered | Not an established A selection drag with interleaved B follow-up; TextEdit PID arrival alone does not establish in-view release. |
 
-Phase 25's Chrome DOM matched the full A drag in 11/12 local overlap cases; the remaining missing move reached the PID tap. Neither that case nor Phase 30's delayed next-click samples establish misdelivery to B or a stale A capture. Historical sampling did not deliberately probe idle and a new button-up move before resetting A's caret. No new stable Japanese solo baseline was established; Phase 28's owned-view gate remains below 3/3, so composition-under-overlap was not run.
+Phase 25's Chrome DOM matched the full A drag in 11/12 local overlap cases; the remaining missing move reached the PID tap. Neither that case nor Phase 30's delayed next-click samples establish misdelivery to B or a stale A capture. Historical sampling did not deliberately probe idle and a new button-up move before resetting A's caret.
 
 **Offline counterexamples for ② (not platform observations):** The deterministic matrix has 2 solo references, 6 local overlap controls, and 6 injected shared-capture faults, crossing three B next-press regions with A move versus release-only. In 6/6 local controls A kept its delivery and the post-release move did not extend selection. In all 6 injected faults the A up went to B, A's capture remained latched at idle, the post-release move extended selection, and the final click still matched solo. The three injected move cases also routed A's interleaved move to B; the three release-only cases demonstrate why checking only motion or the final click misses the leak. No claim about geometry dependence or macOS capture is derived from the model.
 
-See [OBSERVATION-SCHEMA.md](OBSERVATION-SCHEMA.md) for the shared scoring fields, counterexamples and offline reproduction. A live discriminator must first verify identity and a no-cursor-borrowing route that preserves the delivery being tested. Then hold the same A selection, cross B's local/normal second press with the three positions and move/release-only arms, and compare every recipient and release checkpoint to the corresponding A-only control (3 runs/cell). Inspect the idle and post-release-move checkpoints before allowing the next click to clear stale capture.
+The remaining discriminator is B's second press through actual system-wide delivery at the intended positions without borrowing A's cursor. Preserve the same release/idle/movement checks before the next click can clear stale capture.
 
 ## Still open
 

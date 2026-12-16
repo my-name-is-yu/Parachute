@@ -109,14 +109,112 @@ def historical_timing(path):
             "deltaMs": [round(min(deltas), 1), round(max(deltas), 1)]}
 
 
+def live_trial(raw):
+    probe = raw["probe"]
+    base = next((r["ns"] for r in probe if "ns" in r), 0)
+
+    def ms(ns):
+        return (ns - base) / 1e6
+
+    gates = {r["kind"]: {k: v for k, v in r.items() if type(v) is bool}
+             for r in probe if "gate" in r["kind"] or r["kind"] == "phase31-preflight"}
+    posts = [r for r in probe if r["kind"] == "phase31-post"]
+    taps = defaultdict(list)
+    for r in probe:
+        if r["kind"] == "phase31-tap":
+            taps[r["id"]].append(r)
+    dom = sorted(raw["dom"], key=lambda r: r["serial"])
+    candidates = [r for r in dom if r["kind"] in ("mousedown", "mouseup", "mousemove")]
+    b_views = [r for r in probe if r["kind"] == "phase31-view" and r["aEvent"] is None]
+    events = []
+    for post in posts:
+        is_a = post["actor"] == "A"
+        kind = {1: "down", 2: "up", 5: "move", 6: "drag"}[post["type"]]
+        receipts = [{"target": r["recipient"], "layer": "pid-tap", "timeMs": ms(r["ns"]), "type": r["type"]}
+                    for r in taps[post["id"]]]
+        for r in probe:
+            if r["kind"] == "phase31-view" and r["aEvent"] == post["id"]:
+                receipts.append({"target": "B", "layer": "view", "timeMs": ms(r["ns"]), "type": r["type"]})
+        if is_a and raw["app"] == "Chrome":
+            dom_kind = {"down": "mousedown", "up": "mouseup", "move": "mousemove", "drag": "mousemove"}[kind]
+            match = next((i for i, r in enumerate(candidates)
+                          if r["kind"] == dom_kind and r.get("trusted") and r["receiveNs"] >= post["ns"]
+                          and all(abs(a - b) <= 2 for a, b in zip(r["screen"], post["point"]))), None)
+            if match is not None:
+                receipt = candidates[match]
+                del candidates[:match + 1]
+                receipts.append({"target": "A", "layer": "dom", "timeMs": ms(receipt["receiveNs"]),
+                                 "browserMs": receipt["browserMs"], "view": receipt["target"],
+                                 "buttons": receipt["buttons"], "serial": receipt["serial"]})
+        if not is_a and b_views and b_views[0]["type"] == post["type"]:
+            receipt = b_views.pop(0)
+            receipts.append({"target": "B", "layer": "view", "timeMs": ms(receipt["ns"])})
+        events.append({"id": post["id"], "actor": post["actor"], "kind": kind, "stage": post["checkpoint"],
+                       "postMs": ms(post["ns"]), "point": post["point"], "actorDown": post["actorDown"],
+                       "coordinateSpace": "global" if is_a else "proxy-local",
+                       "requestedARegionPoint": post.get("requestedARegionPoint"),
+                       "sharedButtons": post["sharedButtons"], "receipts": receipts})
+    samples = {}
+    if raw["app"] == "TextEdit":
+        for r in probe:
+            if r["kind"] == "phase31-sample" and r["range"] is not None:
+                start, length = r["range"]
+                samples[r["checkpoint"]] = {"selection": [start, start + length],
+                    "timeMs": ms(r["ns"]), "queryStartMs": ms(r["queryStartNs"])}
+    else:
+        for r in probe:
+            if r["kind"] != "phase31-sample":
+                continue
+            seen = [d for d in dom if d["kind"] in ("sample", "selection") and d["receiveNs"] <= r["queryStartNs"]]
+            if seen and seen[-1]["inLine"]:
+                d = seen[-1]
+                samples[r["checkpoint"]] = {"selection": sorted((d["anchor"], d["focus"])),
+                    "timeMs": ms(d["receiveNs"]), "browserMs": d["browserMs"]}
+    release = next((e for e in events if e["stage"] == "a-release"), None)
+    idle = samples.get("idle-after-a-release")
+    after_move = samples.get("after-post-release-move")
+    move = next((e for e in events if e["stage"] == "move-after-a-release"), None)
+    after_move_is_observed = after_move and move and any(r["target"] == "A" and
+        r["timeMs"] <= after_move.get("queryStartMs", after_move["timeMs"]) for r in move["receipts"])
+    checks = [r["cursorUnchanged"] for r in probe if r["kind"] == "phase31-b-check"]
+    next_edges = [e for e in events if e["stage"] == "a-follow-up"]
+    return {
+        "schemaVersion": 1, "id": ":".join(str(raw[k]) for k in ("app", "arm", "region", "moves", "repeat")),
+        "evidence": "vm-observed", "target": {"a": raw["app"], "b": "owned-proxy", "identityGate": gates},
+        "condition": {"secondBRoute": raw["arm"], "secondBRegion": raw["region"], "aMovesDuringB": raw["moves"]},
+        "coverage": {"receiptLayers": ["pid-tap", "view"] + (["dom"] if raw["app"] == "Chrome" else ["ax-effect"]),
+                     "postReleaseIdle": idle is not None, "postReleaseMove": bool(after_move_is_observed)},
+        "events": events, "selectionTimeline": samples,
+        "score": {
+            "setupFailed": raw["status"] == 3,
+            "runnerComplete": raw["status"] == 0,
+            "aReleaseReceipts": release["receipts"] if release else None,
+            "aSelectionChangedAtIdle": (samples["immediately-after-release"]["selection"] != idle["selection"])
+                if idle and "immediately-after-release" in samples else None,
+            "aSelectionContinuesAfterRelease": (idle["selection"] != after_move["selection"])
+                if idle and after_move_is_observed else None,
+            "aNextCaret": samples.get("settled-after-follow-up", {}).get("selection"),
+            "aNextReceipts": [e["receipts"] for e in next_edges] if next_edges else None,
+            "bCursorUnchanged": all(checks) if checks else None,
+            "aReleaseApplied": None,
+        },
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description="Emit offline Phase 31 scoring fixtures as JSONL.")
-    parser.add_argument("--historical", type=Path, metavar="PHASE25_DIR")
+    sources = parser.add_mutually_exclusive_group()
+    sources.add_argument("--historical", type=Path, metavar="PHASE25_DIR")
+    sources.add_argument("--live", type=Path, metavar="LIVE_JSONL")
     args = parser.parse_args()
     if args.historical:
         print(json.dumps({app: historical_timing(args.historical / name) for app, name in (
             ("Chrome", "timing-stock.jsonl"), ("TextEdit", "timing-text.jsonl"),
         )}))
+    elif args.live:
+        with args.live.open() as f:
+            for line in f:
+                print(json.dumps(live_trial(json.loads(line))))
     else:
         for trial in model_matrix():
             print(json.dumps({**trial, "score": score_model(trial)}))
