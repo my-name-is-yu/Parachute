@@ -1,0 +1,10 @@
+{"run":"diagnostic","strategy":"existing","helperExit":4,"source":"com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese","parent":true,"palette":false,"focus":"","compositionUpdates":[],"relayDispatched":false}
+{"run":"diagnostic","strategy":"refocus","helperExit":0,"source":"com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese","parent":true,"palette":false,"focus":"Parachute Takeover A - Google Chrome","compositionUpdates":["k","か"],"relayDispatched":false}
+{"run":"diagnostic","strategy":"restart","imePID":2261,"result":"timeout waiting for PID to disappear","relayDispatched":false}
+{"run":"gate-1","strategy":"reselect-ax-focus-and-click","rep":1,"plainInput":["k","ka"],"compositionUpdates":[],"relayDispatched":false}
+{"run":"gate-2","strategy":"reselect-and-click","rep":1,"source":"com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese","parent":true,"palette":false,"focus":"Parachute Takeover A - Google Chrome","compositionUpdates":["k","か","か"],"returnCommit":"か","relayDispatched":false}
+{"run":"gate-2","strategy":"reselect-and-click","rep":2,"source":"com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese","parent":true,"palette":false,"focus":"Parachute Takeover A - Google Chrome","compositionUpdates":["k","か","か"],"returnCommit":"か","relayDispatched":false}
+{"run":"gate-2","strategy":"reselect-and-click","rep":3,"plainInput":["k","ka"],"compositionUpdates":[],"relayDispatched":false}
+{"run":"gate-3","strategy":"select-once-and-click","rep":1,"compositionUpdates":["k","か"],"confirmationError":"matrix-window-unavailable","axWindowCount":0,"relayDispatched":false}
+{"run":"gate-4","strategy":"select-once-and-click","rep":1,"plainInput":["k","ka"],"compositionUpdates":[],"relayDispatched":false}
+{"run":"cleanup","source":"com.apple.keylayout.ABC","parent":false,"palette":false,"imePID":2261,"relayDispatched":false}
