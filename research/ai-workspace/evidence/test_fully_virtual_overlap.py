@@ -4,6 +4,18 @@ import unittest
 
 
 class FullyVirtualOverlapEvidence(unittest.TestCase):
+    def test_owned_window_capture_and_display_visibility_are_separate(self):
+        row = json.loads(Path(__file__).with_name("owned-overlap.jsonl").read_text())
+        self.assertEqual(row["scale"], 2)
+        arms = {arm["requestedStepPt"]: arm for arm in row["arms"]}
+        self.assertEqual(len(set(arms[0]["x"])), 1)
+        self.assertTrue(all(count > 1 for count in arms[0]["windowDistinct"]))
+        self.assertEqual(arms[0]["displayDistinct"][1:], [None, None])
+        self.assertEqual(len(set(arms[0.5]["x"])), 2)
+        self.assertEqual(arms[0.5]["moveStatus"], [0, 0, 0])
+        self.assertEqual(arms[1]["x"], list(range(arms[1]["x"][0], arms[1]["x"][0] - 3, -1)))
+        self.assertTrue(all(count > 1 for count in arms[1]["displayDistinct"]))
+
     def test_stack_liveness_requires_distinct_frames_and_verified_spacing(self):
         rows = Path(__file__).with_name("fully-virtual-overlap.jsonl").read_text().splitlines()
         trials = {row["scale"]: row for row in map(json.loads, rows)}
