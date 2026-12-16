@@ -60,6 +60,91 @@ class FixtureDebuggerEvidence(unittest.TestCase):
             self.assertLess(row["nextA"]["ms"], row["enterMs"])
             self.assertLess(row["enterMs"], row["aCompositionEndMs"])
 
+    def test_cross_app_picker_and_ax_coordinates(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "cross-app-picker-ax-followup.jsonl").read_text().splitlines()]
+        picker = [row for row in rows if row["run"] == "cross-app-picker-reboot-visible"]
+        park = {(row["app"], row["rep"]): row for row in picker if row["phase"] == "park"}
+        restore = {(row["app"], row["rep"]): row for row in picker if row["phase"] == "restore"}
+        self.assertEqual(len(park), 5)
+        self.assertEqual(park.keys(), restore.keys())
+        for key, row in park.items():
+            self.assertEqual(row["spaces"], [[1], [22]])
+            self.assertTrue(row["early"])
+            self.assertLess(row["pickerForegroundMs"], row["aEndMs"])
+            self.assertEqual(restore[key]["spaces"], [[22], [1]])
+            self.assertEqual(restore[key]["frame"], row["before"])
+            self.assertFalse(restore[key]["early"])
+
+        electron = [row for row in rows if row["app"] == "Electron"]
+        self.assertEqual([row["frame"] for row in electron if row["phase"] == "restore"], [[760, 140, 640, 520]] * 2)
+        for row in [row for row in electron if row["phase"] == "input"]:
+            self.assertEqual(row["coords"]["content"][1] - row["coords"]["window"][1], 32)
+            self.assertEqual(row["cursorChanges"], 0)
+            self.assertFalse(row["early"])
+            received = {event[1]: event[2:5] for event in row["received"]}
+            if row["operation"] == "scroll":
+                self.assertEqual(received["wheel"][:2], [36, 165])
+            elif row["operation"] == "click":
+                self.assertEqual(received["click"][:2], [36, 165])
+            elif row["operation"] == "drag":
+                self.assertEqual(received["mousedown"], [36, 165, 1])
+                self.assertEqual(received["mouseup"], [162, 201, 0])
+                self.assertEqual(received["mousemove"][2], 0)
+            else:
+                self.assertEqual(received, {})
+
+        safari = [row for row in rows if row["run"] == "cross-app-observer-birth"
+                  and row["app"] == "Safari" and row["phase"] == "input"]
+        self.assertEqual(len(safari), 8)
+        for row in safari:
+            self.assertEqual(row["coords"]["content"], [-1268, 96, 640, 488])
+            self.assertEqual(row["cursorChanges"], 0)
+            self.assertFalse(row["early"])
+            if row["operation"] == "scroll":
+                self.assertIn(["wheel", 36, 165, 0], [event[1:] for event in row["received"]])
+            else:
+                self.assertEqual(row["received"], [])
+
+    def test_finder_pid_tap_order_and_controls(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "cross-app-picker-ax-followup.jsonl").read_text().splitlines()]
+        finder = [row for row in rows if row["app"] == "Finder" and row["phase"] == "input"]
+        self.assertEqual(len(finder), 8)
+        event_types = {"hover": [5] * 5, "click": [1, 2], "scroll": [22], "drag": [5] * 5 + [1] + [6] * 18 + [2]}
+        for row in finder:
+            self.assertEqual([event[1] for event in row["targetTap"]], event_types[row["operation"]])
+            self.assertLess(row["targetTap"][-1][0], row["aEndMs"])
+            self.assertFalse(row["early"])
+            self.assertEqual(row["aFocus"], [])
+
+    def test_observer_birth_can_follow_first_on_screen_sample(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "cross-app-picker-ax-followup.jsonl").read_text().splitlines()]
+        births = [row for row in rows if row["phase"] == "create"]
+        self.assertEqual([(row["app"], row["rep"]) for row in births],
+                         [("Safari", 1), ("Safari", 2), ("Finder", 1), ("Finder", 2)])
+        for row in births:
+            child, = row["children"]
+            notification, move = row["observer"]
+            self.assertEqual(notification[1:], ["notification", child["id"], 0])
+            self.assertEqual(move[1:], ["move-return", child["id"], 0])
+            if row["app"] == "Safari" and row["rep"] == 2:
+                self.assertIsNone(child["firstVisiblePhysical"])
+                self.assertEqual(child["firstVisible"][1][:2], [-1236, 68])
+            else:
+                self.assertLess(child["firstVisiblePhysical"], move[0])
+            self.assertEqual(row["early"], row["app"] == "Finder")
+
+        foreground = [row for row in rows if row["phase"] == "foreground-create"]
+        self.assertEqual([(row["app"], row["rep"]) for row in foreground],
+                         [(app, rep) for app in ("Safari", "TextEdit", "Finder") for rep in (1, 2)])
+        for row in foreground:
+            child, = row["children"]
+            self.assertEqual(child["firstVisiblePhysical"], child["firstVisible"][0])
+            self.assertEqual(child["firstVisible"][2], [1])
+            self.assertEqual(len(row["front"]), 2 if row["app"] == "Finder" else 1)
+
     def test_native_canvas_ablation(self):
         rows = [json.loads(line) for line in Path(__file__).with_name(
             "chrome-canvas-native-ablation.jsonl").read_text().splitlines()]

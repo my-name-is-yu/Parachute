@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Carbon
 import CoreMedia
 import ScreenCaptureKit
@@ -9,6 +10,47 @@ private func emit(_ row: [String: Any]) {
     let data = try! JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
     print(String(decoding: data, as: UTF8.self))
     fflush(stdout)
+}
+
+private func attribute(_ element: AXUIElement, _ name: CFString) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, name, &value) == .success else { return nil }
+    return value
+}
+
+private func contentFrame(pid: pid_t, id: CGWindowID, frame: CGRect) -> CGRect? {
+    typealias WindowID = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+    guard let symbol = dlsym(dlopen(nil, RTLD_LAZY), "_AXUIElementGetWindow") else { return nil }
+    let windowID = unsafeBitCast(symbol, to: WindowID.self)
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.5)
+    func children(_ element: AXUIElement, _ name: CFString = kAXChildrenAttribute as CFString) -> [AXUIElement] {
+        attribute(element, name) as? [AXUIElement] ?? []
+    }
+    guard let window = children(app, kAXWindowsAttribute as CFString).first(where: { candidate in
+        var candidateID: CGWindowID = 0
+        return windowID(candidate, &candidateID) == .success && candidateID == id
+    }) else { return nil }
+    func bounds(_ element: AXUIElement) -> CGRect? {
+        guard let p = attribute(element, kAXPositionAttribute as CFString), CFGetTypeID(p) == AXValueGetTypeID(),
+              let s = attribute(element, kAXSizeAttribute as CFString), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(p as! AXValue, .cgPoint, &point),
+              AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
+        let rect = CGRect(origin: point, size: size)
+        return !rect.isEmpty && frame.contains(rect) ? rect : nil
+    }
+    func webAreas(_ element: AXUIElement, viewport: CGRect?, depth: Int) -> [CGRect] {
+        let role = attribute(element, kAXRoleAttribute as CFString) as? String
+        if role == "AXWebArea" {
+            return (viewport ?? bounds(element)).map { [$0] } ?? []
+        }
+        let viewport = role == (kAXScrollAreaRole as String) ? bounds(element) ?? viewport : viewport
+        return depth > 0 ? children(element).flatMap { webAreas($0, viewport: viewport, depth: depth - 1) } : []
+    }
+    let areas = webAreas(window, viewport: nil, depth: 10)
+    return areas.count == 1 ? areas[0] : nil
 }
 
 private final class FrameOutput: NSObject, SCStreamOutput {
@@ -68,12 +110,22 @@ private final class FrameOutput: NSObject, SCStreamOutput {
             guard (4...5).contains(args.count),
                   ["baseline", "move-only", "drag-only", "down-only", "click-only", "scroll-only",
                    "no-handler", "pid", "psn", "command-down"].contains(variant),
-                  let inset = Double(args[3]), inset >= 0, inset <= 150,
                   let library = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
                   let postSymbol = dlsym(library, "SLEventPostToPid"),
                   let locateSymbol = dlsym(library, "CGEventSetWindowLocation"),
                   let stampSymbol = dlsym(library, "SLEventSetIntegerValueField"),
                   let source = CGEventSource(stateID: .privateState) else { exit(4) }
+            let content: CGRect
+            if args[3] == "ax-content", let measured = contentFrame(pid: pid, id: id, frame: frame) {
+                content = measured
+            } else if let inset = Double(args[3]), inset >= 0, inset <= 150 {
+                content = CGRect(x: frame.minX, y: frame.minY + inset,
+                                 width: frame.width, height: frame.height - inset)
+            } else {
+                exit(4)
+            }
+            emit(["kind": "native-coordinates", "window": [frame.minX, frame.minY, frame.width, frame.height],
+                  "content": [content.minX, content.minY, content.width, content.height]])
             typealias Post = @convention(c) (pid_t, CGEvent) -> Void
             typealias Locate = @convention(c) (CGEvent, Double, Double) -> Void
             typealias Stamp = @convention(c) (CGEvent, UInt32, Int64) -> Void
@@ -102,9 +154,9 @@ private final class FrameOutput: NSObject, SCStreamOutput {
             if variant == "click-only" { path = [(.leftMouseDown, 36, 165), (.leftMouseUp, 36, 165)] }
             if variant == "scroll-only" { path = [(.scrollWheel, 36, 165)] }
             for (type, x, y) in path {
-                let local = CGPoint(x: Double(x), y: Double(y) + inset)
-                let global = CGPoint(x: frame.minX + local.x, y: frame.minY + local.y)
-                guard frame.contains(global) else { exit(5) }
+                let global = CGPoint(x: content.minX + Double(x), y: content.minY + Double(y))
+                guard content.contains(global) else { exit(5) }
+                let local = CGPoint(x: global.x - frame.minX, y: global.y - frame.minY)
                 let built = type == .scrollWheel
                     ? CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1, wheel1: -180, wheel2: 0, wheel3: 0)
                     : CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: global, mouseButton: .left)
