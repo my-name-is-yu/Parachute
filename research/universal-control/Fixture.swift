@@ -13,8 +13,9 @@ func emit(_ event: String, _ fields: [String: Any] = [:]) {
 
 final class MarkedEditor: NSTextView {
     override func keyDown(with event: NSEvent) {
-        if ProbeApplication.activeProbe == 3 {
-            emit("human-key", ["hadMark": hasMarkedText(), "wid": window?.windowNumber ?? 0])
+        if ProbeApplication.activeProbe != nil {
+            emit("human-key", ["hadMark": hasMarkedText(), "wid": event.windowNumber,
+                               "receiver": window?.windowNumber ?? 0, "characters": event.characters ?? ""])
         }
         super.keyDown(with: event)
     }
@@ -73,6 +74,9 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
                 case "pid-session\n": self.pidEvents(1)
                 case "pid-private\n": self.pidEvents(2)
                 case "pid-key\n": self.pidEvents(3)
+                case "skylight-key\n": self.pidEvents(5)
+                case "skylight-focus-key\n": self.pidEvents(6)
+                case "skylight-mouse\n": self.pidEvents(7)
                 default: break
                 }
             }
@@ -108,7 +112,7 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         field.frame = CGRect(x: 24, y: 80, width: 240, height: 26)
         view.addSubview(field)
         if CommandLine.arguments.contains("eventprobe") {
-            let probeEditor = NSTextView(frame: CGRect(x: 24, y: 108, width: 240, height: 22))
+            let probeEditor = ProbeEditor(frame: CGRect(x: 24, y: 108, width: 240, height: 22))
             probeEditor.string = "seed"
             view.addSubview(probeEditor)
             target?.makeFirstResponder(probeEditor)
@@ -176,14 +180,16 @@ final class TrackingView: NSView {
     override func mouseDown(with event: NSEvent) { localHeld = true }
     override func mouseUp(with event: NSEvent) { localHeld = false }
     override func mouseDragged(with event: NSEvent) {
-        let globalHeld = NSEvent.pressedMouseButtons & 1 != 0
+        let buttons = NSEvent.pressedMouseButtons
+        let globalHeld = buttons & 1 != 0
         let painted = usesGlobalState ? globalHeld : localHeld
         if painted {
             points.append(convert(event.locationInWindow, from: nil))
             needsDisplay = true
         }
         emit("scoped-drag", ["policy": usesGlobalState ? "global" : "local",
-                             "globalHeld": globalHeld, "painted": painted, "wid": event.windowNumber])
+                             "globalHeld": globalHeld, "pressedMouseButtons": buttons,
+                             "painted": painted, "wid": event.windowNumber])
     }
 
     override func draw(_ dirtyRect: NSRect) {

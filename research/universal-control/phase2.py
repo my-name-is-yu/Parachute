@@ -11,8 +11,8 @@ from harness import (WORK, capture, continuity, emit, engine, find_node,
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 
-def state(output):
-    for command in ["scoped-text", "pid-session", "pid-private", "pid-key"]:
+def state(output, commands):
+    for command in commands:
         log = output / f"{command}.jsonl"
         with human_fixture(log, "eventprobe") as (proc, ready, marked):
             if not ready or not marked:
@@ -195,13 +195,15 @@ def chrome_startup(output):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
-    parser.add_argument("mode", choices=["state", "browser", "automation", "chrome-startup"])
+    parser.add_argument("mode", choices=["state", "skylight", "browser", "automation", "chrome-startup"])
     parser.add_argument("parameters", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir()
     if args.mode == "state":
-        state(output)
+        state(output, ["scoped-text", "pid-session", "pid-private", "pid-key"])
+    elif args.mode == "skylight":
+        state(output, ["skylight-key", "skylight-focus-key", "skylight-mouse"])
     elif args.mode == "browser":
         owner, *command = args.parameters
         browser(output, owner, command)
