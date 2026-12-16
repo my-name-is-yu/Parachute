@@ -140,11 +140,43 @@ Safari のインストール済み再試験ではパーク前にメニューを�
 
 Safari の併載候補は、インストール後の試験で窓を選択できず 2 回の E2E 条件を満たさなかったため、同梱していない。生ログ: `safari-route-installed-{1,2,3}.log`。
 
+### Chrome 159：JavaScript Apple Events なしの対照
+
+- **空タブ → NTP ショートカットを AXPress:** 合成プロファイルに登録した URL が新タブで開いたが、B がキー外観を要求し、A は Return 前に blur・確定（1 回）。[NTP のタイル](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/ui/webui/resources/cr_components/most_visited/most_visited.ts) はアンカーの既定遷移を止め、[MostVisitedHandler](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/chrome/browser/ui/webui/cr_components/most_visited/most_visited_handler.cc) に渡す。そこから `CreateBrowserInitiated` → `WebContents::OpenURL` → 前節の delegate の `kShowWindow` に至る。見た目がページ内のリンクでも、通常の `_self` アンカーとは異なる。
+- **未選択の B タブにある `_blank` リンク:** 選択中の NTP は取得できたが、未選択ページのリンクは窓の AX ツリーに現れず、押下できなかった（1 回、A は Return で確定）。押下できたという仮定でも、[Blink の新規フレーム分岐](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/third_party/blink/renderer/core/page/frame_tree.cc) から新規タブ用の [`AddNewContents`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc) に入る通常経路は `kShowWindow` を渡す。非選択だけでこの指定が消える根拠は見つからなかった。この試行では新規タブ分岐自体は実行されていない。
+- **拡張なしの `_self` ブリッジ:** 既にブリッジページを読み込んだ予備窓／タブなら、協調ページのリンクから任意の HTTP(S) 候補に同一フレームで遷移する設計は可能。前節は既存ページのリンクでのみ動作確認した。新規の空タブにブリッジをロードする問題、ページを変更できない場合、純正クライアントの操作の自動置換は別であり、一般的なバックグラウンド開放経路としては未成立。
+- **拡張の対照:** [`tabs.create`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/chrome/browser/extensions/api/tabs/tabs_api.cc) は対象の既存窓を選び、[`OpenTabHelper`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/chrome/browser/extensions/open_tab_helper.cc) が `kNewBackgroundTab`、`user_gesture=false`、`ADD_ACTIVE` なしで `Navigate` を直接呼ぶ。既存窓を対象にするため `kShowWindow` に切り替わる新規窓条件には入らない。対して `tabs.update({url})` は対象タブの `NavigationController::LoadURLWithParams` を直接呼び、拡張 origin で `is_renderer_initiated=true` を設定する。Apple Events `set URL` が呼ぶ WebContents delegate を通らない。どちらも今回の never-key B で成功（各 1 回）：対象は非選択のまま URL を読み込み、B のキー外観要求と A の blur はなく、A は Return で確定した。別の `tabs.update` は準備の Apple Events が B をキー化したため、操作自体は成功したが never-key の有効試行から除外した。CDP と拡張は対照に限り、同じ経路に入る設定不要の外部トリガーは見つかっていない。生ログ: `extension-update-clean.log`。
+- **新規ウィンドウ:** [`windows.create({focused:false})`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/chrome/browser/extensions/api/tabs/windows_api.cc) は作成前に `initial_bounds` を渡し、作成後は `ShowInactive()`。以前の試行では非アクティブ化に成功したが、仮想座標が指定どおりにならなかった。Chrome の [Apple Events `make new window`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/chrome/browser/ui/cocoa/applescript/window_applescript.mm) はラッパー初期化中にタブを作り `Show()` を呼ぶ。CDP の配置指定も `Navigate` 後の `SetBounds`。仮想座標への初期配置と非アクティブ表示の両方を満たす標準の外部トリガーは見つかっていない。
+
+JavaScript Apple Events を使う試験経路は上級者向けの明示的な選択に留める。通常のパーク・復元にこの設定は要らない。生ログ: `chrome-no-js.log`、`no-js-and-native-controls.log`。
+
+### Safari／TextEdit：書類作成時の位置と画素を別に測る
+
+どちらもインストール済みアプリの `sdef`（TextEdit は既存の script suite から生成）で `bounds` は `window` の属性であり、`document` の属性ではない。Safari は `make new document with properties {URL:…, bounds:…}` を `-1700` で拒否し、新規窓なし。TextEdit は `{bounds:…}` を含む作成要求を受理したが、最初の onscreen サンプルから 64/64 で物理画面と交差。各 1 回とも A は Return まで変換を維持。閉じた実装であり、これらの結果から別の作成フックが原理的に不可能とは言えない。
+
+Safari の製品候補は再インストールしてから 3 回試行した。1 回はパークできたが操作メニューを開けず、残りはパークのメニュー操作で止まった。タブ開放を送れた試行は 0。Safari は引き続き同梱せず、Chrome 専用の試験版に戻した。生ログ: `safari-retry-installed-{1,2,3}.log`。
+
+物理 1600 px 画面に、幅 622 px の Safari の点滅窓を左端 x=1492 で意図的に出すと、見えている幅は 108 px で、SCStream の complete フレーム 32 枚に各 777 個のマーカーサンプルを検出した。パーク済みの同アプリ起点窓を残して新規作成した観測は次のとおり（各 1 回）。
+
+| 対象 | 最初のサンプルからの物理矩形交差 | SCStream complete / idle | 閾値を超えた画素フレーム |
+|---|---:|---:|---:|
+| Safari：点滅する fixture 文書 | 0/76 | 34 / 8 | 0 |
+| TextEdit：着色済み RTF を開く | 0/92 | 28 / 14 | 計測不能。物理側に表示した同じ RTF も旧閾値では検出できなかった。 |
+
+両方とも最初の窓リスト観測ですでに仮想側で、生成直後の移動の有無は分からない。Safari も 60 Hz 換算の提示時刻に約 7 フレーム間隔の空きがあり、ページの描画開始も窓生成と同時ではないため、検出 0 を露出ゼロとは判定しない。TextEdit の閾値を変えた再試行は、起点窓をパークするメニューで止まった。新規空書類ではなくマーカー入り RTF のオープンを使った。生ログと画像: `partial-marker-autopark-2.log`、`partial-marker-textedit*.log` が示す試行ディレクトリ。
+
 ## 純正クライアントの利用可否
 
 VM は arm64、macOS 26.6.2。アプリ一覧・Spotlight に ChatGPT.app / Codex.app なし、PATH とグローバル npm に Codex CLI なし。公式デスクトップの DMG URL は HTTP 200（ダウンロード応答まで確認。未インストール）。[Skydive の提供条件](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac)は、Mac 版 ChatGPT に対象の Pro プランまたは Business Premium でサインインすること（地域条件あり）。[Codex のネイティブ Computer Use](https://openai.com/index/codex-for-almost-everything/) も ChatGPT ログインを案内しており、対象機能が有効なアカウント／ワークスペースと macOS の通常権限が必要。**Skydive、Codex Computer Use はどちらも操作試験未実施**。CLI で API キー認証が使えても、純正デスクトップのネイティブ配送経路を使える証拠はない。
 
 [Responses API の computer tool](https://developers.openai.com/api/docs/guides/tools-computer-use) は、対応モデルへのアクセスがある API プロジェクト鍵で画像を返し、モデルが返す構造化アクションを PoC ソケットへ変換する代替実験に使える。入力を送るのは依然 Parachute 側なので純正クライアントの互換性試験にはならない。ログイン、API 呼び出し、権限変更は行っていない。
+
+| 純正クライアント | 観測・入力についての資料 | Parachute から差し替えられるか |
+|---|---|---|
+| Skydive | [公式発表](https://openai.com/index/meet-skydive/) はデスクトップ全体のライブ映像を明記。[ヘルプ](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac) は Screen Recording、別の操作権限と独自カーソルを案内するが、CGEvent／AX の選択、送信先 PID、仮想ディスプレイ限定の設定は説明していない。 | 仮想ディスプレイが映像に含まれることと、人間の画面が含まれないことは別。Parachute の個別窓キャプチャへ切り替える公開の接続点は確認できなかった。 |
+| Codex Computer Use | [公式案内](https://developers.openai.com/codex/app/computer-use) は macOS の対象アプリ操作と Screen Recording／Accessibility を記載。[外部解析](https://github.com/hqhq1025/codex-computer-use-lab/tree/15effbd) はアプリ対象の取得、AX ツリー・窓画像、要素と座標入力を区別し、PID 宛て配送を報告する。由来・対象バージョンの限界があり、Skydive の証拠ではない。[公開 Codex リポジトリ上の報告](https://github.com/openai/codex/issues/20851) は署名済みの別ヘルパーを記載しており、CLI の公開ソースでネイティブ配送経路を確認したわけではない。 | 対象アプリの窓としてパーク済み B を発見できれば、既存の背景 AX が働く可能性はある。同一 PID の A/B で窓・Space を正しく限定できるか、座標フォールバックが前面化しないかは未検証。 |
+
+OS の公開イベントタップで観測できるのはそのタップを通るイベントであり、任意のプロセス間 AX `AXPress` やアプリ内部の `Show()` を置換する API ではない。座標の再配送だけではリンクの意味や新規タブの意図も分からない。Parachute の `Prch/OTab` や AX 代理パネルは明示的に呼ぶ場合の選択肢で、純正クライアントが元のタブやリンクを操作したときの透過的な置換ではない。次の実機対照は両クライアント別々に、B の発見、A の映像の除外、AX／座標時の focus と IME を独立に採点する。
 
 ## 別 PID と日常の環境
 
