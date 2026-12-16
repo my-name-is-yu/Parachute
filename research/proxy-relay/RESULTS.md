@@ -365,3 +365,25 @@ B started fully covered by A. One loopback browser socket carried B's flattened 
 | `cdp-ws-catalog-middle` | CDP middle-click opened the link in B's window: `Browser.getWindowForTarget` returned 940350751 for both targets. Stage chain reached 3/3; inactive status was not verified. | **Failed isolation.** B rose ahead of A, focus changed, and A's marked text committed before deliberate Return. Normal mode does not dispatch this link gesture. |
 
 Stable stages pair independent DOM effects with new screencast hashes, matching proxy hashes, and changed external screenshots with stable expected pixels. See each directory's `result.json`, `stages.json`, `relay.log`, `page.jsonl`, `watch.log` and `proxy-{before,after}.png`. Screenshot fallback is implemented; screencast supplied the matched frames above. The extension catalog regression (`cdp-extension-ws-regression`) reached 3/3 with no sampled A change, without marked IME. Physical Mac behavior and native relay reconnect were not tested; reconnect approval behavior was measured by the separate protocol probe above.
+
+### New-tab isolation and practical workflow (normal Chrome 159.0.8154.59, VM)
+
+In `.work/ws-new-tab-matrix/`, A held marked `か` before each case. The protocol probe checked the new target's window ID and sampled page focus/visibility; the independent watcher checked A's focus, cursor and ordering. The initially measured destination was a fixture URL that returned 404; the window results are observations of target creation and placement, not of destination usability. The practical run below verifies a working destination.
+
+| Strategy | Destination | A focus / marked text / original window order |
+|---|---|---|
+| `window.open` with user gesture and `noopener` | B, focused destination | A lost focus in samples, committed early, and window order changed |
+| `Target.createTarget` with `newWindow:true,background:true`, then virtual-display placement | Separate inactive window, outside A/B | No sampled A focus change or early commit; original order unchanged |
+| CDP middle-click and Cmd-click | B, hidden destination | Both lost A focus in samples, committed early, and changed window order |
+| Middle-click and Cmd-click with CDP focus emulation | B, hidden destination | Same interference in both cases |
+| Prior inactive-tab `ax-link` experiment from `concurrent-window-control` | B, focused destination | A lost focus in samples, committed early, and window order changed |
+
+Chromium's mouse injection calls `widget_host_->Focus()` before forwarding the event; Blink focus emulation did not remove the measured interference. The ordinary WebSocket relay instead requests a separate inactive window with virtual-display bounds at creation, verifies the actual bounds and window ID, and switches the proxy's flattened session on the original approved socket. It does not use the prior AX path in production. The new window adds a stack entry on the virtual display; that is not an A/B reorder.
+
+| Trial under `.work/` | Staged result | A during workload |
+|---|---|---|
+| `ws-controls-marked-final` | Status 0, 3/3 ready; alert accepted, confirm canceled; DOM → external screenshot 313–536 ms | Marked text preserved; A/B order and frames unchanged despite temporary dialog windows |
+| `ws-practical` | Status 7, 2/7 ready; new window placed and proxy attached, but the server rejected the destination query (404). No submit attempted. | Marked text preserved; A/B unchanged |
+| `ws-practical-fixed` | Status 0, 7/7 ready; separate window 629963144 on display 41, then search/result/form/submit workflow completed. DOM → external screenshot 149–420 ms. One injected unknown Return, one independent submit, no replay. | B started covered; A retained marked text until deliberate Return. No sampled A focus, cursor, or A/B order/geometry change. |
+
+The older marked-controls timeout occurred after the radio was verified, before dialog completion and the final marker. Its logs do not identify whether opening or handling the dialog stalled. The passing executor explicitly acknowledged both dialog operations; reselecting Hiragana and composing manually addressed a separate marked-text setup failure. The practical run used the same manual IME fallback. See the per-run DOM, relay, watch and stage logs plus the final proxy screenshots. The practical test's submit evidence is fixture-local, not a guarantee that arbitrary sites offer a reliable readback. Physical-Mac behavior remains unverified.

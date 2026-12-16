@@ -121,7 +121,8 @@ static NSArray *PixelButton(CGImageRef image, NSUInteger stage, uint64_t *digest
     if (!ctx) return @[];
     CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), image);
     const uint8_t *bytes = CGBitmapContextGetData(ctx);
-    const uint8_t colors[][3] = {{224, 24, 166}, {24, 190, 76}, {24, 122, 232}, {245, 142, 27}};
+    const uint8_t colors[][3] = {{224, 24, 166}, {24, 190, 76}, {24, 122, 232}, {245, 142, 27},
+        {104, 39, 184}, {24, 174, 178}, {184, 50, 64}, {117, 142, 21}};
     size_t n = 0, xs = 0, ys = 0, minX = w, minY = h, maxX = 0, maxY = 0;
     uint64_t hash = 14695981039346656037ULL;
     for (size_t y = 0; y < h; ++y) for (size_t x = 0; x < w; ++x) {
@@ -259,7 +260,8 @@ static void PixelStep(SCContentFilter *filter, SCStreamConfiguration *config, CG
         uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         Output(@{@"stage": @"pixel", @"step": @(stage), @"point": @[@(point.x), @(point.y)],
                  @"pixels": hit[2], @"t": @(t), @"posted": @(posted)});
-        if (stage == 3) exit(0);
+        BOOL practical = typingStep == -4;
+        if (stage == (practical ? 7 : 3)) exit(0);
         if (FrontPID() != front) { Output(@{@"stage": @"front changed"}); exit(8); }
         const char *warpGate = getenv("PARACHUTE_WARP_HUMAN_GATE");
         if (warpGate && [route hasPrefix:@"warp-"]) {
@@ -315,7 +317,7 @@ static void PixelStep(SCContentFilter *filter, SCStreamConfiguration *config, CG
             CGEventRef event = CGEventCreateMouseEvent(NULL, i ? kCGEventLeftMouseUp : kCGEventLeftMouseDown,
                                                        point, kCGMouseButtonLeft);
             if (!event) exit(8);
-            if (stage == 2 && typingStep == -3) CGEventSetFlags(event, kCGEventFlagMaskCommand);
+            if (stage == 2 && (typingStep == -3 || practical)) CGEventSetFlags(event, kCGEventFlagMaskCommand);
             CGEventSetIntegerValueField(event, kCGMouseEventClickState, 1);
             if (i) mouseUp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             PixelPost(route, pid, event);
@@ -332,7 +334,16 @@ static void PixelStep(SCContentFilter *filter, SCStreamConfiguration *config, CG
             Output(@{@"stage": @"cursor-restore", @"step": @(stage), @"called": @(atClick),
                      @"status": @(restored), @"mouseUp": @(mouseUp), @"t": @(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))});
         }
-        if (typingStep == -2) {
+        if (practical && (stage == 0 || stage == 3 || stage == 4 || stage == 6)) {
+            usleep(150000);
+            if (FrontPID() != front) exit(8);
+            if (stage == 4) {
+                PixelKey(route, pid, kVK_Tab, 0);
+                PixelKey(route, pid, kVK_ANSI_T, 0);
+            } else {
+                PixelKey(route, pid, stage == 6 ? kVK_Return : kVK_ANSI_7, 0);
+            }
+        } else if (typingStep == -2) {
             usleep(180000);
             if (FrontPID() != front) exit(8);
             if (stage == 0) {
@@ -380,11 +391,11 @@ int main(int argc, const char **argv) {
         BOOL metrics = route && !strcmp(argv[3], "--pixels-metrics");
         CGWindowID targetID = argc >= 6 && metrics ? (CGWindowID)strtoul(argv[5], NULL, 10) : 0;
         NSInteger typingStep = argc == 7 ? (!strcmp(argv[6], "controls") ? -2 :
-            !strcmp(argv[6], "catalog-link") ? -3 : atoi(argv[6])) : -1;
+            !strcmp(argv[6], "catalog-link") ? -3 : !strcmp(argv[6], "practical") ? -4 : atoi(argv[6])) : -1;
         BOOL intercept = [route hasPrefix:@"intercept-"];
         if ((argc >= 6 && !targetID) ||
             (argc == 7 && ((![route isEqual:@"pid"] && !intercept) ||
-             (typingStep == -2 || typingStep == -3 ? ![route isEqual:@"pid"] :
+             (typingStep == -2 || typingStep == -3 || typingStep == -4 ? ![route isEqual:@"pid"] :
               typingStep < 0 || typingStep > 2)))) return 2;
         BOOL listing = argc == 3;
         if (route && ((!metrics && strcmp(argv[3], "--pixels")) ||

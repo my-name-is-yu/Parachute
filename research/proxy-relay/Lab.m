@@ -467,7 +467,7 @@ int main(int argc, const char **argv) {
         NSArray *flags = genericLaunch ? [args subarrayWithRange:NSMakeRange(3, args.count - 3)] : @[];
         NSString *pairingFile = nil;
         NSString *cdpPortFile = nil, *cdpTargetURL = nil;
-        CGDirectDisplayID reuseDisplay = 0;
+        CGDirectDisplayID reuseDisplay = 0, cdpTabDisplay = 0;
         for (NSString *flag in flags) {
             if ([flag hasPrefix:@"--cdp-port-file="]) {
                 if (cdpPortFile) return 2;
@@ -478,6 +478,13 @@ int main(int argc, const char **argv) {
             if ([flag hasPrefix:@"--cdp-target-url="]) {
                 if (cdpTargetURL) return 2;
                 cdpTargetURL = [flag substringFromIndex:@"--cdp-target-url=".length];
+                continue;
+            }
+            if ([flag hasPrefix:@"--cdp-tab-display="]) {
+                NSString *value = [flag substringFromIndex:@"--cdp-tab-display=".length];
+                long long display = value.longLongValue;
+                if (cdpTabDisplay || display < 1 || display > UINT32_MAX || ![value isEqual:[@(display) stringValue]]) return 2;
+                cdpTabDisplay = (CGDirectDisplayID)display;
                 continue;
             }
             if ([flag hasPrefix:@"--cdp-pairing="]) {
@@ -498,14 +505,17 @@ int main(int argc, const char **argv) {
                     @"--chrome-ax-manual", @"--chrome-ax-enhanced", @"--chrome-zero-height-scroll",
                     @"--key-diagnostics", @"--video-freshness", @"--restore-cursor", @"--ax-text-proxy",
                     @"--intent-trace", @"--edit-intents", @"--chrome-cdp", @"--chrome-cdp-ws", @"--cdp-ws-test-link",
+                    @"--cdp-ws-test-submit-timeout",
                     @"--tap-redelivery",
                     @"--agent-cursor-warp", @"--agent-cursor-warp-hid"] containsObject:flag]) return 2;
         }
         BOOL chromeCDP = [flags containsObject:@"--chrome-cdp"];
         BOOL chromeWS = [flags containsObject:@"--chrome-cdp-ws"];
         BOOL wsTestLink = [flags containsObject:@"--cdp-ws-test-link"];
+        BOOL testSubmitTimeout = [flags containsObject:@"--cdp-ws-test-submit-timeout"];
         if (chromeCDP != (pairingFile != nil) || chromeWS != (cdpPortFile != nil) || chromeWS != (cdpTargetURL != nil) ||
-            (wsTestLink && !chromeWS) || (chromeCDP && chromeWS) ||
+            ((wsTestLink || cdpTabDisplay || testSubmitTimeout) && !chromeWS) || (chromeCDP && chromeWS) ||
+            (wsTestLink && testSubmitTimeout) ||
             ((chromeCDP || chromeWS) && [flags containsObject:@"--ax-text-proxy"])) return 2;
         id<CDPVideoRelay> cdp = chromeCDP ? [[CDPRelay alloc] initWithPairing:pairingFile] :
             chromeWS ? [[CDPWebSocketRelay alloc] initWithPortFile:cdpPortFile targetURL:cdpTargetURL testLink:wsTestLink] : nil;
@@ -541,6 +551,13 @@ int main(int argc, const char **argv) {
         CGDirectDisplayID displayID = display ? WorkspaceDisplayID(display) : reuseDisplay;
         if (reuseDisplay && (CGDisplayVendorNumber(reuseDisplay) != 0x5052 ||
                              CGDisplayModelNumber(reuseDisplay) != 0x50)) return 3;
+        if (cdpTabDisplay && (CGDisplayVendorNumber(cdpTabDisplay) != 0x5052 ||
+                              CGDisplayModelNumber(cdpTabDisplay) != 0x50)) return 3;
+        if (chromeWS) {
+            CDPWebSocketRelay *ws = (CDPWebSocketRelay *)cdp;
+            ws.tabDisplay = cdpTabDisplay ?: displayID;
+            ws.testSubmitTimeout = testSubmitTimeout;
+        }
         NSScreen *screen = virtual ? nil : NSScreen.mainScreen;
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
         while (virtual && displayID && !(screen = WorkspaceScreen(displayID)) && deadline.timeIntervalSinceNow > 0) {

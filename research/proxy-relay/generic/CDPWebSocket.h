@@ -25,10 +25,12 @@ static NSString *CDPApprovalDeferral(void) {
 @property(nonatomic, readonly) NSImage *frame;
 @property(nonatomic, copy) void (^frameChanged)(void);
 - (instancetype)initWithPortFile:(NSString *)path targetURL:(NSString *)url testLink:(BOOL)testLink;
+@property(nonatomic) CGDirectDisplayID tabDisplay;
+@property(nonatomic) BOOL testSubmitTimeout;
 @end
 
 @implementation CDPWebSocketRelay {
-    NSString *_portFile, *_targetURL, *_deferral, *_pageSession, *_target, *_openingURL;
+    NSString *_portFile, *_targetURL, *_deferral, *_pageSession, *_target, *_browserContext, *_openingURL, *_pendingLink;
     NSURLSession *_session;
     NSURLSessionWebSocketTask *_socket;
     NSMutableDictionary<NSNumber *, CDPReply> *_pending;
@@ -199,10 +201,12 @@ static NSString *CDPApprovalDeferral(void) {
         NSMutableArray *matches = [NSMutableArray array];
         for (NSDictionary *info in result[@"targetInfos"]) {
             if ([info[@"type"] isEqual:@"page"] && [info[@"url"] isEqual:self->_targetURL])
-                [matches addObject:info[@"targetId"]];
+                [matches addObject:info];
         }
         if (matches.count != 1) { [self stop:@"target-not-unique"]; return; }
-        self->_target = matches.firstObject;
+        NSDictionary *target = matches.firstObject;
+        self->_target = target[@"targetId"];
+        self->_browserContext = target[@"browserContextId"];
         [self command:@"Browser.getWindowForTarget" params:@{@"targetId": self->_target} session:nil
                 reply:^(NSDictionary *window) {
             NSDictionary *b = window[@"bounds"];
@@ -225,7 +229,7 @@ static NSString *CDPApprovalDeferral(void) {
                 [self page:@"Page.enable" params:nil reply:^(NSDictionary *enabled) {
                     if (!enabled) { [self stop:@"page-unavailable"]; return; }
                     [self page:@"Page.startScreencast" params:@{@"format": @"png"} reply:nil];
-                    [self capture];
+                    [self capture:self->_pageSession];
                 }];
             }];
         }];
@@ -254,12 +258,68 @@ static NSString *CDPApprovalDeferral(void) {
     }];
 }
 
-- (void)capture {
-    if (!_socket) return;
+- (void)openLink:(NSString *)url reply:(CDPReply)reply {
+    CGDirectDisplayID display = self.tabDisplay;
+    CGRect workspace = CGDisplayBounds(display);
+    if (!display || !CGDisplayIsActive(display) || CGDisplayIsMain(display) ||
+        CGDisplayIsInMirrorSet(display) || CGRectIsEmpty(workspace)) {
+        Log(@"cdp-ws-link-refused", @{@"reason": @"workspace-display-unavailable"});
+        reply(nil);
+        return;
+    }
+    CGRect requested = CGRectInset(workspace, 30, 35);
+    NSNumber *sourceWindow = _windowID;
+    NSMutableDictionary *parameters = [@{@"url": url, @"newWindow": @YES, @"background": @YES,
+        @"left": @((NSInteger)requested.origin.x), @"top": @((NSInteger)requested.origin.y),
+        @"width": @((NSInteger)requested.size.width), @"height": @((NSInteger)requested.size.height)} mutableCopy];
+    if (_browserContext.length) parameters[@"browserContextId"] = _browserContext;
+    [self command:@"Target.createTarget" params:parameters session:nil reply:^(NSDictionary *created) {
+        NSString *target = created[@"targetId"];
+        if (!target) { reply(nil); return; }
+        [self command:@"Browser.getWindowForTarget" params:@{@"targetId": target} session:nil reply:^(NSDictionary *window) {
+            NSNumber *windowID = window[@"windowId"];
+            NSDictionary *bounds = window[@"bounds"];
+            CGRect actual = CGRectMake([bounds[@"left"] doubleValue], [bounds[@"top"] doubleValue],
+                [bounds[@"width"] doubleValue], [bounds[@"height"] doubleValue]);
+            BOOL placed = windowID && ![sourceWindow isEqual:windowID] && !CGRectIsEmpty(actual) &&
+                CGRectContainsRect(CGDisplayBounds(display), actual) && CGDisplayIsActive(display);
+            Log(@"cdp-ws-virtual-tab", @{@"windowId": windowID ?: NSNull.null, @"sourceWindowId": sourceWindow,
+                @"display": @(display), @"placed": @(placed), @"bounds": bounds ?: @{}});
+            if (!placed) {
+                [self command:@"Target.closeTarget" params:@{@"targetId": target} session:nil reply:nil];
+                reply(nil);
+                return;
+            }
+            [self attachPage:target reply:^(NSDictionary *attached) {
+                NSString *session = attached[@"sessionId"];
+                if (!session) { reply(nil); return; }
+                [self command:@"Page.enable" params:nil session:session reply:^(NSDictionary *enabled) {
+                    if (!enabled) { reply(nil); return; }
+                    [self page:@"Page.stopScreencast" params:nil reply:nil];
+                    self->_pageSession = session;
+                    self->_target = target;
+                    self->_windowID = windowID;
+                    self->_lastImage = nil;
+                    self->_lastScreencast = nil;
+                    self->_lastCastChange = 0;
+                    self->_frame = nil;
+                    [self->_input removeAllObjects];
+                    Log(@"cdp-ws-target-switched", @{@"windowId": windowID});
+                    [self page:@"Page.startScreencast" params:@{@"format": @"png"} reply:nil];
+                    [self capture:session];
+                    reply(enabled);
+                }];
+            }];
+        }];
+    }];
+}
+
+- (void)capture:(NSString *)session {
+    if (!_socket || ![_pageSession isEqual:session]) return;
     __weak CDPWebSocketRelay *weak = self;
     void (^schedule)(void) = ^{
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 350 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-            [weak capture];
+            [weak capture:session];
         });
     };
     if (_dialogType || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - _lastCastChange < 350 * NSEC_PER_MSEC) {
@@ -267,8 +327,11 @@ static NSString *CDPApprovalDeferral(void) {
         return;
     }
     [self page:@"Page.captureScreenshot" params:@{@"format": @"png", @"fromSurface": @YES} reply:^(NSDictionary *result) {
-        [weak showImage:result[@"data"] source:@"cdp-screenshot"];
-        schedule();
+        CDPWebSocketRelay *relay = weak;
+        if (relay && [relay->_pageSession isEqual:session]) {
+            [relay showImage:result[@"data"] source:@"cdp-screenshot"];
+            schedule();
+        }
     }];
 }
 
@@ -353,6 +416,14 @@ static NSString *CDPApprovalDeferral(void) {
                 @"deltaY": @(intent.scrollDelta)}];
         } else {
             BOOL down = intent.kind == RelayPointerDown;
+            if (down) self->_pendingLink = nil;
+            if (!down && self->_pendingLink) {
+                NSString *link = self->_pendingLink;
+                self->_pendingLink = nil;
+                if (intent.kind == RelayClick) [self openLink:link reply:reply];
+                else reply(@{});
+                return;
+            }
             if (!down && !self->_mouseHeld) { reply(@{}); return; }
             if (down && modifiers == 4) {
                 NSString *lookup = [NSString stringWithFormat:
@@ -365,7 +436,7 @@ static NSString *CDPApprovalDeferral(void) {
                         ([href hasPrefix:@"https://"] || [href hasPrefix:@"http://"]);
                     if (link && !self->_testLink) {
                         self->_mouseHeld = NO;
-                        Log(@"cdp-ws-link-refused", @{@"reason": @"can-raise-background-window"});
+                        self->_pendingLink = href;
                         reply(@{});
                         return;
                     }
@@ -427,6 +498,15 @@ static NSString *CDPApprovalDeferral(void) {
         @"modifiers": @(modifiers)} mutableCopy];
     if (enter) [args addEntriesFromDictionary:@{@"text": @"\r", @"unmodifiedText": @"\r"}];
     if (down && modifiers == 4 && key.count == 4) args[@"commands"] = @[key[3]];
+    if (enter && self.testSubmitTimeout && _pageSessions.count > 1) {
+        self.testSubmitTimeout = NO;
+        Log(@"cdp-ws-test-timeout-armed", @{@"id": @(intent.timestamp)});
+        [self page:@"Input.dispatchKeyEvent" params:args reply:nil];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            reply(nil);
+        });
+        return;
+    }
     [self page:@"Input.dispatchKeyEvent" params:args reply:reply];
 }
 @end
