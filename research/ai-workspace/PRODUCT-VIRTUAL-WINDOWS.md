@@ -242,7 +242,22 @@ In two attempts per placement, an external diagnostic process called the same `S
 
 This external call route did not meet the invisibility gate on the tested macOS build. The installed Parachute process was not instrumented. Capture at verified alpha 0, click and scroll pass-through, AX actions while hidden, key-history IME preservation, and behavior during user window or Desktop changes were not tested. No default mode, installed build, or ZIP changed.
 
+**Owner-connection barrier:** Treat private WindowServer property changes as owner-only for product design. The external alpha and geometry setters returned success without changing another process's window, and the external appearance calls produced no corresponding request on Chrome B. A success code is not a state readback. This does not apply to public AX operations, which ask the owning app to perform a supported action. Transparent parking is closed; the product path is to avoid making the new window key in the first place.
+
 Evidence: `transparent-{physical,straddle}.log`, `transparent-{physical,straddle}-control.log`, and the PNGs in the evidence directories printed in the control logs.
+
+### AX operations in never-key Chrome windows
+
+In two usable trials under separate Spaces, a disposable Chrome A and B shared a PID. B was created with CDP's background diagnostic route and AX-moved to the virtual display. In each trial WindowServer recorded B leaving physical Space 1 for the virtual Space, with no active-key appearance request for B in the captured trace. Japanese marked text in A was verified before the operation. B's internal AppKit key status was not directly measured.
+
+| Operation | B effect | A |
+|---|---|---|
+| AXPress on the increment button | Counter advanced to 1 (one usable trial; the other did not establish marked text). | A stayed frontmost and AX focused, with no blur, and committed `か` only on Return. |
+| AXValue on the text field | DOM input and change reported `sample1` (one usable trial; the other did not start a virtual display). | A stayed frontmost and AX focused, with no blur, and committed `か` only on Return. |
+
+The submit, scroll, and navigation trials did not reach a usable action before the graphics session degraded. WindowServer logged repeated timeouts for `kCGSDisplayDidReconfigure2`; the independent display observer and stock `screencapture` stalled as well. Generic Chrome window creation, new-tab tests, and installed Safari/TextEdit checks did not complete. No creation or tab route reached the product gate, and no product code, install, ZIP, or real-Mac procedure changed.
+
+Evidence: `never-key-actions.log`, `never-key-windowserver.jsonl`, and the per-trial directories printed in the action log.
 
 ## Real-Mac reproduction (synthetic windows only)
 
