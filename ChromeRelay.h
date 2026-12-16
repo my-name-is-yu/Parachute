@@ -1,8 +1,8 @@
 #import <Foundation/Foundation.h>
 
 @interface ChromeRelay : NSObject
-- (instancetype)initWithTarget:(NSDictionary *(^)(void))target;
+- (instancetype)initWithTargets:(NSArray<NSDictionary *> *(^)(void))targets;
 - (void)stop;
-- (void)targetChanged;
+- (void)removeTarget:(NSNumber *)window;
 @property(nonatomic, readonly) NSString *pairing;
 @end

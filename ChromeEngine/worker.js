@@ -21,12 +21,12 @@ async function release(current) {
   current.pressed = false;
 }
 
-async function relay(current, box, event) {
-  if (!box || current !== session || current.windowId === undefined)
+async function relay(owner, current, box, event) {
+  if (!current || owner !== session)
     throw new Error("No matching parked Chrome window");
   const window = await chrome.windows.get(current.windowId, {populate:true});
   const tab = window.tabs.find(tab => tab.active);
-  if (!tab || !matches(window, box.bounds) || !webURL(tab.url) || current !== session)
+  if (!tab || !matches(window, box.bounds) || !webURL(tab.url) || owner !== session)
     throw new Error("Parked web tab unavailable");
   if (current.tabId !== tab.id) {
     const previous = current.tabId;
@@ -34,20 +34,20 @@ async function relay(current, box, event) {
     if (previous !== undefined) await chrome.debugger.detach({tabId:previous}).catch(() => {});
     current.pressed = false;
     await chrome.debugger.attach({tabId:tab.id}, "1.3");
-    if (current !== session) {
+    if (owner !== session) {
       await chrome.debugger.detach({tabId:tab.id}).catch(() => {});
       throw new Error("Relay stopped");
     }
     current.tabId = tab.id;
   }
   const send = (method, params = {}) => {
-    if (current !== session) throw new Error("Relay stopped");
+    if (owner !== session) throw new Error("Relay stopped");
     return chrome.debugger.sendCommand({tabId:tab.id}, method, params);
   };
   switch (event.type) {
     case "inspect": {
       const {result} = await send("Runtime.evaluate", {
-        expression:"({title:document.title, w:innerWidth, h:innerHeight, y:scrollY})", returnByValue:true
+        expression:"({title:document.title.slice(0,512), w:innerWidth, h:innerHeight, y:scrollY})", returnByValue:true
       });
       return result.value;
     }
@@ -97,39 +97,52 @@ async function poll(current) {
   try {
     const response = await fetch(current.url + "/poll", {
       method:"POST", headers:{Authorization:"Bearer " + current.token},
-      body:JSON.stringify({generation:current.generation, result:current.result}),
+      body:JSON.stringify({generation:current.generation, results:current.results}),
       signal:AbortSignal.timeout(1000), redirect:"error", cache:"no-store"
     });
     if (!response.ok) throw new Error("Pairing rejected");
-    const {target, generation, command} = await response.json();
+    const {targets, generation, commands} = await response.json();
     if (current !== session) return;
-    let candidates = [];
-    if (target) {
-      candidates = (await chrome.windows.getAll({populate:true})).filter(window => matches(window, target.bounds));
+    let windows = [];
+    if (targets.length) {
+      windows = await chrome.windows.getAll({populate:true});
     } else if (!current.lastIdleWake || Date.now() - current.lastIdleWake >= 20_000) {
       await chrome.runtime.getPlatformInfo();
       current.lastIdleWake = Date.now();
     }
     if (current !== session) return;
-    const window = candidates.length === 1 ? candidates[0] : undefined;
-    if (current.generation !== generation || current.windowId !== window?.id) {
-      await release(current);
-      if (current !== session) return;
-      if (window) {
-        current.windowId = window.id;
-        registerWorkspace(window.id, null, webURL);
-        for (const tab of window.tabs) chrome.tabs.sendMessage(tab.id, "parachute-workspace:reconnect").catch(() => {});
-      }
+    const matchesByTarget = targets.map(box => windows.filter(window => matches(window, box.bounds)));
+    const unique = new Map(targets.flatMap((box, i) => {
+      const [window] = matchesByTarget[i];
+      return matchesByTarget[i].length === 1 &&
+        matchesByTarget.filter(items => items.includes(window)).length === 1 ? [[box.window, window]] : [];
+    }));
+    for (const [id, state] of current.windows) {
+      if (unique.get(id)?.id === state.windowId) continue;
+      current.windows.delete(id);
+      await release(state);
     }
+    if (current !== session) return;
+    for (const [id, window] of unique) {
+      if (current.windows.has(id)) continue;
+      current.windows.set(id, {windowId:window.id, pressed:false});
+      registerWorkspace(window.id, null, webURL);
+      for (const tab of window.tabs) chrome.tabs.sendMessage(tab.id, "parachute-workspace:reconnect").catch(() => {});
+    }
+    const byId = new Map(targets.map(box => [box.window, box]));
     current.generation = generation;
-    if (command) {
-      try { current.result = {id:command.id, ok:true, value:await relay(current, target, command.event) ?? null}; }
-      catch (error) { current.result = {id:command.id, ok:false, error:String(error)}; }
-    }
-    if (current === session) current.timer = setTimeout(() => runPoll(current), target ? 120 : 500);
+    current.results = await Promise.all(commands.map(async ({id, event}) => {
+      try {
+        const value = await relay(current, current.windows.get(event.window), byId.get(event.window), event);
+        return {id, ok:true, value:value ?? null};
+      } catch (error) {
+        return {id, ok:false, error:String(error).slice(0, 1024)};
+      }
+    }));
+    if (current === session) current.timer = setTimeout(() => runPoll(current), targets.length ? 120 : 500);
   } catch (error) {
     if (current === session) session = undefined;
-    await release(current);
+    await stop(current);
     throw error;
   }
 }
@@ -138,17 +151,21 @@ function runPoll(current) {
   return poll(current).catch(() => {});
 }
 
+async function stop(current) {
+  clearTimeout(current.timer);
+  const windows = [...current.windows.values()];
+  current.windows.clear();
+  await Promise.all(windows.map(release));
+}
+
 async function configure(message) {
   const previous = session;
   session = undefined;
-  if (previous) {
-    clearTimeout(previous.timer);
-    await release(previous);
-  }
+  if (previous) await stop(previous);
   if (message.stop) return {};
   const parsed = /^(http:\/\/127\.0\.0\.1:[1-9]\d{0,4}) ([A-Fa-f\d-]{72})$/.exec(message.pairing);
   if (!parsed || !URL.parse(parsed[1])) return {error:"Invalid Parachute pairing."};
-  const current = {url:parsed[1], token:parsed[2]};
+  const current = {url:parsed[1], token:parsed[2], windows:new Map()};
   session = current;
   try { await poll(current); return {}; }
   catch { return {error:"Pairing failed or Parachute is stopped."}; }
@@ -160,11 +177,14 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   return true;
 });
 chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());
-chrome.debugger.onDetach.addListener(({tabId}) => {
-  if (session?.tabId === tabId) {
-    const current = session;
-    session = undefined;
-    clearTimeout(current.timer);
-    release(current).catch(() => {});
-  }
+chrome.debugger.onDetach.addListener(({tabId}, reason) => {
+  if (!session) return;
+  const state = [...session.windows.values()].find(window => window.tabId === tabId);
+  if (!state) return;
+  state.tabId = undefined;
+  state.pressed = false;
+  if (reason !== "canceled_by_user") return;
+  const current = session;
+  session = undefined;
+  stop(current).catch(() => {});
 });

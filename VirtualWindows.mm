@@ -173,7 +173,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     WindowCreation *_creation;
     BOOL _observingDisplays;
     ChromeRelay *_chromeRelay;
-    ParkedWindow *_chromeTarget;
+    NSMutableSet<ParkedWindow *> *_chromeTargets;
 }
 
 - (instancetype)initWithDisplayFactory:(NSObject *(^)(CGDirectDisplayID *))factory
@@ -182,6 +182,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     _factory = [factory copy];
     _cameraDisplays = [cameraDisplays copy];
     _parked = [NSMutableDictionary dictionary];
+    _chromeTargets = [NSMutableSet set];
     _windowObservers = [NSMutableDictionary dictionary];
     _menu = [NSMenu new];
     _menu.delegate = self;
@@ -222,10 +223,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 }
 
 - (void)removeParkedWindow:(ParkedWindow *)record {
-    if (_chromeTarget == record) {
-        _chromeTarget = nil;
-        [_chromeRelay targetChanged];
-    }
+    [self removeChromeTarget:record];
     [record.panel orderOut:nil];
     [_parked removeObjectForKey:@(record.identifier)];
     for (ParkedWindow *other in _parked.allValues)
@@ -388,7 +386,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
             [self add:record.spareTabReference ? @"Prepare Spare Tab Again" : @"Enable Tab Opening…"
                 action:@selector(enableBrowserTabs:) to:controls object:record];
         if (_chromeRelay && record.contained && [self supportsBrowserTabs:record])
-            [self add:_chromeTarget == record ? @"Disconnect Chrome Relay" : @"Register for Chrome Relay"
+            [self add:[_chromeTargets containsObject:record] ? @"Disconnect Chrome Relay" : @"Register for Chrome Relay"
                 action:@selector(selectChromeTarget:) to:controls object:record];
         [self add:@"Restore Window" action:@selector(restore:) to:controls object:record];
         NSString *title = record.contained ? record.title : [record.title stringByAppendingString:@" — placement changed"];
@@ -405,19 +403,32 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 
 - (void)selectChromeTarget:(NSMenuItem *)item {
     ParkedWindow *record = item.representedObject;
-    _chromeTarget = _chromeTarget == record ? nil : record;
-    [_chromeRelay targetChanged];
+    if ([_chromeTargets containsObject:record]) [self removeChromeTarget:record];
+    else if (_chromeTargets.count < 3) [_chromeTargets addObject:record];
+    else _status = @"Chrome Relay supports up to three windows";
 }
 
-- (NSDictionary *)chromeTarget {
-    ParkedWindow *record = _chromeTarget;
-    if (!record || !record.contained || _parked[@(record.identifier)] != record) return nil;
-    NSDictionary *info = windowInfo(record.identifier);
-    CGRect frame = serverFrame(info);
-    if (![self isolated:NO] || [info[(id)kCGWindowOwnerPID] intValue] != record.pid ||
-        CGRectIsEmpty(frame) || !CGRectContainsRect(CGDisplayBounds(_displayID), frame)) return nil;
-    return @{@"window":@(record.identifier), @"bounds":@[@(frame.origin.x), @(frame.origin.y),
-        @(frame.size.width), @(frame.size.height)]};
+- (void)removeChromeTarget:(ParkedWindow *)record {
+    if (![_chromeTargets containsObject:record]) return;
+    [_chromeTargets removeObject:record];
+    [_chromeRelay removeTarget:@(record.identifier)];
+}
+
+- (NSArray<NSDictionary *> *)chromeTargets {
+    if (!_chromeTargets.count || ![self isolated:NO]) return @[];
+    CGRect area = CGDisplayBounds(_displayID);
+    NSMutableArray<NSDictionary *> *targets = [NSMutableArray array];
+    for (ParkedWindow *record in _chromeTargets) {
+        if (!record.contained || _parked[@(record.identifier)] != record) continue;
+        NSDictionary *info = windowInfo(record.identifier);
+        CGRect frame = serverFrame(info);
+        if ([info[(id)kCGWindowOwnerPID] intValue] == record.pid &&
+            !CGRectIsEmpty(frame) && CGRectContainsRect(area, frame)) {
+            [targets addObject:@{@"window":@(record.identifier), @"bounds":@[@(frame.origin.x), @(frame.origin.y),
+                @(frame.size.width), @(frame.size.height)]}];
+        }
+    }
+    return targets;
 }
 
 - (void)copyChromePairing:(id)sender {
@@ -431,7 +442,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 - (void)stopChromeRelay:(id)sender {
     [_chromeRelay stop];
     _chromeRelay = nil;
-    _chromeTarget = nil;
+    [_chromeTargets removeAllObjects];
     _status = nil;
 }
 
@@ -473,7 +484,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
         return;
     }
     __weak VirtualWindows *weakSelf = self;
-    _chromeRelay = [[ChromeRelay alloc] initWithTarget:^NSDictionary *{ return [weakSelf chromeTarget]; }];
+    _chromeRelay = [[ChromeRelay alloc] initWithTargets:^NSArray *{ return [weakSelf chromeTargets] ?: @[]; }];
     if (!_chromeRelay) { _status = @"Could not start Chrome Relay"; return; }
     [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[extension]];
     if (response == NSAlertFirstButtonReturn) {
@@ -892,10 +903,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 - (BOOL)restoreWindow:(ParkedWindow *)record {
     NSNumber *key = @(record.identifier);
     if (_parked[key] != record) return YES;
-    if (_chromeTarget == record) {
-        _chromeTarget = nil;
-        [_chromeRelay targetChanged];
-    }
+    [self removeChromeTarget:record];
     NSDictionary *info = windowInfo(record.identifier);
     AXUIElementRef window = (__bridge AXUIElementRef)record.element;
     CGRect actual;

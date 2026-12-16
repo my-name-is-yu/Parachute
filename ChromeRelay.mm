@@ -35,20 +35,24 @@ static BOOL validEvent(NSDictionary *event) {
     nw_listener_t _listener;
     NSMutableSet *_connections;
     NSString *_token;
-    NSDictionary *(^_target)(void);
+    NSArray<NSDictionary *> *(^_targets)(void);
     NSMutableArray<NSDictionary *> *_events;
     NSString *_generation;
     NSDictionary *_result;
+    NSMutableDictionary<NSString *, NSDictionary *> *_results;
+    NSMutableArray<NSString *> *_resultOrder;
     NSTimeInterval _lastPoll;
 }
 
-- (instancetype)initWithTarget:(NSDictionary *(^)(void))target {
+- (instancetype)initWithTargets:(NSArray<NSDictionary *> *(^)(void))targets {
     if (!(self = [super init])) return nil;
-    _target = [target copy];
+    _targets = [targets copy];
     _connections = [NSMutableSet set];
     _token = [NSUUID.UUID.UUIDString stringByAppendingString:NSUUID.UUID.UUIDString];
     _events = [NSMutableArray array];
-    [self targetChanged];
+    _generation = NSUUID.UUID.UUIDString;
+    _results = [NSMutableDictionary dictionary];
+    _resultOrder = [NSMutableArray array];
     nw_parameters_t parameters = nw_parameters_create_secure_tcp(
         NW_PARAMETERS_DISABLE_PROTOCOL, NW_PARAMETERS_DEFAULT_CONFIGURATION);
     nw_parameters_set_local_endpoint(parameters, nw_endpoint_create_host("127.0.0.1", "0"));
@@ -70,11 +74,11 @@ static BOOL validEvent(NSDictionary *event) {
     return port ? [NSString stringWithFormat:@"http://127.0.0.1:%u %@", port, _token] : nil;
 }
 
-- (void)targetChanged {
-    _generation = NSUUID.UUID.UUIDString;
-    [_events removeAllObjects];
-    _result = nil;
-    _lastPoll = 0;
+- (void)removeTarget:(NSNumber *)window {
+    NSIndexSet *removed = [_events indexesOfObjectsPassingTest:^BOOL(NSDictionary *command, NSUInteger, BOOL *) {
+        return [command[@"event"][@"window"] isEqual:window];
+    }];
+    [_events removeObjectsAtIndexes:removed];
 }
 
 - (void)stop {
@@ -82,7 +86,7 @@ static BOOL validEvent(NSDictionary *event) {
     _listener = nil;
     for (id connection in _connections) nw_connection_cancel(connection);
     [_connections removeAllObjects];
-    [self targetChanged];
+    [_events removeAllObjects];
 }
 
 - (void)dealloc { [self stop]; }
@@ -187,21 +191,47 @@ static BOOL validEvent(NSDictionary *event) {
 
 - (void)handle:(NSString *)method path:(NSString *)path body:(NSDictionary *)body
     connection:(nw_connection_t)connection {
-    NSDictionary *target = _target();
+    NSArray<NSDictionary *> *targets = _targets();
+    NSSet *windows = [NSSet setWithArray:[targets valueForKey:@"window"]];
     if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/poll"]) {
         _lastPoll = NSProcessInfo.processInfo.systemUptime;
-        if ([body[@"generation"] isEqual:_generation] && [body[@"result"] isKindOfClass:NSDictionary.class])
-            _result = body[@"result"];
-        NSDictionary *event = target ? _events.firstObject : nil;
-        if (event) [_events removeObjectAtIndex:0];
+        NSArray *results = body[@"results"];
+        if ([body[@"generation"] isEqual:_generation] && [results isKindOfClass:NSArray.class]) {
+            for (id result in results) {
+                if (![result isKindOfClass:NSDictionary.class]) continue;
+                NSString *identifier = result[@"id"];
+                if (![identifier isKindOfClass:NSString.class] || ![[NSUUID alloc] initWithUUIDString:identifier] ||
+                    _results[identifier]) continue;
+                _result = _results[identifier] = result;
+                [_resultOrder addObject:identifier];
+                if (_resultOrder.count > 64) {
+                    [_results removeObjectForKey:_resultOrder.firstObject];
+                    [_resultOrder removeObjectAtIndex:0];
+                }
+            }
+        }
+        NSMutableArray *commands = [NSMutableArray array];
+        NSMutableSet *drained = [NSMutableSet set];
+        NSIndexSet *sent = [_events indexesOfObjectsPassingTest:^BOOL(NSDictionary *command, NSUInteger, BOOL *) {
+            NSNumber *window = command[@"event"][@"window"];
+            if ([drained containsObject:window]) return NO;
+            [drained addObject:window];
+            [commands addObject:command];
+            return YES;
+        }];
+        [_events removeObjectsAtIndexes:sent];
         [self respond:connection status:200 body:@{@"generation":_generation,
-            @"target":target ?: NSNull.null, @"command":event ?: NSNull.null}];
+            @"targets":targets, @"commands":commands}];
     } else if ([method isEqualToString:@"GET"] && [path isEqualToString:@"/state"]) {
         BOOL connected = _lastPoll > 0 && NSProcessInfo.processInfo.systemUptime - _lastPoll < 2;
         [self respond:connection status:200 body:@{@"connected":@(connected),
-            @"target":target ?: NSNull.null, @"lastResult":_result ?: NSNull.null}];
+            @"target":targets.count == 1 ? targets.firstObject : NSNull.null, @"targets":targets,
+            @"lastResult":_result ?: NSNull.null}];
+    } else if ([method isEqualToString:@"GET"] && [path hasPrefix:@"/result/"]) {
+        NSDictionary *result = _results[[path substringFromIndex:8]];
+        [self respond:connection status:result ? 200 : 404 body:result ?: @{@"error":@"result unavailable"}];
     } else if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/relay"]) {
-        if (!validEvent(body) || ![body[@"window"] isEqual:target[@"window"]]) {
+        if (!validEvent(body) || !body[@"window"] || ![windows containsObject:body[@"window"]]) {
             [self respond:connection status:400 body:@{@"error":@"invalid event or unregistered window"}];
         } else if (_events.count >= 64 || !_lastPoll || NSProcessInfo.processInfo.systemUptime - _lastPoll >= 2) {
             [self respond:connection status:409 body:@{@"error":@"relay unavailable"}];
