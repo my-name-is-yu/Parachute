@@ -91,6 +91,31 @@ Safari の新規 URL タブは診断で A の変換を維持したが、パー�
 
 生ログ: `~/.devin-files/parachute-virtual-windows/apple-events-url-{loop,followup}.log`、`apple-events-safari-product{,-2,-3}.log`。
 
+### Chromium 159：URL 設定はコミットを待たずに窓のアクティベーションを要求する
+
+`TabAppleScript::setURL:` は `OpenURLParams::CreateBrowserInitiated(kCurrentTab, PAGE_TRANSITION_TYPED)` を使う。[そのコンストラクタ](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/content/public/browser/page_navigator.cc) はブラウザー起点を `user_gesture=true` にする。クリック配送は不要。[Chrome の WebContents delegate](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc) はこのフラグで `kShowWindow` を選び、[`Navigate` の `ScopedBrowserShower`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/chrome/browser/ui/navigator/browser_navigator.cc) がナビゲーション開始処理を抜ける際に `Show()` を呼ぶ。[`BrowserView::Show`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/chrome/browser/ui/views/frame/browser_view.cc) はすでに表示されている窓で `Widget::Activate` を選び、macOS の [`NativeWidgetMac::Activate`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/ui/views/widget/native_widget_mac.mm) はネイティブ窓に [`makeKeyAndOrderFront:`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm) を要求する。この経路にはサイト変更、コミット、選択中のタブという前提がない。既存の未選択タブでも実測 2/2 で中断したため、タブの非選択化は回避策にならない。
+
+別経路では [`CommitPending`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/content/browser/renderer_host/render_frame_host_manager.cc) が旧ビューの `HasFocus()` とレンダーウィジェットの `is_focused()` を両方確認して新ビューをフォーカスする。[macOS で既定有効のフラグ](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/content/browser/renderer_host/render_widget_host_view_mac.mm) の下では、旧ビューの `HasFocus()` は非キー窓で偽。新ビューの `Focus()` は `makeFirstResponder:` で、単独では `makeKeyAndOrderFront:` を呼ばない。タブ切り替え時の `BrowserView` の `RestoreFocus` には可視性と既定有効時の `IsActive()` のゲートがある。Chrome の delegate は選択中のタブの NTP に既定の Omnibox フォーカスを返す。別途 WebContents は初回のブラウザー起点 `about:blank` にも同じ既定値を持つ。実際に Views にフォーカスを要求すると、同一アプリがアクティブかつ対象窓が可視でキーになれる場合に限り `FocusManager` から `Activate` に進み得る。これらのフォーカス経路は、Apple Events が直接要求する `Show` とは別であり、実測でどのスタックがキー要求を出したかはトレースしていない。
+
+前回のログでは B のキー外観要求は URL 付き新規タブで操作の 561 ms 後、未選択の空タブの URL 設定で 101–111 ms 後。どれも新ページの fixture `ready` より先だった。ただし `ready` はコミットの時刻ではない。
+
+[`WebContentsViewMac`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/content/browser/web_contents/web_contents_view_mac.mm) は保存済みフォーカスを復元できなければ `SetInitialFocus()` に進み、既定値に従ってロケーションバーかレンダラービューを選ぶ。Cocoa 側の `SynchronizeFirstResponderWithKeyTrackingWindow:` も `makeFirstResponder:` を使う。レンダラーへのフォーカス伝播は、ヘッドレス、明示的なフォーカス要求、またはキー窓に限られる。ネイティブ窓のキー化とは区別する必要がある。
+
+同一 Chrome PID、事前にキー要求を出さずに作ったパーク済み B での追試。クロスサイトは `127.0.0.1` から `localhost` へ遷移させた。同一 URL 末尾へのハッシュ追加は同一文書の対照。各条件で試行を 2 回開始し、A の未確定文字を確認できなかった場合は操作を送らなかった。
+
+| B の遷移 | AX リンク押下 | Apple Events URL 設定 |
+|---|---|---|
+| 同一サイト | 有効 0/2 | 有効 1/2。URL 変化、B のキー外観要求 1 件、A blur・早期確定 |
+| クロスサイト | 有効 1/2。URL 変化、B のキー外観要求・A blur なし、Return で「か」を確定 | 有効 0/2 |
+| 同一文書（ハッシュ） | 有効 0/2 | 有効 0/2 |
+| `about:blank` → URL | 対象外（空ページにはリンクなし） | 有効 0/2。CDP で空ページを準備したが、未確定入力の条件を満たさなかった |
+
+操作前の AX では B の子要素にフォーカスと報告された入力欄があっても、アプリの focused element は A の入力欄だった。クロスサイト AX 後は B の子要素が WebArea に変わってもアプリの focused element は A のまま。同一サイト Apple Events 後はアプリの focused element が B の WebArea に移った。サイトを変えること自体では中断を説明できないが、この試行では SiteInstance や RenderWidgetHost の交代を直接記録していない。最小化は未試験であり、`Show()` を回避できるとは見なさない。
+
+Safari のインストール済み再試験ではパーク前にメニューを開けず、続いて `screencapture` が 15 秒を超えて停止したため、GUI 試験を中止した。Safari の Apple Events タブ経路は製品に含めていない。
+
+生ログ: `~/.devin-files/parachute-virtual-windows/chrome-navigation-matrix-2.log`、同ディレクトリの `safari-tab-navigation-installed-1.log`。
+
 ## 純正クライアントの利用可否
 
 VM は arm64、macOS 26.6.2。アプリ一覧・Spotlight に ChatGPT.app / Codex.app なし、PATH とグローバル npm に Codex CLI なし。公式デスクトップの DMG URL は HTTP 200（ダウンロード応答まで確認。未インストール）。[Skydive の提供条件](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac)は、Mac 版 ChatGPT に対象の Pro プランまたは Business Premium でサインインすること（地域条件あり）。[Codex のネイティブ Computer Use](https://openai.com/index/codex-for-almost-everything/) も ChatGPT ログインを案内しており、対象機能が有効なアカウント／ワークスペースと macOS の通常権限が必要。**Skydive、Codex Computer Use はどちらも操作試験未実施**。CLI で API キー認証が使えても、純正デスクトップのネイティブ配送経路を使える証拠はない。
