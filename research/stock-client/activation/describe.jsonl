@@ -1,0 +1,6 @@
+{"accessory":false,"active":false,"editing":false,"event":"start","fieldResponder":false,"key":false,"marked":false,"ms":99,"os":"Version 27.0.1 (Build 26A434)","phase":"","screens":1,"space":true,"target":"panel","uptimeMs":3882174046,"visible":false}
+{"active":false,"editing":false,"event":"frame","fieldResponder":false,"key":false,"marked":false,"ms":103,"phase":"","space":true,"target":"mirror","tiles":["Star","Moon","Sun","Rain"],"visible":false}
+{"active":false,"editing":false,"event":"ready","fieldResponder":false,"key":false,"marked":false,"ms":106,"phase":"","space":true,"target":"","visible":false}
+{"active":false,"editing":false,"event":"phase","fieldResponder":false,"key":false,"marked":false,"ms":267,"phase":"describe","space":true,"target":"","visible":false}
+{"active":false,"editing":false,"event":"state","fieldResponder":false,"key":false,"marked":false,"ms":267,"phase":"describe","space":true,"target":"","visible":false}
+{"active":false,"editing":false,"event":"NSWindowDidChangeOcclusionStateNotification","fieldResponder":false,"key":false,"marked":false,"ms":288,"phase":"describe","space":true,"target":"","visible":true}

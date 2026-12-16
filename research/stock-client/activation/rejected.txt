@@ -1,0 +1,2 @@
+3882559229 read 0 chromeActive true
+3882606609 reject 0 chromeActive true

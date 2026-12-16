@@ -1,0 +1,11 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+umask 077
+mkdir -p .work
+profile=$(mktemp -d "$PWD/.work/isolated.XXXXXX")
+printf '%s\n' "$$" > .work/chrome.pid
+exec "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --user-data-dir="$profile" --no-first-run --no-default-browser-check \
+  --disable-background-networking --force-renderer-accessibility --disable-sync --disable-extensions \
+  --window-position=-1100,100 --window-size=520,400 --app="file://$PWD/fixture.html" >/dev/null 2>&1

@@ -1,0 +1,37 @@
+#!/bin/bash
+# Reuse the checkout's normal display constructor without camera or cursor logic.
+set -eu
+cd "$(dirname "$0")"
+umask 077
+mkdir -p .work
+{
+    echo '#import <AppKit/AppKit.h>'
+    sed -n '/^\/\/ Private CoreGraphics interfaces/,/^static void stopDisplay()/ { /^static void stopDisplay()/!p; }' ../../Display.mm
+    sed -n '/^static void pump()/,/^}/p' ../../Display.mm
+    cat <<'MM'
+int main() {
+    @autoreleasepool {
+        [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [NSApp finishLaunching];
+        if (NSScreen.screens.count != 1) return 2;
+        CGDirectDisplayID ident = 0;
+        NSObject *display __attribute__((objc_precise_lifetime)) = createDisplay(@"Pine Lab", 73, &ident);
+        if (!display) return 3;
+        NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:5];
+        while (!target(ident) && limit.timeIntervalSinceNow>0) pump();
+        fprintf(stderr,"count %lu main %d mirror %d active %d\n",(unsigned long)NSScreen.screens.count,CGDisplayIsMain(ident),CGDisplayIsInMirrorSet(ident),CGDisplayIsActive(ident));
+        NSScreen *lab = target(ident);
+        if (!lab || NSIntersectsRect(lab.frame,NSScreen.screens.firstObject.frame)) return 4;
+        printf("Pine Lab ready %u\n",ident);
+        fflush(stdout);
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:900];
+        while (deadline.timeIntervalSinceNow>0 && target(ident) &&
+               ![NSFileManager.defaultManager fileExistsAtPath:@".work/release"])
+            pump();
+    }
+}
+MM
+} > .work/screen.mm
+clang++ -std=c++17 -fobjc-arc -framework AppKit -framework CoreGraphics .work/screen.mm -o .work/PineDisplay
+rm -f .work/release
+exec .work/PineDisplay

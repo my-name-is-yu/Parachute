@@ -1,0 +1,27 @@
+{"active":false,"contained":true,"editing":false,"event":"NSWindowDidChangeScreenNotification","fieldResponder":false,"key":false,"marked":false,"ms":88,"phase":"","space":true,"target":"","visible":false}
+{"accessory":false,"active":false,"contained":true,"editing":false,"event":"start","fieldResponder":false,"key":false,"marked":false,"ms":88,"os":"Version 27.0.1 (Build 26A434)","phase":"","screens":2,"space":true,"target":"panel","uptimeMs":3882567455,"visible":false}
+{"active":false,"contained":true,"editing":false,"event":"frame","fieldResponder":false,"key":false,"marked":false,"ms":90,"phase":"","space":true,"target":"mirror","tiles":["Moon","Sun","Rain","Star"],"visible":false}
+{"active":false,"contained":true,"editing":false,"event":"ready","fieldResponder":false,"key":false,"lab":true,"marked":false,"ms":95,"phase":"","space":true,"target":"","visible":false}
+{"active":false,"contained":true,"editing":false,"event":"phase","fieldResponder":false,"key":false,"marked":false,"ms":154,"phase":"human","space":true,"target":"","visible":false}
+{"active":false,"contained":true,"editing":false,"event":"state","fieldResponder":false,"key":false,"marked":false,"ms":154,"phase":"human","space":true,"target":"","visible":false}
+{"active":false,"contained":true,"editing":false,"event":"NSWindowDidChangeOcclusionStateNotification","fieldResponder":false,"key":false,"marked":false,"ms":180,"phase":"human","space":true,"target":"","visible":true}
+{"active":false,"contained":true,"count":0,"editing":false,"event":"readback","fieldResponder":false,"key":false,"marked":false,"ms":187,"phase":"human","space":true,"target":"Orchid","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"down","fieldResponder":false,"key":false,"marked":false,"ms":39113,"near":true,"phase":"human","space":true,"target":"relay","visible":true,"x":227,"y":116}
+{"active":false,"contained":true,"count":0,"editing":false,"event":"request","fieldResponder":false,"key":false,"marked":false,"ms":39114,"phase":"human","space":true,"target":"Orchid","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"up","fieldResponder":false,"key":false,"marked":false,"ms":39147,"near":true,"phase":"human","space":true,"target":"relay","visible":true,"x":227,"y":116}
+{"active":false,"contained":true,"editing":false,"event":"axLabel","fieldResponder":false,"key":false,"marked":false,"ms":39422,"phase":"human","space":true,"target":"Echo","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"down","fieldResponder":false,"key":false,"marked":false,"ms":43248,"near":true,"phase":"human","space":true,"target":"relay","visible":true,"x":227,"y":116}
+{"active":false,"contained":true,"editing":false,"event":"reject","fieldResponder":false,"key":false,"marked":false,"ms":43250,"phase":"human","space":true,"target":"Orchid","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"up","fieldResponder":false,"key":false,"marked":false,"ms":43299,"near":true,"phase":"human","space":true,"target":"relay","visible":true,"x":227,"y":116}
+{"active":false,"contained":true,"editing":false,"event":"axLabel","fieldResponder":false,"key":false,"marked":false,"ms":43572,"phase":"human","space":true,"target":"Echo","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"phase","fieldResponder":false,"key":false,"marked":false,"ms":60647,"phase":"relay","space":true,"target":"","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"down","fieldResponder":false,"key":false,"marked":false,"ms":273344,"near":true,"phase":"relay","space":true,"target":"relay","visible":true,"x":230,"y":115}
+{"active":false,"contained":true,"count":0,"editing":false,"event":"request","fieldResponder":false,"key":false,"marked":false,"ms":273345,"phase":"relay","space":true,"target":"Orchid","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"up","fieldResponder":false,"key":false,"marked":false,"ms":273378,"near":true,"phase":"relay","space":true,"target":"relay","visible":true,"x":230,"y":115}
+{"active":false,"contained":true,"count":1,"editing":false,"event":"readback","fieldResponder":false,"key":false,"marked":false,"ms":273486,"phase":"relay","space":true,"target":"Orchid","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"axLabel","fieldResponder":false,"key":false,"marked":false,"ms":273637,"phase":"relay","space":true,"target":"Echo","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"down","fieldResponder":false,"key":false,"marked":false,"ms":274228,"near":true,"phase":"relay","space":true,"target":"relay","visible":true,"x":230,"y":115}
+{"active":false,"contained":true,"count":1,"editing":false,"event":"request","fieldResponder":false,"key":false,"marked":false,"ms":274228,"phase":"relay","space":true,"target":"Orchid","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"up","fieldResponder":false,"key":false,"marked":false,"ms":274261,"near":true,"phase":"relay","space":true,"target":"relay","visible":true,"x":230,"y":115}
+{"active":false,"contained":true,"count":2,"editing":false,"event":"readback","fieldResponder":false,"key":false,"marked":false,"ms":274287,"phase":"relay","space":true,"target":"Orchid","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"axLabel","fieldResponder":false,"key":false,"marked":false,"ms":274523,"phase":"relay","space":true,"target":"Echo","visible":true}

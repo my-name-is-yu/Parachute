@@ -1,0 +1,27 @@
+{"active":false,"contained":true,"editing":false,"event":"NSWindowDidChangeScreenNotification","fieldResponder":false,"key":false,"marked":false,"ms":76,"phase":"","space":true,"target":"","visible":false}
+{"accessory":false,"active":false,"contained":true,"editing":false,"event":"start","fieldResponder":false,"key":false,"marked":false,"ms":77,"os":"Version 27.0.1 (Build 26A434)","phase":"","screens":2,"space":true,"target":"panel","uptimeMs":3882360159,"visible":false}
+{"active":false,"contained":true,"editing":false,"event":"frame","fieldResponder":false,"key":false,"marked":false,"ms":80,"phase":"","space":true,"target":"mirror","tiles":["Sun","Rain","Star","Moon"],"visible":false}
+{"active":false,"contained":true,"editing":false,"event":"ready","fieldResponder":false,"key":false,"lab":true,"marked":false,"ms":85,"phase":"","space":true,"target":"","visible":false}
+{"active":false,"contained":true,"editing":false,"event":"phase","fieldResponder":false,"key":false,"marked":false,"ms":349,"phase":"observe","space":true,"target":"","visible":false}
+{"active":false,"contained":true,"editing":false,"event":"state","fieldResponder":false,"key":false,"marked":false,"ms":349,"phase":"observe","space":true,"target":"","visible":false}
+{"active":false,"contained":true,"editing":false,"event":"NSWindowDidChangeOcclusionStateNotification","fieldResponder":false,"key":false,"marked":false,"ms":355,"phase":"observe","space":true,"target":"","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"down","fieldResponder":false,"key":false,"marked":false,"ms":47511,"near":true,"phase":"observe","space":true,"target":"mirror","visible":true,"x":386,"y":203}
+{"active":false,"contained":true,"editing":false,"event":"hit","fieldResponder":false,"key":false,"marked":false,"ms":47512,"phase":"observe","space":true,"target":"Moon","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"frame","fieldResponder":false,"key":false,"marked":false,"ms":47515,"phase":"observe","space":true,"target":"mirror","tiles":["Star","Sun","Rain","Moon"],"visible":true}
+{"active":false,"contained":true,"editing":false,"event":"up","fieldResponder":false,"key":false,"marked":false,"ms":47537,"near":true,"phase":"observe","space":true,"target":"mirror","visible":true,"x":386,"y":203}
+{"active":false,"contained":true,"editing":false,"event":"axLabel","fieldResponder":false,"key":false,"marked":false,"ms":47824,"phase":"observe","space":true,"target":"Echo","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"down","fieldResponder":false,"key":false,"marked":false,"ms":48437,"near":true,"phase":"observe","space":true,"target":"mirror","visible":true,"x":71,"y":204}
+{"active":false,"contained":true,"editing":false,"event":"hit","fieldResponder":false,"key":false,"marked":false,"ms":48437,"phase":"observe","space":true,"target":"Star","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"frame","fieldResponder":false,"key":false,"marked":false,"ms":48438,"phase":"observe","space":true,"target":"mirror","tiles":["Star","Sun","Rain","Moon"],"visible":true}
+{"active":false,"contained":true,"editing":false,"event":"up","fieldResponder":false,"key":false,"marked":false,"ms":48466,"near":true,"phase":"observe","space":true,"target":"mirror","visible":true,"x":71,"y":204}
+{"active":false,"contained":true,"editing":false,"event":"axLabel","fieldResponder":false,"key":false,"marked":false,"ms":48733,"phase":"observe","space":true,"target":"Echo","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"phase","fieldResponder":false,"key":false,"marked":false,"ms":57086,"phase":"repeat","space":true,"target":"","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"enter","fieldResponder":false,"key":false,"marked":false,"ms":89741,"phase":"repeat","space":true,"target":"Echo","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"down","fieldResponder":false,"key":false,"marked":false,"ms":92827,"near":true,"phase":"repeat","space":true,"target":"Echo","visible":true,"x":368,"y":293}
+{"active":false,"contained":true,"editing":false,"event":"hit","fieldResponder":false,"key":false,"marked":false,"ms":92827,"phase":"repeat","space":true,"target":"Echo","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"axLabel","fieldResponder":false,"key":false,"marked":false,"ms":92831,"phase":"repeat","space":true,"target":"Echo","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"up","fieldResponder":false,"key":false,"marked":false,"ms":92859,"near":true,"phase":"repeat","space":true,"target":"Echo","visible":true,"x":368,"y":293}
+{"active":false,"contained":true,"editing":false,"event":"axLabel","fieldResponder":false,"key":false,"marked":false,"ms":92863,"phase":"repeat","space":true,"target":"Echo","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"axLabel","fieldResponder":false,"key":false,"marked":false,"ms":93124,"phase":"repeat","space":true,"target":"Echo","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"exit","fieldResponder":false,"key":false,"marked":false,"ms":98426,"phase":"repeat","space":true,"target":"Echo","visible":true}
+{"active":false,"contained":true,"editing":false,"event":"phase","fieldResponder":false,"key":false,"marked":false,"ms":121936,"phase":"relay","space":true,"target":"","visible":true}

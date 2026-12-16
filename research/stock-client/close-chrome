@@ -1,0 +1,8 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+pid=$(cat .work/chrome.pid)
+[[ "$pid" =~ ^[0-9]+$ ]]
+cmd=$(ps -p "$pid" -o command=)
+[[ $cmd == "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=$PWD/.work/isolated."*"--app=file://$PWD/fixture.html" ]]
+kill -TERM "$pid"
