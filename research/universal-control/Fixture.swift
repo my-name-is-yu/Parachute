@@ -12,12 +12,24 @@ func emit(_ event: String, _ fields: [String: Any] = [:]) {
 }
 
 final class MarkedEditor: NSTextView {
+    static let streamTag: Int64 = 0x50415241
+    var streamRole = "original"
+
     override func keyDown(with event: NSEvent) {
+        let serial = event.cgEvent?.getIntegerValueField(.eventSourceUserData) ?? 0
+        if serial >> 16 == Self.streamTag {
+            emit("stream-key", ["serial": serial & 0xffff, "receiver": window?.windowNumber ?? 0, "role": streamRole,
+                                "characters": event.characters ?? ""])
+        }
         if ProbeApplication.activeProbe != nil {
             emit("human-key", ["hadMark": hasMarkedText(), "wid": event.windowNumber,
                                "receiver": window?.windowNumber ?? 0, "characters": event.characters ?? ""])
         }
         super.keyDown(with: event)
+        if serial >> 16 == Self.streamTag {
+            emit("stream-storage", ["serial": serial & 0xffff, "receiver": window?.windowNumber ?? 0, "role": streamRole,
+                                    "value": string, "marked": hasMarkedText()])
+        }
     }
 
     override func unmarkText() {
@@ -37,6 +49,7 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
     var count = 0
     var timer: Timer?
     let swiftUI = CommandLine.arguments.contains("swiftui")
+    let continuityProbe = CommandLine.arguments.contains("continuity-probe")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let human = NSWindow(contentRect: CGRect(x: 60, y: 100, width: 450, height: 250),
@@ -58,6 +71,11 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         self.target = target
         if swiftUI {
             target.contentView = NSHostingView(rootView: SwiftControls())
+        } else if continuityProbe {
+            let alternate = MarkedEditor(frame: target.contentView!.bounds)
+            alternate.streamRole = "other-window"
+            target.contentView = alternate
+            target.makeFirstResponder(alternate)
         } else {
             installAppKit(in: target.contentView!)
         }
@@ -70,6 +88,25 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
                 guard let self else { return }
                 switch command {
                 case "drag\n": self.stroke()
+                case "continuity-notify\n" where self.continuityProbe:
+                    if let editor = self.editor {
+                        emit("control-notify")
+                        NSAccessibility.post(element: editor, notification: .focusedUIElementChanged)
+                    }
+                case "continuity-switch\n" where self.continuityProbe:
+                    emit("control-switch")
+                    self.target?.makeKeyAndOrderFront(nil)
+                case "continuity-resign\n" where self.continuityProbe:
+                    emit("control-resign")
+                    self.human?.resignKey()
+                case "continuity-responder\n" where self.continuityProbe:
+                    emit("control-responder")
+                    if let window = self.human, let parent = window.contentView {
+                        let alternate = MarkedEditor(frame: CGRect(x: 0, y: 0, width: 80, height: 60))
+                        alternate.streamRole = "other-responder"
+                        parent.addSubview(alternate)
+                        window.makeFirstResponder(alternate)
+                    }
                 case "scoped-text\n": self.scopedText()
                 case "pid-session\n": self.pidEvents(1)
                 case "pid-private\n": self.pidEvents(2)
@@ -100,14 +137,16 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         }
         emit("windows", ["pid": getpid(), "human": human.windowNumber, "target": target.windowNumber,
                          "appClass": String(describing: type(of: NSApp!))])
-        let timer = Timer(timeInterval: 0.04, repeats: true) { _ in
+        let timer = Timer(timeInterval: continuityProbe ? 0.008 : 0.04, repeats: true) { _ in
             MainActor.assumeIsolated {
-                if editor.string.isEmpty && human.isKeyWindow && NSApp.isActive {
+                if editor.string.isEmpty && human.isKeyWindow && NSApp.isActive &&
+                    !CommandLine.arguments.contains("continuity-type") {
                     editor.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0),
                                          replacementRange: NSRange(location: NSNotFound, length: 0))
                 }
                 emit("human", ["active": NSApp.isActive, "key": human.isKeyWindow,
                                "responder": human.firstResponder === editor, "marked": editor.hasMarkedText(),
+                               "front": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0,
                                "targetKey": target.isKeyWindow,
                                "targetResponder": self.probeEditor.map { target.firstResponder === $0 } ?? false])
             }
@@ -271,9 +310,71 @@ struct SwiftControls: View {
     }
 }
 
+@MainActor
+func continuityStream(_ args: [String]) {
+    guard args.count == 3, let pid = pid_t(args[0]), let window = CGWindowID(args[1]),
+          ["mark", "type"].contains(args[2]),
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+          let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, 0) as? [[String: Any]],
+          rows.contains(where: {
+              $0[kCGWindowNumber as String] as? CGWindowID == window &&
+                  $0[kCGWindowOwnerPID as String] as? pid_t == pid &&
+                  $0[kCGWindowName as String] as? String == "Universal Control Human"
+          }) else {
+        emit("stream-refused", ["reason": "synthetic foreground fixture identity unavailable"])
+        return
+    }
+    let typing = args[2] == "type"
+    guard !typing || CGPreflightPostEventAccess(),
+          let source = CGEventSource(stateID: .hidSystemState) else {
+        emit("stream-refused", ["reason": "event posting/source unavailable"])
+        return
+    }
+    let app = AXUIElementCreateApplication(pid)
+    var observer: AXObserver?
+    let status = AXObserverCreate(pid, { _, _, notification, _ in
+        MainActor.assumeIsolated { emit("ax-focus-notification", ["name": notification as String]) }
+    }, &observer)
+    guard status == .success, let observer else { return }
+    for name in ["AXFocusedWindowChanged", "AXFocusedUIElementChanged"] {
+        let result = AXObserverAddNotification(observer, app, name as CFString, nil)
+        emit("ax-subscription", ["name": name, "status": result.rawValue])
+    }
+    CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(observer), .defaultMode)
+    var previous: pid_t?
+    let alphabet = Array("abcdefghijklmnopqrstuvwxyz".utf16)
+    for serial in 1...140 {
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        if previous != front {
+            emit("frontmost", ["pid": front ?? 0])
+            previous = front
+        }
+        if typing && serial.isMultiple(of: 2) {
+            let ch = alphabet[(serial / 2 - 1) % alphabet.count]
+            let text = String(UnicodeScalar(ch)!)
+            if front == pid {
+                for down in [true, false] {
+                    guard let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
+                    e.keyboardSetUnicodeString(stringLength: 1, unicodeString: [ch])
+                    e.setIntegerValueField(.eventSourceUserData, value: (MarkedEditor.streamTag << 16) | Int64(serial))
+                    if down { emit("stream-post", ["serial": serial, "character": text]) }
+                    e.post(tap: .cghidEventTap)
+                }
+            } else {
+                emit("stream-blocked", ["serial": serial, "front": front ?? 0])
+            }
+        }
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+}
+
 @main
 struct FixtureMain {
     static func main() {
+        if CommandLine.arguments.dropFirst().first == "continuity-stream" {
+            continuityStream(Array(CommandLine.arguments.dropFirst(2)))
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "chrome-key-probe" {
             chromeKeyProbe(Array(CommandLine.arguments.dropFirst(2)))
             return

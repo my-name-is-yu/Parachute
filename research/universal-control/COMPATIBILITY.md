@@ -163,3 +163,25 @@ The same frozen broker (`99cd6932787d0f1f00c30cf83a27be92d2d02df1b3d1de7d93f84bb
 - Refusal reasons: click did not resolve a matching actionable element; context requests lacked a scoped `AXShowMenu` or verified pointer receiver; scrollbar requests lacked a unique area/bar or the requested writable range or step action; Into View lacked the action on the requested editor; literal drag lacked verified first-mouse, key-policy, and receiver-state evidence. Menu requests lacked a unique enabled `AXPress` item matching the title or shortcut metadata. Chrome and VS Code did not resolve the requested editable element/capability. No positive slider/splitter or scrollbar-step target was available in this matrix.
 
 Raw per-operation requests, return status, target activation, foreground samples, and DOM callbacks: `.work/semantic-{CotEditor,TextMate,Code,Google-Chrome,Safari}.jsonl`, with fixture event logs in matching directories. The measurements use synthetic marked text, not physical Japanese IME or visual confirmation.
+
+### Foreground continuity trials
+
+Each row pairs two fresh trials of the same operation: 70 numbered HID-tap Unicode key presses with exact text-storage and destination readback, and a separate run with a synthetic AppKit mark and no typing. Keeping them separate prevents the diagnostic keys from committing the diagnostic composition. The typing arm stops posting on a change of foreground PID: blocked slots are not proof of keys arriving at the other app. AX notifications are collected by an independent observer; the human fixture logs actual key/active notifications, original responder identity and marked state on an 8 ms timer. Times share the system uptime clock, with actual sample gaps in the raw logs.
+
+| Intervention | Foreground AX notifications (typing / mark) | Human role change | Numbered typing outcome | Synthetic mark lost |
+|---|---:|---|---|---|
+| No action | 0 / 0 | None | 70/70 at original editor | No |
+| Post an AX focus notification only | 1 / 1 | None | 70/70 at original editor | No |
+| Call `resignKey()` on the human window without choosing another receiver | 0 / 0 | Key flag cleared; responder and foreground unchanged | 70/70 at original editor | No |
+| Install a different responder in the same key window | 1 / 1 | Responder changed; key and foreground unchanged | 10 original, 60 at alternate responder | No |
+| Make B key in the same app | 2 / 2 | B became key; original window's responder and foreground unchanged | 10 original, 60 at B | No |
+| CotEditor scrollbar value | 0 / 0 | None; scrollbar value read back | 70/70 at original editor | No |
+| Safari New Window | 0 / 0 | None; WindowServer reported new window | 70/70 at original editor | No |
+| Safari editor AXShowMenu | 0 / 0 | Human lost key; foreground and original responder unchanged | 12 original; 58 posted but not committed at original editor by deadline | No |
+| Chrome New Window | 0 / 0 | Chrome became foreground; human resigned key and active | 22 original; 48 blocked by foreground gate | No |
+
+These interventions separate signals from causes. A notification alone did not move input. An explicit local key resignation alone did not redirect input. Under a held foreground PID, switching only the original window's responder moved the first subsequent commit to that other responder, and making B key moved the first subsequent commit to B. In the Safari menu run, the human resigned key 69 ms into the request, with no foreground AX notification or sampled desktop app change. Input stopped reaching the original editor although its responder identity remained unchanged. The local resignation control disproves “key resignation by itself explains the lost commits”; the internal consumer of the missing input is unverified. Chrome's frontmost PID changed at 278 ms, followed by human key loss at 287 ms and the first suppressed key at 291 ms. These numbers are relative to request start and are not bounds on app latency. Preserving the synthetic mark was compatible with all these failures.
+
+The broker thresholds and routes were unchanged. CotEditor's earlier focus notification did not recur in these two runs; the manufactured control shows a notification by itself is insufficient to break input. The user account's enabled sources listed ABC but not Kotoeri, so no input source was enabled or switched. Real IME continuity and the destination of the Safari missing presses remain unverified. Raw traces: `.work/continuity-final.jsonl` and `.work/continuity-final/*.{fixture,stream}`.
+
+The same frozen broker moved a synthetic image window in previously untouched Preview twice with exact WindowServer readback and no observed activation, focus change, or AX focus notification. In the typing arm 70/70 presses committed to the original editor; in the mark arm the synthetic composition stayed marked. Literal drag refused before dispatch in both arms with the first-mouse, key-policy and receiver-state reason. This is a result-only geometry route, not verification of native drag. Raw traces: `.work/preview-holdout.jsonl` and `.work/preview-holdout/*.{fixture,stream}`.
