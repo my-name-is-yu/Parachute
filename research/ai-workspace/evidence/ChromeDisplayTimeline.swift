@@ -78,6 +78,22 @@ func focus() {
     }
 }
 
+func created(_ observer: AXObserver, _ element: AXUIElement, _ notification: CFString,
+             _ context: UnsafeMutableRawPointer?) {
+    var id: UInt32 = 0
+    let status = windowID(element, &id)
+    emit("ax-window-created", ["id": id, "status": status])
+}
+
+var windowObserver: AXObserver?
+if AXObserverCreate(pid, created, &windowObserver) == .success, let windowObserver {
+    let status = AXObserverAddNotification(windowObserver, chrome, kAXWindowCreatedNotification as CFString, nil)
+    emit("ax-observer", ["status": status.rawValue])
+    if status == .success {
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(windowObserver), .commonModes)
+    }
+}
+
 guard CGDisplayRegisterReconfigurationCallback(reconfigured, nil) == .success else { exit(3) }
 let screens = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                       object: app, queue: .main) { _ in sample("appkit-displays") }

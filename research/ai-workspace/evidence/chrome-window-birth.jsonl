@@ -1,0 +1,5 @@
+{"route":"ax-new-window","started":726281342583,"wid":905,"externalAX":726394162041,"physical":{"ns":726398872208,"frame":[60,110,640,540],"space":1},"virtual":{"ns":726457426208,"frame":[-1236,68,640,540],"space":40},"complete":7,"marker":null}
+{"route":"applescript","started":728567170500,"wid":922,"externalAX":728870753250,"physical":{"ns":728843966250,"frame":[60,110,640,540],"space":1},"virtual":{"ns":728882092833,"frame":[-1236,68,640,540],"space":40},"complete":39,"marker":null}
+{"route":"dock","started":731304629750,"wid":929,"externalAX":731993597125,"physical":{"ns":731952331166,"frame":[60,110,640,540],"space":1},"virtual":{"ns":732008011791,"frame":[-1236,68,640,540],"space":40},"complete":26,"marker":null}
+{"route":"blank","started":733834306375,"wid":null,"externalAX":null,"physical":null,"virtual":null,"complete":43,"marker":{"count":0},"pageFocused":true}
+{"route":"popup","started":736250205000,"wid":944,"externalAX":736399346083,"physical":{"ns":736398597541,"frame":[60,110,640,606],"space":1},"virtual":{"ns":736430706166,"frame":[-1236,68,640,606],"space":40},"complete":7,"marker":{"count":1,"pixelsSampled":5358,"pts":736.417166666}}

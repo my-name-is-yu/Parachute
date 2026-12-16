@@ -58,3 +58,23 @@ DYLD_INSERT_LIBRARIES="$TEST_DIR/marker.dylib" "$TEST_DIR/hardened-host"
 | Chrome Native Messaging | Supported connection between a consenting extension and an allowlisted helper. Helper runs outside Chrome; it does not itself grant native input routing, CDP, or hidden compositor access. |
 
 Only the self-built host was subjected to the library-load control. Chrome, Skydive, Codex, SIP and TCC were not modified. The least-coupled next live trial is the browser-local transport, not a system-process modification.
+
+## Chrome new-window birth after the reboot
+
+**Conditions.** Disposable Chrome profile, never-key B parked on V, Parachute verified foreground before each dispatch. The regular Parachute research fixture (no product parking session) ran two usable sets; the installed product ran one after clearing an unrelated Developer Tools Access prompt and hiding the Simulator window that intercepted the picker click. The gate was foreground Parachute, not marked text in A. The Dock calls in the regular-window control activated a different disposable Chrome instance and are not usable target trials.
+
+**Measured with the installed product.** Every new standard Chrome window was first sampled on physical Space 1, then sampled on V (Space 40). Times below are milliseconds from dispatch; the AX callback is from the separate observer, not the product's internal callback.
+
+| Route | First physical geometry | External AXWindowCreated | First virtual geometry | Physical capture |
+|---|---:|---:|---:|---|
+| AX File → New Window | 117.5 | 112.8 | 176.1 | 7 complete frames, no unique content marker |
+| AppleScript make new window | 276.8 | 303.6 | 314.9 | 39 complete frames, no unique content marker |
+| Dock New Window | 647.7 | 689.0 | 703.4 | 26 complete frames, no unique content marker |
+| `target=_blank` | No new native window | None | — | C loaded and took page focus; 0/43 complete frames with its marker |
+| `window.open` popup | 148.4 | 149.1 | 180.5 | C marker visible in 1/7 complete physical frames |
+
+The popup marker appeared at presentation time 736.417 s, between the first physical and first virtual geometry samples. The regular-window fixture left the AX, AppleScript and popup windows on the physical display in both usable sets; `_blank` reached C without a new native window. The three non-marker routes' capture counts do not establish that their chrome was never drawn. Chrome became foreground after each installed trial, so the foreground gate did not prevent activation.
+
+**Inference and limits.** These routes did not establish native birth on V. Installed auto-parking took effect, but did not prevent popup exposure. External notification time is not a measurement of the internal product callback or exact move dispatch. An absence of marker frames is not proof of zero physical exposure, and A's IME was not tested in this foreground setup. The results do not explain the previous window relocation during display setup.
+
+Evidence: `evidence/chrome-window-birth.jsonl`; raw VM trace: `~/.devin-files/parachute-virtual-windows/active-placement-va6ulmar/` (installed) and `active-placement-psmhdr91/` (regular-window control). `ChromeDisplayTimeline.swift` records native frame, Space and the external AX creation notification on the same uptime clock.
