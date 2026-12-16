@@ -304,8 +304,75 @@ static int RelayAX(pid_t pid, CGWindowID wid, pid_t front, NSString *title, CGRe
     return result;
 }
 
+static int TitleDrag(int argc, const char **argv) {
+    if (argc != 11 || !CGPreflightPostEventAccess()) return 2;
+    int mode = atoi(argv[1]);
+    pid_t pid = atoi(argv[3]);
+    CGWindowID wid = atoi(argv[4]);
+    if ((mode != 7 && mode != 8) || pid < 2 || Front() != pid ||
+        CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, kCGMouseButtonLeft)) return 2;
+    CGPoint points[3];
+    for (int i = 0; i < 6; i++) {
+        char *end;
+        double v = strtod(argv[5+i], &end);
+        if (end == argv[5+i] || *end || !isfinite(v) || fabs(v) > 10000) return 2;
+        if (i % 2) points[i/2].y = v;
+        else points[i/2].x = v;
+    }
+    NSString *title = @"Parachute Takeover B";
+    CGRect box = Target(pid, wid, title);
+    CGPoint local = CGPointMake(points[0].x-box.origin.x, points[0].y-box.origin.y);
+    if (CGRectIsNull(box) || local.x < 100 || local.x > box.size.width-80 ||
+        local.y < 6 || local.y > 24 || !CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()), points[0])) return 3;
+    void *sky = Sky();
+    CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    ProcessSerialNumber psn = {0};
+    if (!sky || !source || WindowPSN(sky, pid, wid, &psn)) {
+        if (source) CFRelease(source);
+        if (sky) dlclose(sky);
+        return 5;
+    }
+    const NSInteger n = 12, releaseStep = n + 2;
+    int64_t group = (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    int status = 3;
+    CGPoint previous = points[0];
+    for (NSInteger i = 0; i <= releaseStep; i++) {
+        CGEventType type = i == 0 ? kCGEventLeftMouseDown : i < releaseStep ? kCGEventLeftMouseDragged : kCGEventLeftMouseUp;
+        double f = (double)i/n;
+        CGPoint p = i > n ? points[2] : CGPointMake(points[0].x+f*(points[1].x-points[0].x),
+                                                   points[0].y+f*(points[1].y-points[0].y));
+        CGRect current = Target(pid, wid, title);
+        if (CGRectIsNull(current) || Front() != pid) break;
+        CGPoint inWindow = CGPointMake(p.x-current.origin.x, p.y-current.origin.y);
+        CGEventRef e = CGEventCreateMouseEvent(source, type, p, kCGMouseButtonLeft);
+        if (!e) break;
+        CGEventSetFlags(e, kCGEventFlagMaskCommand);
+        CGEventSetIntegerValueField(e, kCGMouseEventClickState, 1);
+        CGEventSetDoubleValueField(e, kCGMouseEventPressure, type == kCGEventLeftMouseUp ? 0 : 1);
+        CGEventSetIntegerValueField(e, kCGMouseEventDeltaX, llround(p.x-previous.x));
+        CGEventSetIntegerValueField(e, kCGMouseEventDeltaY, llround(p.y-previous.y));
+        previous = p;
+        CGPoint before = Pointer();
+        uint64_t postedAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        Event(sky, e, pid, wid, mode, inWindow, i == 0 ? 2 : 3, 1, group, NO);
+        CFRelease(e);
+        usleep(i == n ? 200000 : 50000);
+        CGPoint after = Pointer();
+        printf("{\"kind\":\"title-event\",\"step\":%ld,\"type\":%u,\"point\":[%.1f,%.1f],"
+               "\"frameBefore\":[%.1f,%.1f],\"cursorBefore\":[%.1f,%.1f],\"cursorAfter\":[%.1f,%.1f],\"postedNs\":%llu}\n",
+               (long)i, type, p.x, p.y, current.origin.x, current.origin.y, before.x, before.y, after.x, after.y,
+               (unsigned long long)postedAt);
+        fflush(stdout);
+        if (i == releaseStep) status = 0;
+    }
+    CFRelease(source);
+    dlclose(sky);
+    return status;
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
+        if (argc > 2 && !strcmp(argv[2], "fixture-title-drag")) return TitleDrag(argc, argv);
         if ((argc != 6 && argc != 9 && argc != 10) || !CGPreflightPostEventAccess()) return 2;
         NSInteger mode = atoi(argv[1]);
         NSString *op = @(argv[2]);

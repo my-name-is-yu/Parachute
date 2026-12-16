@@ -34,6 +34,36 @@ private final class Frames: NSObject, SCStreamOutput {
     private func strideRows(_ height: Int) -> StrideTo<Int> { stride(from: 0, to: height, by: 2) }
 }
 
+private final class MarkerFrames: NSObject, SCStreamOutput {
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, let buffer = sample.imageBuffer,
+              let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
+                          as? [[SCStreamFrameInfo: Any]])?.first,
+              info[.status] as? Int == SCFrameStatus.complete.rawValue,
+              CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let bytes = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return }
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        var count = 0
+        var firstX = CVPixelBufferGetWidth(buffer)
+        var lastX = -1
+        for y in 0..<CVPixelBufferGetHeight(buffer) {
+            for x in 0..<CVPixelBufferGetWidth(buffer) {
+                let px = bytes + y*stride + x*4
+                if px[0] > 235 && px[1] < 24 && px[2] > 235 {
+                    count += 1
+                    firstX = min(firstX, x)
+                    lastX = max(lastX, x)
+                }
+            }
+        }
+        let pts = sample.presentationTimeStamp
+        let nanos = CMTimeConvertScale(pts, timescale: 1_000_000_000, method: .default).value
+        emit(["kind": "physical-marker", "timestampNs": nanos, "observedNs": clock_gettime_nsec_np(CLOCK_UPTIME_RAW),
+              "pixels": count, "firstX": firstX, "lastX": lastX])
+    }
+}
+
 @main
 struct WindowStrip {
     @MainActor static func main() async throws {
@@ -45,6 +75,26 @@ struct WindowStrip {
             emit(["display": [physical.minX, physical.minY, physical.width, physical.height],
                   "visible": [visible.minX, main.frame.maxY - visible.maxY, visible.width, visible.height],
                   "notchInset": main.safeAreaInsets.top, "scale": main.backingScaleFactor])
+            return
+        }
+        if args == ["physical-marker"], CGPreflightScreenCaptureAccess() {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            guard let screen = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else { exit(3) }
+            let config = SCStreamConfiguration()
+            config.width = screen.width
+            config.height = screen.height
+            config.pixelFormat = kCVPixelFormatType_32BGRA
+            config.minimumFrameInterval = CMTime(value: 1, timescale: 12)
+            config.showsCursor = false
+            let output = MarkerFrames()
+            let stream = SCStream(filter: SCContentFilter(display: screen, excludingWindows: []),
+                                  configuration: config, delegate: nil)
+            try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: .main)
+            try await stream.startCapture()
+            emit(["kind": "ready", "width": config.width, "height": config.height])
+            try await Task.sleep(for: .seconds(5))
+            try await stream.stopCapture()
+            withExtendedLifetime(output) {}
             return
         }
         if args.first == "drag", args.count == 5 {

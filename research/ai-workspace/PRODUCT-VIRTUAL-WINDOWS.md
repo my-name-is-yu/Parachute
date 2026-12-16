@@ -85,6 +85,25 @@ To distinguish an AppKit clamp from a WindowServer clamp, record the requested f
 
 The VM-only `targeted-title-drag-probes.patch` contains the compiled SkyLight/SLPS drag and physical marker capture probes; `window-strip-loop.py` adds the gated variants. The runner stopped before dispatch (`title-drag-main.log`); the patch is not needed by the product or the existing research harness.
 
+#### Post-reboot targeted drag and offscreen placement
+
+After the VM reboot, physical capture returned a 1600 × 1200 image in 6.38 s, the AppKit/Quartz geometry query completed in 10.84 s, and a separate query confirmed ABC. Each batch used one virtual display. The first batch repositioned that display only for the bottom and side controls. The final endpoint batch moved the event coordinates from the physical title bar to the point corresponding to 99.84% intended virtual overlap, then sent the last Command-drag and up both at the selected endpoint. The harness required B to have been AX focused and A to report fresh marked `か` before dispatch.
+
+Both targeted paths (`SLEventPostToPid` and `SLPSPostEventRecordTo`) left B at (830, 110) in the sampled frames: **2/2** trials at each of the virtual, physical, and outside-all-displays endpoints. B remained on Space 1 and entirely on the physical display. The magenta marker stayed at 11,360 exposed pixels per sampled frame. A retained sampled AX focus and committed `か` on Return in all six trials; native key/first-responder state was not measured. The sampled Quartz cursor remained at (270, 325); the desktop-independent stream running across dispatch produced 25 distinct complete frames per trial. A successful send or record-post status does not establish that the native title-bar drag handler ran. **No targeted drag crossed the window-overlap threshold**, so these trials cannot say whether Space assignment follows area, the input pointer, or the release event location.
+
+One IME-gated control using global HID posting at the same title-bar coordinates moved B to (−639, 110), transferred it to the virtual Space, and ended A's composition early. That verifies the grab point could move the window by a global event route, but the route changes more than release position and does not separate pointer location from overlap.
+
+| AX placement, 640 × 540 B | Requested → readback | Actual exposure and result |
+|---|---|---|
+| Bottom, virtual origin (−1280, 1192) | (−1, 1197) → (−1, 1081), **2/2** | The physical strip grew from 639 × 3 to 639 × 119; the actual virtual intersection was 1 × 429. |
+| Side, virtual origin (1600, 739) | (1597, 200) → (1597, 200), **2/2** | The requested 3 × 540 physical strip and 637 × 1 virtual strip both existed. **99.35%** of B was outside both displays. |
+
+Both placements kept B on physical Space 1 in **2/2** trials each. A retained sampled AX focus and committed on Return in all four. SCWindow produced **25–26** distinct complete frames per capture. The side shield made all **1,620** pixels in the sampled physical strip black in both trials, compared with zero black pixels in either unshielded crop. The runner timed out waiting for B to disappear, so there is no matched no-B crop. This demonstrates mostly offscreen live rendering with a shielded physical edge, not zero physical overlap or compatibility with display/Space changes.
+
+The bottom clamp is not the earlier push down to the menu-bar boundary: this time the origin moved **up by 116 px**. The side control rules out a blanket prohibition on mostly-offscreen windows. Runtime tracing of the constraint return and submitted frame was blocked: LLDB reported `Not allowed to attach to process`, and the kernel reported that the installed Chrome is hardened and lacks `get-task-allow`. The AX request and WindowServer readback are known; the two intermediate values and the layer that changed the bottom frame are not. System policy and the installed browser were left unchanged.
+
+See [post-reboot trial evidence](evidence/targeted-title-drag-reboot.jsonl). The VM runner and raw logs are `window-strip-loop.py`, `title-drag-reboot.log`, and `title-drag-retry.log` under `~/.devin-files/parachute-virtual-windows/`.
+
 ### Installed build: three parked windows and a physical Space switch
 
 On the VM, park the three Chrome fixture windows from the app menu before entering Japanese text in same-PID A. Move A using the existing AX position probe, then switch the physical desktop from Space 1 to Space 386 and back using Mission Control or Control–Right/Left. Keep the previews closed, sample the three B windows with `VirtualWindowProbe.swift`, and restore each from the menu.
