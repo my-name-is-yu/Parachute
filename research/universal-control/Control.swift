@@ -29,6 +29,31 @@ enum Operation: String, Codable {
     case inspect, click, replaceText, selectText, replaceSelectedText, replaceRangeWithText
     case editText, retargetInactive, replaceDocumentText, renameFile
     case increment, decrement, scrollToVisible, pressMenuItem, drag, shortcut, newWindow
+    case doubleClick, rightClick, hover, composeText, dragAndDrop, copy, paste, newTab, dialog
+
+    var unservedState: StateRequirement? {
+        switch self {
+        case .doubleClick: .virtualized([.pointer, .buttons, .clickSequence, .keyWindow])
+        case .rightClick: .virtualized([.pointer, .buttons, .keyWindow, .tracking])
+        case .hover: .virtualized([.pointer, .buttons, .tracking])
+        case .composeText: .virtualized([.keyWindow, .responder, .composition])
+        case .drag: .virtualized([.pointer, .buttons, .keyWindow, .tracking])
+        case .dragAndDrop: .virtualized([.pointer, .buttons, .modifiers, .keyWindow, .tracking, .transfer])
+        case .shortcut: .virtualized([.modifiers, .keyWindow, .responder])
+        case .copy, .paste: .virtualized([.keyWindow, .responder, .transfer])
+        case .newTab, .newWindow, .dialog: .unverifiedEquivalent
+        default: nil
+        }
+    }
+}
+
+enum ReceiverState: String, Codable {
+    case pointer, buttons, modifiers, clickSequence, keyWindow, responder, composition, tracking, transfer
+}
+
+enum StateRequirement {
+    case virtualized([ReceiverState])
+    case unverifiedEquivalent
 }
 
 struct Request: Codable {
@@ -68,6 +93,8 @@ struct Result: Codable {
     var focusNotification: Bool? = nil
     var cursorChanged: Bool? = nil
     var effectObserved: Bool? = nil
+    var requiredReceiverState: [ReceiverState]? = nil
+    var virtualizedReceiverAvailable: Bool? = nil
     var ime: String = "not observed by engine"
 }
 
@@ -239,7 +266,8 @@ func action(_ request: Request, for element: AXUIElement) -> Action? {
     guard read(element, "AXEnabled") as? Bool != false else { return nil }
     let name: String
     switch request.operation {
-    case .inspect, .replaceDocumentText, .renameFile, .drag, .shortcut, .newWindow: return nil
+    case .inspect, .replaceDocumentText, .renameFile, .drag, .shortcut, .newWindow,
+         .doubleClick, .rightClick, .hover, .composeText, .dragAndDrop, .copy, .paste, .newTab, .dialog: return nil
     case .click:
         guard ["AXButton", "AXCheckBox", "AXRadioButton", "AXSwitch"].contains(role(element)) else { return nil }
         name = "AXPress"
@@ -451,10 +479,13 @@ func run(_ request: Request, journal: URL) -> Result {
         })
     }
     guard let id = request.id else { return refuse("mutation requires an id") }
-    switch request.operation {
-    case .drag: return refuse("first-mouse, key eligibility, and drag state cannot be established externally")
-    case .shortcut, .newWindow: return refuse("no verified window-scoped capability")
-    default: break
+    switch request.operation.unservedState {
+    case let .virtualized(states):
+        return Result(outcome: .refused, reason: "no eligible verified virtualized-state receiver",
+                      requiredReceiverState: states, virtualizedReceiverAvailable: false)
+    case .unverifiedEquivalent:
+        return refuse("no verified window-scoped equivalent")
+    case nil: break
     }
     let control: AXUIElement
     let route: Action

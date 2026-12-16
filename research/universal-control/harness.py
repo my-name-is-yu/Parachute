@@ -134,6 +134,18 @@ def native(output, variant, journal):
             trials.append(emit(f"{variant}/{label}", target=target, engine=response, replay=replay,
                                human=continuity(records), internal=events, pixels=pixels))
         if variant == "appkit":
+            request_id = str(uuid.uuid4())
+            for operation, required in [
+                ("hover", {"pointer", "buttons", "tracking"}),
+                ("drag", {"pointer", "buttons", "keyWindow", "tracking"}),
+                ("composeText", {"keyWindow", "responder", "composition"}),
+            ]:
+                reply = engine(journal, target, operation, id=request_id)
+                assert reply["outcome"] == "refused" and "route" not in reply, reply
+                assert reply["virtualizedReceiverAvailable"] is False, reply
+                assert set(reply["requiredReceiverState"]) == required, reply
+            assert not (journal / request_id.upper()).exists()
+            emit("appkit/state-policy", outcome="passed")
             start = len(read_log(log))
             proc.stdin.write(b"drag\n")
             proc.stdin.flush()

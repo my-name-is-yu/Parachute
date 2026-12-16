@@ -120,3 +120,20 @@ No AppKit arm in this follow-up showed a sampled cursor delta. H denotes observe
 | New window | Refused | No verified window-scoped route. |
 
 Except where noted, the refused requests had only 1–4 foreground samples, all with the synthetic mark. No visual effect criterion was required for the two AX text operations.
+
+### Operation-state engine: CotEditor rerun and fresh TextMate
+
+The broker and fixed eight-operation list were unchanged between the two trials. Both inspected the same broker SHA-256, `bd575aeaa4f941555fc4b378496deffeff831f7603383caa1e24ec6465ab17fc`. TextMate 2.0.23 was newly installed via Homebrew cask, with no prior exploration or app-specific code. Its first launch stopped before the window gate on the ordinary macOS first-open confirmation; accepting **Open** was setup, not an evaluated operation.
+
+| Request | CotEditor 7.2.1 rerun | TextMate 2.0.23 fresh |
+|---|---|---|
+| Click named Find button | Refused; no matching pressable button | Refused; no matching pressable button |
+| Type committed text | Observed via `AXValue`; H 13/13; duplicate suppressed | Observed via `AXValue`; H 12/12; duplicate suppressed |
+| Select first four UTF-16 units | Observed via `AXSelectedTextRange`; H 10/10; duplicate suppressed | Observed via `AXSelectedTextRange`; H 9/9; duplicate suppressed |
+| Scroll editor into view | Refused; editor lacks `AXScrollToVisible` | Refused; editor exposes no AX actions |
+| Drag | Refused; no eligible virtualized-state receiver | Same |
+| Find menu item | Refused; no matching window-scoped AX menu item | Same |
+| Shortcut | Refused; no eligible virtualized-state receiver | Same |
+| New window | Refused; no verified window-scoped equivalent | Same |
+
+These are two native editors, not coverage of arbitrary frameworks. Exact readback verifies only the requested semantic result, not native keyboard, gesture or clipboard behavior. Evidence: `.work/state-coteditor{,.jsonl}`, `.work/state-textmate-approved{,.jsonl}`, and first-open screenshot `.work/state-textmate-startup.png`.

@@ -49,6 +49,8 @@ For committed text, prefer a scoped editor or app command only when it can verif
 
 ## Final decision model
 
+The [operation-state model](STATE-MODEL.md) extends this decision model with Devin ③'s `de5a8ef` receiver-local Chromium result and distinguishes verified semantic effects from interactions that still need virtualized state.
+
 1. **Identify the intended model change, not the gesture used to produce it.** A scoped AX press, exact range splice, document-text property write, or window-folder-scoped file rename can avoid synthesizing mouse/keyboard state. Use a unique target and verify the actual change separately from the call's status.
 2. **When semantic control is unavailable, distinguish event delivery from the state each consumer queries.** Inactive `AXMain` made B look focused in AppKit, TextEdit and Chrome. B stayed non-key in the AppKit fixture; TextEdit actually inserted both test characters; Chrome saw both keys in B's document but did not insert text. For same-profile Chrome B, a whole-field `AXValue` produced trusted DOM input without document focus; range replacement didn't. Don't infer a working keyboard or IME lane from any of these readbacks.
 3. **Don't borrow shared state based on a promise to put it back.** For gestures, require evidence of first-mouse acceptance, key policy and held-state behavior; these are not generically observable before dispatch. For keys, an AX focus report or a record's success does not establish the real responder or unchanged human composition. No private mouse or follow-on key route is enabled in the generic broker. The explicit inactive AX retarget is diagnostic: a focus notification or activation makes the result interference, even when the AX effect is observed.
