@@ -36,6 +36,30 @@ python3 phase2.py .work/chrome-ax-test browser 'Google Chrome' \
 
 The `browser` command accepts a WindowServer owner name followed by executable and arguments, with literal `{profile}` and `{url}` placeholders. For Electron, give the Electron binary and `"$PWD/electron-fixture.cjs" '{url}'`; append `--fixture-accessibility` for the opt-in arm. For Firefox, give the Firefox binary and `--no-remote --profile '{profile}' '{url}'`. Neither needs modification to the broker.
 
+### Phase 3 probes
+
+Use the broker and fixture build commands above. Run the trials serially with fresh output directories on an isolated desktop. Each direct range trial is a new test target, not a fallback after an unknown result.
+
+```sh
+python3 phase3.py .work/appkit-selected-text appkit selected
+python3 phase3.py .work/chrome-selected-text chrome selected
+python3 phase3.py .work/chrome-direct-range chrome range
+python3 phase3.py .work/textedit-selected-text textedit selected
+python3 phase3.py .work/textedit-direct-range textedit range
+python3 phase3.py .work/safari-selected-text safari selected
+```
+
+The passive user-level IMK registration probe does not enable or select the source. In a disposable user account, build the canary app with this layout, copy it into `~/Library/Input Methods` only if no canary is present, and remove only the copied canary afterward.
+
+```sh
+mkdir -p .work/IMKCanary.app/Contents/MacOS
+cp IMKCanary.plist .work/IMKCanary.app/Contents/Info.plist
+xcrun swiftc -swift-version 6 IMKCanary.swift -o .work/IMKCanary.app/Contents/MacOS/IMKCanary
+codesign -s - .work/IMKCanary.app
+xcrun swiftc -swift-version 6 IMKRegistration.swift -o .work/imk-registration
+.work/imk-registration "$HOME/Library/Input Methods/IMKCanary.app"
+```
+
 ## Proxy integration boundary
 
 Launch `.work/control JOURNAL_DIR`, write one UTF-8 JSON object per line to stdin, and read one result line per request. Reuse a private durable directory for the journal across restarts. `.work/control --windows` is a harness-only discovery helper. No proxy code is changed.
@@ -45,6 +69,6 @@ Launch `.work/control JOURNAL_DIR`, write one UTF-8 JSON object per line to stdi
 {"target":{"pid":4242,"windowID":123},"operation":"click","id":"755e320a-cf5e-45fb-8916-09fa02e6ae7c","element":{"x":182,"y":206},"expect":{"element":{"name":"Counter"},"value":"1"}}
 ```
 
-Selectors use exact AX identifier/title/description, AX role, or absolute Quartz global coordinates in points (not proxy pixels); supplied qualifiers are conjunctive. The selected element must be in the exact target window tree. The window match rejects ambiguous CG/AX geometry rather than using title alone; bounds-based identity is still a prototype heuristic. Use fresh scene information and no concurrent clients to one target. Other operations are `replaceText` with `text`, `selectText` with a UTF-16 `selection:{location,length}`, `increment`, `decrement`, and `scrollToVisible`. These last three routes are implemented but not validated in this batch. No implicit raw-event fallback, key routing, focus restoration, menu activation or pasteboard mutation.
+Selectors use exact AX identifier/title/description, AX role, or absolute Quartz global coordinates in points (not proxy pixels); supplied qualifiers are conjunctive. The selected element must be in the exact target window tree. The window match rejects ambiguous CG/AX geometry rather than using title alone; bounds-based identity is still a prototype heuristic. Use fresh scene information and no concurrent clients to one target. Other operations are `replaceText` with `text`, `selectText` with a UTF-16 `selection:{location,length}`, `increment`, `decrement`, and `scrollToVisible`. These last three routes are implemented but not validated in this batch. `replaceSelectedText` requires both `text` and the already-selected UTF-16 range; it does not select the range for the caller. The experimental `replaceRangeWithText` tests the provider's parameterized attribute with those same fields and does not require an existing selection. Both range mutations verify the exact complete AX text splice rather than a caller-supplied postcondition. Neither is atomic with its preflight or a fallback for the other. No implicit raw-event fallback, key routing, focus restoration, menu activation or pasteboard mutation.
 
 `observed` means a requested AX effect changed from unsatisfied to satisfied, with no detected interruption during a bounded sample. `unknown` means dispatch may have happened; a proxy may verify from fresh pixels or an app-native observation, but must not resend the request or try a second route blindly. A mutation ID is claimed on disk before dispatch; a crash can leave it claimed before effect. `duplicate` is not a success receipt. `refused` means no dispatch; a refusal after the final focus gate may already have consumed the ID. `alreadySatisfied` indicates no operation was needed. `interference` conservatively reports a sampled difference or human-focus notification, not necessarily a proven responder loss; inspect `focusChanged` and `focusNotification` separately. Neither polling nor notifications prove the absence of all transient changes. The process cannot inspect another app's real IME composition; fixtures independently record their simulated marked-text lifetime.

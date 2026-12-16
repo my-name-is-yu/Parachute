@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>IMKCanary</string>
+    <key>CFBundleIdentifier</key><string>org.parachute.research.IMKCanary</string>
+    <key>CFBundleName</key><string>Parachute IMK Canary</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>InputMethodConnectionName</key><string>ParachuteIMKCanary_Connection</string>
+    <key>InputMethodServerControllerClass</key><string>ParachuteIMKCanaryController</string>
+    <key>LSBackgroundOnly</key><true/>
+    <key>ComponentInputModeDict</key>
+    <dict>
+        <key>tsInputModeListKey</key>
+        <dict>
+            <key>org.parachute.research.IMKCanary</key>
+            <dict>
+                <key>TISInputSourceID</key><string>org.parachute.research.IMKCanary</string>
+                <key>TISIntendedLanguage</key><string>en</string>
+                <key>tsInputModeDefaultStateKey</key><true/>
+                <key>tsInputModeIsVisibleKey</key><true/>
+                <key>tsInputModeScriptKey</key><string>smRoman</string>
+            </dict>
+        </dict>
+        <key>tsVisibleInputModeOrderedArrayKey</key>
+        <array><string>org.parachute.research.IMKCanary</string></array>
+    </dict>
+</dict>
+</plist>

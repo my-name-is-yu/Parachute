@@ -25,7 +25,8 @@ struct Expectation: Codable {
 }
 
 enum Operation: String, Codable {
-    case inspect, click, replaceText, selectText, increment, decrement, scrollToVisible
+    case inspect, click, replaceText, selectText, replaceSelectedText, replaceRangeWithText
+    case increment, decrement, scrollToVisible
 }
 
 struct Request: Codable {
@@ -43,6 +44,7 @@ struct Node: Codable {
     let name: String
     let actions: [String]
     let writable: [String]
+    let rangeAttributes: [String]
     let x: Double?
     let y: Double?
 }
@@ -107,6 +109,19 @@ func selectionValue(_ element: AXUIElement) -> Selection? {
     var range = CFRange()
     guard AXValueGetValue(value as! AXValue, .cfRange, &range) else { return nil }
     return Selection(location: range.location, length: range.length)
+}
+
+func rangeAttributes(_ element: AXUIElement) -> [String] {
+    var names: CFArray?
+    guard AXUIElementCopyParameterizedAttributeNames(element, &names) == .success else { return [] }
+    return (names as? [String] ?? []).filter { $0 == "AXReplaceRange" || $0 == "AXReplaceRangeWithText" }
+}
+
+func textRange(_ selection: Selection, in text: String) -> Range<String.Index>? {
+    guard selection.location >= 0, selection.length >= 0,
+          selection.location <= text.utf16.count,
+          selection.length <= text.utf16.count - selection.location else { return nil }
+    return Range(NSRange(location: selection.location, length: selection.length), in: text)
 }
 
 func windowBounds(_ target: Target) -> CGRect? {
@@ -188,10 +203,11 @@ func resolve(_ selector: Selector, in window: AXUIElement, nodes: [AXUIElement],
 enum Action {
     case perform(String)
     case set(String, CFTypeRef)
+    case parameterized(String, CFTypeRef)
 
     var name: String {
         switch self {
-        case let .perform(name), let .set(name, _): name
+        case let .perform(name), let .set(name, _), let .parameterized(name, _): name
         }
     }
 
@@ -199,7 +215,13 @@ enum Action {
         switch self {
         case let .perform(name): AXUIElementPerformAction(element, name as CFString)
         case let .set(name, value): AXUIElementSetAttributeValue(element, name as CFString, value)
+        case let .parameterized(name, value): sendParameterized(name, value, to: element)
         }
+    }
+
+    private func sendParameterized(_ name: String, _ value: CFTypeRef, to element: AXUIElement) -> AXError {
+        var response: CFTypeRef?
+        return AXUIElementCopyParameterizedAttributeValue(element, name as CFString, value, &response)
     }
 }
 
@@ -221,14 +243,24 @@ func action(_ request: Request, for element: AXUIElement) -> Action? {
     case .selectText:
         guard let selection = request.selection, writable(element, "AXSelectedTextRange"),
               let text = read(element, "AXValue") as? String,
-              selection.location >= 0, selection.length >= 0,
-              selection.location <= text.utf16.count, selection.length <= text.utf16.count - selection.location
+              textRange(selection, in: text) != nil
         else { return nil }
-        let swiftRange = NSRange(location: selection.location, length: selection.length)
-        guard Range(swiftRange, in: text) != nil else { return nil }
         var range = CFRange(location: selection.location, length: selection.length)
         guard let encoded = AXValueCreate(.cfRange, &range) else { return nil }
         return .set("AXSelectedTextRange", encoded)
+    case .replaceSelectedText:
+        guard let text = request.text, request.selection != nil,
+              ["AXTextField", "AXTextArea"].contains(role(element)),
+              writable(element, "AXSelectedText") else { return nil }
+        return .set("AXSelectedText", text as CFString)
+    case .replaceRangeWithText:
+        let attribute = "AXReplaceRangeWithText"
+        guard let text = request.text, let selection = request.selection,
+              ["AXTextField", "AXTextArea"].contains(role(element)),
+              rangeAttributes(element).contains(attribute) else { return nil }
+        var range = CFRange(location: selection.location, length: selection.length)
+        guard let encoded = AXValueCreate(.cfRange, &range) else { return nil }
+        return .parameterized(attribute, ["AXReplacementRange": encoded, "AXReplacementText": text] as CFDictionary)
     }
     return actions(element).contains(name) ? .perform(name) : nil
 }
@@ -313,8 +345,10 @@ func run(_ request: Request, journal: URL) -> Result {
     if request.operation == .inspect {
         return Result(outcome: .inspected, nodes: nodes.map { node in
             let point = position(node)
+            let textRole = ["AXTextField", "AXTextArea"].contains(role(node))
             return Node(role: role(node), name: names(node).joined(separator: " | "), actions: actions(node),
-                        writable: ["AXValue", "AXSelectedTextRange"].filter { name in writable(node, name) },
+                        writable: ["AXValue", "AXSelectedTextRange", "AXSelectedText"].filter { name in writable(node, name) },
+                        rangeAttributes: textRole ? rangeAttributes(node) : [],
                         x: point.map { Double($0.midX) }, y: point.map { Double($0.midY) })
         })
     }
@@ -322,7 +356,22 @@ func run(_ request: Request, journal: URL) -> Result {
     guard let control = resolve(selector, in: window, nodes: nodes, supports: { action(request, for: $0) != nil }),
           let route = action(request, for: control) else { return refuse("missing capability or ambiguous element") }
     let verifier: (() -> Bool)?
-    if let expect = request.expect {
+    var textPrecondition: (() -> Bool)?
+    if request.operation == .replaceSelectedText || request.operation == .replaceRangeWithText {
+        guard let text = request.text, let selection = request.selection,
+              let initial = read(control, "AXValue") as? String,
+              let range = textRange(selection, in: initial) else { return refuse("invalid text range") }
+        let requiresSelection = request.operation == .replaceSelectedText
+        guard !requiresSelection || selectionValue(control) == selection else {
+            return refuse("current selection does not match requested text range")
+        }
+        textPrecondition = {
+            (read(control, "AXValue") as? String) == initial &&
+                (!requiresSelection || selectionValue(control) == selection)
+        }
+        let expected = initial.replacingCharacters(in: range, with: text)
+        verifier = { (read(control, "AXValue") as? String) == expected }
+    } else if let expect = request.expect {
         guard let node = resolve(expect.element, in: window, nodes: nodes, supports: { textValue($0) != nil }) else {
             return refuse("missing or ambiguous expected-state probe")
         }
@@ -349,6 +398,7 @@ func run(_ request: Request, journal: URL) -> Result {
     case .accepted: break
     }
     guard focus.matches(Focus.capture()) else { return refuse("human focus changed before dispatch; id consumed") }
+    guard textPrecondition?() != false else { return refuse("text or selection changed before dispatch; id consumed") }
     let status = route.send(to: control)
     var focusChanged = false
     var cursorChanged = false
