@@ -7,6 +7,7 @@ private typealias SpaceList = @convention(c) (UInt32, CFArray, CFArray) -> Void
 private typealias CopySpaces = @convention(c) (UInt32, Int32, CFArray) -> Unmanaged<CFArray>?
 private typealias CopyDisplays = @convention(c) (UInt32) -> Unmanaged<CFArray>?
 private typealias Order = @convention(c) (UInt32, UInt32, Int32, UInt32) -> Int32
+private typealias Level = @convention(c) (UInt32, UInt32, Int32) -> Int32
 private typealias WindowID = @convention(c) (AXUIElement, UnsafeMutablePointer<UInt32>) -> Int32
 
 private func load<T>(_ handle: UnsafeMutableRawPointer, _ name: String, _: T.Type) -> T? {
@@ -69,6 +70,8 @@ func state() -> [String: Any] {
     let onscreen = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
     return [
         "frame": frame(rows?.first) as Any? ?? NSNull(),
+        "layer": rows?.first?[kCGWindowLayer as String] as Any? ?? NSNull(),
+        "listedOnScreen": onscreen.contains { $0[kCGWindowNumber as String] as? UInt32 == wid },
         "spaces": copy(cid, 0x7, ids)?.takeRetainedValue() as Any? ?? NSNull(),
         "front": front as Any? ?? NSNull(), "chromeAXFocusedWID": focusedID,
         "chromeAXFocusedTitle": focusedTitle as Any? ?? NSNull(), "axPosition": axPosition as Any? ?? NSNull(),
@@ -78,6 +81,41 @@ func state() -> [String: Any] {
             ($0[kCGWindowLayer as String] as? Int) == 0
         }.compactMap { $0[kCGWindowNumber as String] as? UInt32 }
     ]
+}
+
+func dockNodes(_ root: AXUIElement, depth: Int = 5) -> [AXUIElement] {
+    guard depth > 0 else { return [] }
+    let children = ax(root, kAXChildrenAttribute) as? [AXUIElement] ?? []
+    return children + children.flatMap { dockNodes($0, depth: depth - 1) }
+}
+
+func dockMenuRestore(_ dock: AXUIElement, title: String) -> Any {
+    let apps = dockNodes(dock).filter {
+        ax($0, kAXRoleAttribute) as? String == "AXDockItem" &&
+        ax($0, kAXTitleAttribute) as? String == "Google Chrome"
+    }
+    guard apps.count == 1, let item = apps.first else { return "no unique Chrome Dock item" }
+    let opened = AXUIElementPerformAction(item, "AXShowMenu" as CFString)
+    guard opened == .success else { return ["open": opened.rawValue] }
+    defer { _ = AXUIElementPerformAction(item, "AXCancel" as CFString) }
+    let expected = Set([title, "Parachute Takeover B"])
+    for _ in 0..<10 {
+        let nodes = dockNodes(item) + dockNodes(dock)
+        var candidates: [AXUIElement] = []
+        for node in nodes where ax(node, kAXRoleAttribute) as? String == kAXMenuItemRole {
+            if let name = ax(node, kAXTitleAttribute) as? String, expected.contains(name),
+               !candidates.contains(where: { CFEqual($0, node) }) {
+                candidates.append(node)
+            }
+        }
+        if candidates.count == 1 {
+            return ["open": opened.rawValue,
+                    "press": AXUIElementPerformAction(candidates[0], kAXPressAction as CFString).rawValue]
+        }
+        if candidates.count > 1 { return "ambiguous B window menu item" }
+        Thread.sleep(forTimeInterval: 0.1)
+    }
+    return "B window menu item not exposed"
 }
 
 while let line = readLine() {
@@ -106,6 +144,29 @@ while let line = readLine() {
     } else if op == "below", fields.count == 2, let relative = UInt32(fields[1]), relative != wid,
               let order = load(sky, "SLSOrderWindow", Order.self) {
         result = order(cid, wid, -1, relative)
+    } else if op == "order-in", fields.count == 1, ax(window, kAXMinimizedAttribute) as? Bool == true,
+              let order = load(sky, "SLSOrderWindow", Order.self) {
+        result = order(cid, wid, 1, 0)
+    } else if op == "float", fields.count == 1, ax(window, kAXMinimizedAttribute) as? Bool == true,
+              let level = load(sky, "SLSSetWindowLevel", Level.self) {
+        result = level(cid, wid, CGWindowLevelForKey(.floatingWindow))
+    } else if ["dock-restore", "dock-menu"].contains(op), fields.count == 1,
+              ax(window, kAXMinimizedAttribute) as? Bool == true,
+              let title = ax(window, kAXTitleAttribute) as? String,
+              let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first {
+        let root = AXUIElementCreateApplication(dock.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.5)
+        if op == "dock-menu" {
+            result = dockMenuRestore(root, title: title)
+        } else {
+            let matches = dockNodes(root).filter {
+                ax($0, kAXTitleAttribute) as? String == title &&
+                ax($0, kAXSubroleAttribute) as? String == "AXMinimizedWindowDockItem"
+            }
+            result = matches.count == 1
+                ? AXUIElementPerformAction(matches[0], kAXPressAction as CFString).rawValue as Any
+                : "no unique minimized Dock item (\(matches.count))" as Any
+        }
     } else if op == "display-space", fields.count == 2, let display = UInt32(fields[1]),
               let uuid = CGDisplayCreateUUIDFromDisplayID(display)?.takeRetainedValue(),
               let name = CFUUIDCreateString(nil, uuid) as String?,
