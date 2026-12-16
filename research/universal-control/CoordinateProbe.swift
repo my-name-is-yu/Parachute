@@ -5,7 +5,7 @@ import CoreGraphics
 func coordinateProbe(_ args: [String]) {
     guard args.count >= 7, let pid = pid_t(args[0]), let wid = Int32(args[1]),
           let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier == args[2],
-          ["targeted", "focused", "focused-no-fields", "targeted-front", "native"].contains(args[3]),
+          ["targeted", "focused", "focused-frames", "focused-no-fields", "targeted-front", "native"].contains(args[3]),
           ["hover", "drag"].contains(args[4]),
           let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, 0) as? [[String: Any]],
           let row = rows.first(where: {
@@ -17,6 +17,7 @@ func coordinateProbe(_ args: [String]) {
         return
     }
     let native = args[3] == "native"
+    let frameTrace = args[3] == "focused-frames"
     let foregroundControl = args[3] == "native" || args[3] == "targeted-front"
     let drag = args[4] == "drag"
     let initialFront = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -47,7 +48,20 @@ func coordinateProbe(_ args: [String]) {
         }
     }
     let first = points[0]
-    var lastScreen = startCursor
+    var lastScreen = frameTrace ? CGPoint(x: bounds.minX + first.x, y: bounds.minY + first.y) : startCursor
+    func capture(_ path: String) -> Bool {
+        let capture = Process()
+        capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        capture.arguments = ["-x", "-o", "-l\(wid)", path]
+        do { try capture.run() } catch { return false }
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.5
+        while capture.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        if capture.isRunning { capture.terminate(); return false }
+        return capture.terminationStatus == 0
+    }
+    var frame = 0
     func post(_ type: CGEventType, _ local: CGPoint) -> Bool {
         let screen = CGPoint(x: bounds.minX + local.x, y: bounds.minY + local.y)
         guard let event = CGEvent(mouseEventSource: source, mouseType: type,
@@ -72,6 +86,11 @@ func coordinateProbe(_ args: [String]) {
                                   "front": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0,
                                   "cursorChanged": CGEvent(source: nil)?.location != startCursor,
                                   "sharedHeld": CGEventSource.buttonState(.combinedSessionState, button: .left)])
+        if frameTrace && posted {
+            let path = URL(fileURLWithPath: args[5]).deletingPathExtension().path + "-step-\(frame).png"
+            emit("coordinate-frame", ["step": frame, "kind": type.rawValue, "captured": capture(path)])
+            frame += 1
+        }
         return posted
     }
     guard post(.mouseMoved, first), NSWorkspace.shared.frontmostApplication?.processIdentifier == initialFront,
@@ -89,17 +108,11 @@ func coordinateProbe(_ args: [String]) {
         }
         last = point
     }
-    let capture = Process()
-    capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    capture.arguments = ["-x", "-o", "-l\(wid)", args[5]]
-    if complete {
-        try? capture.run()
-        let deadline = ProcessInfo.processInfo.systemUptime + 0.5
-        while capture.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
-        }
-        if capture.isRunning { capture.terminate() }
-    }
+    if complete { _ = capture(args[5]) }
     if drag, !post(.leftMouseUp, last) { complete = false }
+    if frameTrace && drag && complete && NSWorkspace.shared.frontmostApplication?.processIdentifier == initialFront {
+        let next = CGPoint(x: first.x, y: last.y)
+        complete = post(.mouseMoved, next)
+    }
     emit(complete ? "coordinate-complete" : "coordinate-incomplete", ["target": wid])
 }

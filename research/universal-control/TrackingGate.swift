@@ -132,10 +132,13 @@ private final class GateView: NSView {
         if event.type == .mouseExited { entered = false }
         if event.type == .leftMouseDown { held = true }
         if event.type == .leftMouseUp { held = false }
+        let cursor = NSEvent.mouseLocation
+        let windowCursor = window?.mouseLocationOutsideOfEventStream
         emit("tracking-view", ["kind": event.type.rawValue, "origin": origin, "entered": entered,
                                "localHeld": held, "sharedHeld": NSEvent.pressedMouseButtons & 1 != 0,
                                "active": NSApp.isActive, "key": window?.isKeyWindow ?? false,
-                               "cursorX": NSEvent.mouseLocation.x, "cursorY": NSEvent.mouseLocation.y,
+                               "cursorX": cursor.x, "cursorY": cursor.y,
+                               "windowCursorX": windowCursor?.x ?? 0, "windowCursorY": windowCursor?.y ?? 0,
                                "x": event.locationInWindow.x, "y": event.locationInWindow.y])
     }
 

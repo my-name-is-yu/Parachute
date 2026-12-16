@@ -358,6 +358,44 @@ Pencil2D was x86_64-only and failed to launch on the arm64 test machine without 
 
 The two scored Tiled predictions share one tool and are not independent apps: **2/3** scorable cases on **two** fresh apps, with the default cursor-at-down position correctly predicted on **1/2** apps. The installed Tiled links Qt 6.10.2, whose [Cocoa getter](https://github.com/qt/qtbase/blob/v6.10.2/src/plugins/platforms/cocoa/qcocoacursor.mm#L51) maps `[NSEvent mouseLocation]` to Qt screen coordinates. Matching source, the live Rectangular Select overlay, and the controlled parked-point change support a queried-global-pointer admission threshold; they do not show that subsequent bounds depend on the global pointer. All scored broker arms preserved **70/70** typing and sampled foreground, responder, cursor and shared-button state, with no observed AX focus notification. Physical Japanese IME was not tested. Evidence: `.work/motion-colorsync-{hid,matched}*` and `.work/motion-tiled-select-{hid,private,offset}*`.
 
+## Queried-pointer backing and Blender trajectory
+
+**macOS 26.6.2 (25G83), arm64, SIP enabled.** Read-only disassembly from our own process resolved these call chains (offsets are relative to each image):
+
+| AppKit entry | Backing read |
+|---|---|
+| `+[NSEvent mouseLocation]` (+0x65f74) | Calls authenticated import stub +0x10f70b0 → `SLSCurrentInputPointerPosition`; AppKit flips the screen Y axis. SkyLight gets `CGSScoreboard()` and loads two floats through its first pointer, with a fallback global if the scoreboard is null. The separate `SLSGetCurrentCursorLocation`/ `CGSGetCurrentCursorLocation` alias also uses the scoreboard, but is not this AppKit call target. |
+| `-[NSWindow mouseLocationOutsideOfEventStream]` (+0x65f30) | Calls class `mouseLocation`, then tail-calls `convertPointFromScreen:` on the window. No separate window pointer state is read by this wrapper. |
+| `+[NSEvent pressedMouseButtons]` (+0x11a348) | Enumerates 0…31 with selector argument 1 in `SLSInputButtonState` (AppKit import stub +0x10f74d0). The state helper takes the scoreboard's second pointer, dereferences it and tests bit 0 at byte `0x194 + button`. Do not equate that selector with the public CGEvent source-state enum. |
+
+`CGSScoreboard` (+0x2bc4) returns an already-cached object on its hot path. On initialization it calls `_CGSGetEventShmem` and `CGSEventScoreboardCreateFromShmemEntries`. Thus the normal getter reads mapped WindowServer event state; it is neither a synchronous WindowServer request per sample nor a cache of the last delivered coordinates. This proves the backing and initialization path, not that two clients have identical mappings or that a receiver-selectable scoreboard setter exists.
+
+**Owned receiver.** Under minimal priming and the existing PID posting route (including window-local coordinates, zero mouse subtype, target and pointer-window fields), the inside arm delivered move/down/drag/up at local X=140→180 while the queried window X stayed 200. In the outside arm, down/drag/up arrived at the same X values while the getter stayed −20. AppKit screen X stayed at the actual parked X (310 inside, 90 outside); the local view latch was down at press/drag and released on up, while the AppKit shared left bit remained up throughout. Both arms gave the human fixture 70/70 typed characters with no foreground or key loss or AX focus notification. The tested route is not a receiver-only write. No evidence-backed alternate write was found or attempted; no guessed connection property or event type was sent to WindowServer. Tiled and Blender were not run with an unproven setter.
+
+### Blender: fixed input, three parked starts
+
+On the disposable Blender 5.3.1 Move gizmo scene, the object was reset to Z=0 before each arm. The synthetic viewport coordinates and deltas were identical (down at local 660,459; drag to Y=434,410,384,356; up at the last point; then a plain move). Only setup parking X was varied at Quartz Y=489. Per-event window captures add time between events, so this is not a timing-equivalent replay of the original broker or HID. The Z readbacks below are in meters:
+
+| Parked X | Before / primed | Initial move / down | Drag 1 | Drag 2 | Drag 3 | Drag 4 | Up | Next move / final |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 610 (left) | 0 | 0 | −0.5736 | −0.5736 | −0.5736 | −0.5736 | −0.5736 | −0.5736 |
+| 660 (center) | 0 | 0 | −0.57191 | −0.57191 | −0.57191 | −0.57191 | −0.57191 | −0.57191 |
+| 710 (right) | 0 | 0 | −0.57023 | −0.57023 | −0.57023 | −0.57023 | −0.57023 | −0.57023 |
+
+All 24 step captures completed, the parked cursor and shared button did not change at the sender's samples, and foreground typing was 70/70 in each arm without foreground, key or responder loss. Thus the magnitude depends on the parked point in this sample, but there was no sign flip. All displacement was already visible after the first drag and remained after up and a plain move. A second drag was not tested. The fixed-X plateau does **not** tell whether the receiver latched a value at admission or repeatedly queried a stationary cursor. The matching Blender source predicts per-move reads **if** warp mode is entered; the live branch was not traced. To discriminate, hold initial setup fixed and perturb only the queried location after an admitted first drag in a separate diagnostic, or trace the actual mode. Do not infer grab-point or cross-view shared-state causality from this test. Tiled's source already separates the global threshold from subsequent event-derived tile bounds; no fresh Tiled trajectory was measured.
+
+Evidence: `.work/getter-blender-{left,center,right}/`, the corresponding JSONL traces, and `.work/getter-blender-z-{left,center,right}.png`.
+
+### Chess: PID tap observations
+
+The listen-only Chess PID tap saw all seven gesture records in both arms on the already-advanced white-turn board. Match by event number 17 to exclude an additional priming-associated type 1 record at (0,0). Gesture phases, positions, pressure, flags, click state, button number, subtype and pointer-window fields matched; the initial move's Y delta did not (HID 15, private 0, with differing pointer setup); down through up deltas matched. Source PID (41), source-state field 45 (HID=1, private readback was not a valid public state-ID enum value), secondary window field 52 (440579 vs 190), and field 101 (60 vs the private probe marker) differed. These readings are at the PID tap, not a view handler or evidence that Chess tests any of those fields.
+
+Neither arm made the attempted move on that advanced board. The earlier valid paired g-file result (HID moved/private did not) did not have a tap. A new private arm at local (520,493)→(520,447) **did** move a pawn and changed the turn to Black, with all seven PID records, 70/70 human typing, no observed AX focus notification/foreground/key loss, and no sampled real cursor move or shared left hold. The attempted matched HID arm was refused before dispatch because White was no longer to move. This disproves a blanket Chess private-route failure but does not identify a field that explains the earlier failure. Evidence: `.work/chess-pidtap-{foreground,private,f-private,f-hid}*`.
+
+### Real-cursor borrowing (degraded, separate)
+
+The Blender/Tiled parked-point measurements are setup perturbations, not cursor sharing during a gesture. The SDK documents that warp changes the global cursor without emitting a move event, and mouse/cursor association changes absolute coordinates for the foreground application while still exposing deltas. Neither provides receiver-only state. A live query-window borrow/hide/restore with hover, lost-move and cursor-visibility controls was not measured here; do not infer continuity from warp producing no event or from the stationary-cursor typing arms. This is not a broker route.
+
 ### Stock TextMate launch boundary (SIP enabled)
 
 An ad-hoc non-hardened owned control loaded the inert dylib and emitted its constructor marker. Two fresh direct launches of the unmodified installed TextMate executable (baseline and `DYLD_INSERT_LIBRARIES` set only for the child) both stayed alive for two seconds and exited 0 on termination; neither emitted the marker. The target has hardened runtime, `disable-library-validation=true`, `get-task-allow=false`, and no `allow-dyld-environment-variables` entitlement. Thus the tested launch route did not load the module despite the library-validation exception. This is a stock-app contrast to Devin ③'s owned loader controls, not evidence of exactly where dyld filtered the request. No getter interposition, attach, re-signing, input-source change, or system-policy change was performed. A launch-time route requires a new process and a receiver that permits the environment and library; an explicit plugin would instead need a host contract granting access to the consuming layer.

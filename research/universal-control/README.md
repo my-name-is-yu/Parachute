@@ -115,6 +115,22 @@ python3 coordinate_broker_trials.py .work/coordinate-holdout Blender Untitled 66
 
 Run serially in an isolated VM. The HID experiment intentionally moves the physical cursor and its handoff arm intentionally changes foreground ownership between owned apps. The broker holdout helper parks the cursor during setup; adapt its global parking point and window-local gesture path to a disposable scene with the Move gizmo selected. The broker itself never parks the pointer.
 
+### Queried-pointer probes
+
+The read-only getter and PID tap probes are separate from the broker. See [queried-pointer evidence](COMPATIBILITY.md#queried-pointer-backing-and-blender-trajectory) for the tested build and image-relative addresses.
+
+```sh
+xcrun clang -Wall -Wextra GetterTrace.m -framework AppKit -framework CoreGraphics -o .work/getter-trace
+.work/getter-trace SLSCurrentInputPointerPosition SLSInputButtonState SLSGetCurrentCursorLocation \
+  A+10f70b0 A+10f74d0 A+16d3380 A+16a2300 'A*69b215a8' 'A*69b21990' S+2bc4 S+e150 S+2fe304
+xcrun swiftc -swift-version 6 MouseTap.swift -o .work/mouse-tap
+.work/mouse-tap CHESS_PID 7
+python3 focus_mouse_trials.py .work/getter-owned inside outside
+python3 focus_stock_trials.py .work/getter-blender-left Blender Untitled org.blenderfoundation.blender drag 660,459 660,434 660,410 660,384 660,356 --minimal --pointer 610 489 --frames
+```
+
+Repeat the Blender arm in a fresh output directory with the same scene reset to Z=0 and pointer X=660 or 710. Frame capture changes cadence; this mode records each event and a following plain move, not another drag. Run the PID tap concurrently with a matched gesture in the disposable app; it requires existing Input Monitoring access.
+
 ## Proxy integration boundary
 
 Launch `.work/control JOURNAL_DIR`, write one UTF-8 JSON object per line to stdin, and read one result line per request. Reuse a private durable directory for the journal across restarts. `.work/control --windows` is a harness-only discovery helper. No proxy code is changed.
