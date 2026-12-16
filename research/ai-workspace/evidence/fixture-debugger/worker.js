@@ -19,6 +19,8 @@ async function operate(tab, origin, signal) {
   let interceptedTab;
   let routeMode;
   let downloadUiDisabled = false;
+  let fixtureDownload;
+  let chooserNode;
   const aiDownloads = new Set();
   const pendingDownloads = new Map();
   let downloadUpdates = Promise.resolve();
@@ -59,6 +61,7 @@ async function operate(tab, origin, signal) {
       send("Page.screencastFrameAck", {sessionId:params.sessionId}).catch(() => {});
       if (frames.length < 120) frames.push(params.data);
     } else if (["Page.javascriptDialogOpening", "Page.javascriptDialogClosed", "Page.fileChooserOpened"].includes(method)) {
+      if (method === "Page.fileChooserOpened") chooserNode = params.backendNodeId;
       report(origin, {event:method, params}).catch(console.error);
       if (method === "Page.javascriptDialogOpening" && dialogMode === "managed") {
         handleDialog().catch(console.error);
@@ -224,11 +227,38 @@ async function operate(tab, origin, signal) {
     openFile: () => startDialog("openFile"),
     savePanel: () => startDialog("save"),
     download: () => clickElement("download"),
-    interceptChooser: () => send("Page.setInterceptFileChooserDialog", {enabled:true}),
+    interceptChooser: () => {
+      chooserNode = undefined;
+      return send("Page.setInterceptFileChooserDialog", {enabled:true});
+    },
     nativeChooser: () => send("Page.setInterceptFileChooserDialog", {enabled:false}),
     denyDownload: () => send("Browser.setDownloadBehavior", {behavior:"deny"}),
-    apiDownload: () => chrome.downloads.download({url:downloadURL,
-      filename:"parachute-fixture/extension-download.txt", conflictAction:"uniquify", saveAs:false}),
+    apiDownload: async () => {
+      fixtureDownload = await chrome.downloads.download({url:downloadURL,
+        filename:"parachute-fixture/extension-download.txt", conflictAction:"uniquify", saveAs:false});
+      return fixtureDownload;
+    },
+    setFixtureFile: async () => {
+      const backendNodeId = chooserNode;
+      if (!backendNodeId || fixtureDownload === undefined) throw new Error("No intercepted chooser or fixture download");
+      const [item] = await chrome.downloads.search({id:fixtureDownload, state:"complete", exists:true});
+      if (item?.url !== downloadURL) throw new Error("Fixture download is not available");
+      const {node} = await send("DOM.describeNode", {backendNodeId});
+      const attributes = node.attributes ?? [];
+      const idIndex = attributes.findIndex((name, index) => index % 2 === 0 && name === "id");
+      if (node.nodeName !== "INPUT" || idIndex < 0 || attributes[idIndex + 1] !== "openFile")
+        throw new Error("Chooser is not the B fixture file input");
+      await send("DOM.setFileInputFiles", {backendNodeId, files:[item.filename]});
+      const {result} = await send("Runtime.evaluate", {
+        expression:`(async () => {
+          const file = document.querySelector("#openFile")?.files[0];
+          return !!file && await file.text() === "Parachute synthetic download";
+        })()`, awaitPromise:true, returnByValue:true
+      });
+      if (result.value !== true) throw new Error("Fixture file content did not match");
+      chooserNode = undefined;
+      return {fixtureContentMatched:true};
+    },
     disableDownloadUi: async () => {
       await chrome.downloads.setUiOptions({enabled:false});
       downloadUiDisabled = true;
