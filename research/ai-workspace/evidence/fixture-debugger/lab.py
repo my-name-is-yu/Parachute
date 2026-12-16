@@ -54,6 +54,12 @@ if (["M","F","N"].includes(role)) {
 }
 if (role !== "B") actions.remove();
 else {
+  if (location.search.includes("workspace")) {
+    const frame = document.createElement("iframe");
+    frame.src = "/workspace-frame";
+    frame.style = "position:absolute;top:370px;left:12px;width:590px;height:72px";
+    document.body.append(frame);
+  }
   popup.onclick = e => {
     e.preventDefault();
     const handle = window.open(popup.href, "", "popup,width=500,height=380");
@@ -80,6 +86,31 @@ else {
 emit("load",{url:location.href,bounds:[screenX,screenY,outerWidth,outerHeight]});
 </script>"""
 
+WORKSPACE_FRAME = """<!doctype html><meta charset=utf-8>
+<a href="/trial?role=N" target="_blank">Frame tab</a>
+<a href="/trial?role=N" id="proxy">Frame popup</a>
+<script>
+const emit = (kind, fields) => fetch("/page-result", {method:"POST", keepalive:true,
+  body:JSON.stringify({role:"frame", kind, ...fields})});
+proxy.onclick = event => {
+  event.preventDefault();
+  history.pushState({}, "", "/workspace-frame#spa");
+  const child = window.open("", "fixture-popup");
+  emit("proxy", {handle:!!child, readableLocation:typeof child?.location?.href, spa:location.hash});
+  if (!child) return;
+  child.location = "/workspace-target";
+  setTimeout(() => child.postMessage({probe:42}, location.origin), 650);
+  setTimeout(() => { child.close(); emit("proxy-close", {closed:child.closed}); }, 1300);
+};
+</script>"""
+
+WORKSPACE_TARGET = """<!doctype html><meta charset=utf-8>
+<title>Workspace target</title><body style="background:magenta">
+<script>
+addEventListener("message", event => fetch("/page-result", {method:"POST", keepalive:true,
+  body:JSON.stringify({role:"target", kind:"proxy-message", data:event.data, origin:event.origin,
+    trusted:event.isTrusted, source:!!event.source, opener:!!window.opener})}));
+</script>"""
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
@@ -98,6 +129,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(HTML, "text/html")
         elif self.path == "/fixture-download":
             self.reply("Parachute synthetic download")
+        elif self.path == "/workspace-frame":
+            self.reply(WORKSPACE_FRAME, "text/html")
+        elif self.path == "/workspace-target":
+            self.reply(WORKSPACE_TARGET, "text/html")
         elif self.path == "/debugger-next":
             try:
                 command = self.server.commands.get(timeout=6)

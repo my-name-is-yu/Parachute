@@ -1,4 +1,5 @@
 importScripts("document-hooks.js");
+importScripts("workspace-router.js");
 
 let run;
 
@@ -17,6 +18,7 @@ async function operate(tab, origin, signal) {
   let hookScript;
   let interceptedTab;
   let routeMode;
+  let downloadUiDisabled = false;
   const spawnURL = origin + "/trial?role=N";
   const downloadURL = origin + "/fixture-download";
   const windowBounds = {left:-1170, top:135, width:640, height:540};
@@ -91,7 +93,18 @@ async function operate(tab, origin, signal) {
   };
   const operations = {
     attach: async () => { await chrome.debugger.attach(target, "1.3"); attached = true; },
+    registerWorkspace: () => registerWorkspace(tab.windowId, origin),
+    workspaceTabs: async () => (await chrome.tabs.query({windowId:tab.windowId})).map(
+      ({id, active, url, title}) => ({id, active, url, title})),
+    workspaceState: async () => {
+      const {result} = await send("Runtime.evaluate", {
+        expression:"({url:location.href,title:document.title,y:scrollY,w:innerWidth,h:innerHeight, entry:document.activeElement?.value})",
+        returnByValue:true
+      });
+      return result.value;
+    },
     detach: async () => {
+      unregisterWorkspace(tab.windowId);
       try { await removeHooks(); }
       finally { await chrome.debugger.detach(target); attached = false; }
     },
@@ -208,6 +221,14 @@ async function operate(tab, origin, signal) {
     denyDownload: () => send("Browser.setDownloadBehavior", {behavior:"deny"}),
     apiDownload: () => chrome.downloads.download({url:downloadURL,
       filename:"parachute-fixture/extension-download.txt", conflictAction:"uniquify", saveAs:false}),
+    disableDownloadUi: async () => {
+      await chrome.downloads.setUiOptions({enabled:false});
+      downloadUiDisabled = true;
+    },
+    enableDownloadUi: async () => {
+      await chrome.downloads.setUiOptions({enabled:true});
+      downloadUiDisabled = false;
+    },
     browserDownload: async () => {
       const targets = await chrome.debugger.getTargets();
       const browser = {targetId:targets.find(item => item.type === "browser")?.id ?? "browser"};
@@ -241,7 +262,38 @@ async function operate(tab, origin, signal) {
   });
   const relay = async event => {
     const current = await chrome.tabs.get(tab.id);
-    if (current.url !== tab.url) throw new Error("Relay target left the B fixture");
+    if (current.windowId === tab.windowId && isWorkspaceURL(current.url, origin) &&
+        isWorkspaceWindow(tab.windowId)) {
+      if (event.type === "navigate" && isWorkspaceURL(event.url, origin)) return send("Page.navigate", {url:event.url});
+      if (event.type === "back" || event.type === "forward") {
+        const {entries, currentIndex} = await send("Page.getNavigationHistory");
+        const entry = entries[currentIndex + (event.type === "back" ? -1 : 1)];
+        if (!entry || !isWorkspaceURL(entry.url, origin)) throw new Error("No allowed history entry");
+        return send("Page.navigateToHistoryEntry", {entryId:entry.id});
+      }
+      if (event.type === "enter") {
+        const key = {key:"Enter", code:"Enter", windowsVirtualKeyCode:13};
+        await send("Input.dispatchKeyEvent", {type:"keyDown", text:"\r", ...key});
+        return send("Input.dispatchKeyEvent", {type:"keyUp", ...key});
+      }
+      if (event.type === "hit" && typeof event.selector === "string") {
+        const {result} = await send("Runtime.evaluate", {
+          expression:`(() => {
+            const element = document.querySelector(${JSON.stringify(event.selector)});
+            if (!element) return null;
+            element.scrollIntoView({block:"center"});
+            const {x,y,width,height} = element.getBoundingClientRect();
+            const cx = x + width/2, cy = y + height/2;
+            return width && height && element.contains(document.elementFromPoint(cx, cy)) ? [cx,cy] : null;
+          })()`, returnByValue:true
+        });
+        if (!result.value) throw new Error("No matching visible element");
+        await mouse("mousePressed", ...result.value, 1);
+        return mouse("mouseReleased", ...result.value, 0);
+      }
+    } else if (current.url !== tab.url) {
+      throw new Error("Relay target left the B fixture");
+    }
     if (event.type === "text" && typeof event.text === "string") {
       return send("Input.insertText", {text:event.text});
     }
@@ -308,9 +360,11 @@ async function operate(tab, origin, signal) {
       catch (error) { await report(origin, {op, error:String(error)}); }
     }
   } finally {
+    unregisterWorkspace(tab.windowId);
     chrome.debugger.onEvent.removeListener(onEvent);
     chrome.tabs.onCreated.removeListener(onTab);
     chrome.windows.onCreated.removeListener(onWindow);
+    if (downloadUiDisabled) await chrome.downloads.setUiOptions({enabled:true}).catch(console.error);
     if (attached) {
       await removeHooks().catch(() => {});
       await chrome.debugger.detach(target).catch(() => {});

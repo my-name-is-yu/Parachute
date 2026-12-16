@@ -4,6 +4,54 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_registered_workspace_and_profile_download_ui(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "chrome-workspace-relay.jsonl").read_text().splitlines()]
+        self.assertEqual(len(rows), 8)
+        trials = {row["trial"]: row for row in rows}
+        for i in (1, 2):
+            with self.subTest(trial=i):
+                for arm in ("ui", "frame", "public"):
+                    row = trials[f"{arm}-{i}"]
+                    self.assertLess(row["gateNs"], row["startNs"])
+                    self.assertEqual(row["bSpaces"], [42])
+                    self.assertEqual(row["newPhysicalIds"], [])
+                    self.assertEqual(row["aUnfocused"], [])
+                    self.assertEqual(row["keyMain"], [])
+                    self.assertEqual({wid for wid, status in row["focusReads"] if status == 0}, {963})
+                    self.assertGreater(row["completeFrames"], 0)
+                    self.assertEqual(row["markerFrames"], 0)
+                ui = trials[f"ui-{i}"]
+                self.assertTrue(ui["fixtureMatched"])
+                self.assertEqual(ui["aKeys"], {"Enter": 1})
+                self.assertEqual(ui["aCommits"], ["か"])
+                frame = trials[f"frame-{i}"]
+                self.assertTrue(frame["inactiveMarkerTab"])
+                self.assertEqual(frame["aCommits"], ["か"])
+                proxy, received, closed = frame["frameEvents"]
+                self.assertTrue(proxy["handle"])
+                self.assertEqual(proxy["spa"], "#spa")
+                self.assertEqual(proxy["readableLocation"], "undefined")
+                self.assertEqual(received["data"], {"probe": 42})
+                self.assertFalse(received["trusted"])
+                self.assertFalse(received["source"])
+                self.assertFalse(received["opener"])
+                self.assertTrue(closed["closed"])
+                public = trials[f"public-{i}"]
+                self.assertTrue(public["inactiveDonations"])
+                self.assertEqual(public["errors"], [])
+                self.assertEqual(public["views"][0]["entry"], "Japanese language")
+                self.assertIn("Search results", public["views"][-2]["title"])
+                self.assertEqual(public["views"][-1]["title"], "Japanese language - Wikipedia")
+                self.assertEqual(public["views"][-1]["y"], 550)
+                self.assertGreater(public["screencast"]["distinct"], 1)
+                for row in (public, trials[f"human-only-{i}"]):
+                    self.assertEqual(row["aKeys"], {"Enter": 18, "k": 17, "a": 17})
+                    self.assertEqual(row["aClicks"], 6)
+                    self.assertEqual(len(row["aCommits"]), 18)
+                    self.assertIn("あ", row["aCommits"])
+                    self.assertLess(max(row["aCommitLagMs"]), 550)
+
     def test_chrome_preflight_routes(self):
         rows = [json.loads(line) for line in Path(__file__).with_name(
             "chrome-preflight.jsonl").read_text().splitlines()]

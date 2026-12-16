@@ -2,8 +2,28 @@
   "manifest_version": 3,
   "name": "Parachute Fixture Debugger",
   "version": "1.0",
-  "permissions": ["activeTab", "debugger", "downloads"],
-  "host_permissions": ["http://127.0.0.1/*"],
+  "permissions": ["activeTab", "debugger", "downloads", "downloads.ui"],
+  "host_permissions": ["http://127.0.0.1/*", "https://*.wikipedia.org/*", "https://*.wiktionary.org/*",
+    "https://donate.wikimedia.org/*"],
+  "content_scripts": [
+    {
+      "matches": ["http://127.0.0.1/*", "https://*.wikipedia.org/*", "https://*.wiktionary.org/*",
+        "https://donate.wikimedia.org/*"],
+      "js": ["workspace-bridge.js"],
+      "all_frames": true,
+      "match_about_blank": true,
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["http://127.0.0.1/*", "https://*.wikipedia.org/*", "https://*.wiktionary.org/*",
+        "https://donate.wikimedia.org/*"],
+      "js": ["workspace-main.js"],
+      "all_frames": true,
+      "match_about_blank": true,
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ],
   "action": {"default_title": "Start or stop the loopback B test"},
   "background": {"service_worker": "worker.js"}
 }
