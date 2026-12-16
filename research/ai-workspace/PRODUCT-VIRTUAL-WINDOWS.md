@@ -192,6 +192,22 @@ The default traces establish that reassignment, menu-bar acquisition and key-app
 
 Shared Spaces is an experiment, not a product requirement or a first-run recommendation. Parachute does not change the setting. The test VM was restored to `spans-displays=false` and AppKit reported separate Spaces enabled after re-login. The installed binary and archive were unchanged. Raw logs and the persistent resume note are in the parent evidence directory (`shared-product-*.log`, `shared-product-*/`, `*-mode-live-windowserver.jsonl`, `default-pin-*.log`, `default-sticky.log`, and `RESUME-SHARED-PRODUCT.md`); per-window traces are in `space-focus/pin-*/` and `space-focus/sticky-*/`.
 
+### Window history under default separate Spaces
+
+In each Chrome trial B was created in the same process with CDP `newWindow:true, background:true` and held at physical bounds for at least ten seconds while A stayed AX focused. All six moves used AX position only and changed B from physical Space 1 to the virtual display's Space. The frontmost PID did not change. A had a verified uncommitted `か` before every move.
+
+| Preparation before composing in A | A preserved through the move | WindowServer during the move |
+|---|---:|---|
+| B was never selected; no active key/main request for B was logged | 2/2, with `か` committed only on Return | B joined and parted Spaces without menu-bar acquisition or key-appearance resignation; active menu bar stayed physical. |
+| Click B, then click A again | 0/2; B took AX focus, A blurred and committed before Return | B joined; WindowServer acquired the menu bar for a key/main move and requested key-appearance resignation. |
+| Click B, return to A, minimize and restore B on the physical display, then return to A again | 0/2; B took AX focus, A blurred and committed before Return | Restoring made B AX focused and requested active key/main appearance again, so this did not test a cleared history. |
+
+Prior activation changes the outcome in this Chrome setup even with the same creation and move path. Space reassignment alone is not sufficient. Returning to A caused B to resign key appearance and request **inactive main appearance** before the move. The later WindowServer path is consistent with retained main eligibility or per-Space key/main state; neither the exact field nor whether it is owned by AppKit or WindowServer was measured. `SLSSetWindowHasKeyAppearance` and `SLSSetWindowHasMainAppearance` resolve on this build; lookup does not establish their signatures, cross-owner permissions or effect on retained history. The similarly named getters and per-Space getters probed were not exported. An external `SLSOrderWindow` request to put B below A returned 1000 and left A AX focused; that run did not proceed to a move.
+
+The earlier Electron B received DOM focus, but that run did not directly establish its native key/main history. In the rerun, B was explicitly selected first and WindowServer logged both active key and active main appearance for B. After selecting A again and establishing marked text, the same AX move changed B's Space but kept A focused and composing until Return in **2/2**. The Electron move did not log menu-bar acquisition or key-appearance resignation. Unlike Chrome in the matched trials, Electron logged an explicit **inactive key appearance** request for B on returning to A; both logged inactive main appearance. This is a useful distinction to probe, not proof that the appearance request controls later selection. Prior key/main status is not sufficient across apps.
+
+Evidence: `history-{background,key,min,order,electron-marked}-*.log`, `history-windowserver.jsonl`, and the per-window evidence paths printed in those logs. No product code was changed; the CDP creation route is diagnostic only.
+
 ## Real-Mac reproduction (synthetic windows only)
 
 1. On macOS 14 or later, build and run using `make && open Parachute.app`. Open two windows of the same Chrome instance with disposable test pages: a text input for A and a changing clock plus a clickable marker for B. Keep B smaller than 1256 × 664 points.
