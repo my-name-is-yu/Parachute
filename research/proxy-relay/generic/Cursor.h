@@ -55,7 +55,7 @@ static CGEventRef WarpAgentCursor(CGEventTapProxy proxy, CGEventType type, CGEve
     const CGError result = CGWarpMouseCursorPosition(human);
     const uint64_t restored = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     const uint64_t timestamp = CGEventGetTimestamp(event);
-    CGEventRef copy = (type == kCGEventLeftMouseDown || (held && type != kCGEventMouseMoved))
+    CGEventRef copy = (type == kCGEventMouseMoved || type == kCGEventLeftMouseDown || held)
         ? CGEventCreateCopy(event) : NULL;
     dispatch_async(dispatch_get_main_queue(), ^{
         Log(@"agent-cursor-warp", @{@"source": @(sender), @"type": @(type), @"status": @(result),

@@ -117,7 +117,7 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
 @property(nonatomic) BOOL bridge;
 @property(nonatomic) BOOL yieldBack;
 @property(nonatomic) BOOL yieldBefore;
-@property(nonatomic) BOOL held;
+@property(nonatomic) int64_t pointerOwner;
 @property(nonatomic) BOOL keyDiagnostics;
 @property(nonatomic) BOOL tapRedelivery;
 @property(nonatomic, strong) CursorRestore *cursorRestore;
@@ -135,7 +135,8 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
     NSPoint local = [window convertPointFromScreen:NSMakePoint(point.x, top - point.y)];
     GenericSurface *surface = (GenericSurface *)window.contentView;
     CGEventType kind = CGEventGetType(event);
-    NSEventType type = kind == kCGEventLeftMouseDown ? NSEventTypeLeftMouseDown :
+    NSEventType type = kind == kCGEventMouseMoved ? NSEventTypeMouseMoved :
+        kind == kCGEventLeftMouseDown ? NSEventTypeLeftMouseDown :
         kind == kCGEventLeftMouseUp ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDragged;
     NSEvent *original = [NSEvent eventWithCGEvent:event];
     NSEvent *mapped = [NSEvent mouseEventWithType:type location:local modifierFlags:original.modifierFlags
@@ -143,6 +144,7 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
         clickCount:original.clickCount ?: 1 pressure:original.pressure];
     if (type == NSEventTypeLeftMouseDown) [surface mouseDown:mapped];
     else if (type == NSEventTypeLeftMouseUp) [surface mouseUp:mapped];
+    else if (type == NSEventTypeMouseMoved) [surface mouseMoved:mapped];
     else [surface mouseDragged:mapped];
 }
 - (void)applicationWillBecomeActive:(NSNotification *)notification {
@@ -170,6 +172,7 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
     NSEventType type = event.type;
     BOOL mouse = type == NSEventTypeLeftMouseDown || type == NSEventTypeLeftMouseUp ||
                  type == NSEventTypeLeftMouseDragged || type == NSEventTypeScrollWheel;
+    BOOL hover = type == NSEventTypeMouseMoved;
     if (mouse || type == NSEventTypeKeyDown || type == NSEventTypeKeyUp)
         Log(@"lab-app-input", EventState(event));
     NSWindow *window = _target;
@@ -192,16 +195,20 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
         [window.contentView isKindOfClass:RelaySurface.class] &&
         [(RelaySurface *)window.contentView relayKey:event
             sender:CGEventGetIntegerValueField(raw, kCGEventSourceUnixProcessID)]) return;
-    if (!_bridge || !mouse || !raw || !window.isVisible || self.isActive ||
+    if (!_bridge || (!mouse && !hover) || !raw || !window.isVisible || self.isActive ||
         !humanFront || window.isKeyWindow || ![window.contentView isKindOfClass:Surface.class]) {
+        if (type == NSEventTypeLeftMouseUp && raw &&
+            CGEventGetIntegerValueField(raw, kCGEventSourceUnixProcessID) == _pointerOwner) _pointerOwner = 0;
         [super sendEvent:event];
         return;
     }
     int64_t sender = CGEventGetIntegerValueField(raw, kCGEventSourceUnixProcessID);
     int64_t under = CGEventGetIntegerValueField(raw, kCGMouseEventWindowUnderMousePointer);
     int64_t handler = CGEventGetIntegerValueField(raw, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent);
-    if (sender <= 1 || sender == getpid() ||
-        (under && under != window.windowNumber) || (handler && handler != window.windowNumber)) {
+    BOOL continuation = _pointerOwner == sender &&
+        (type == NSEventTypeLeftMouseDragged || type == NSEventTypeLeftMouseUp);
+    if (sender <= 1 || sender == getpid() || (!continuation &&
+        ((under && under != window.windowNumber) || (handler && handler != window.windowNumber)))) {
         [super sendEvent:event];
         return;
     }
@@ -219,9 +226,8 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
         replay = proc_pidpath((pid_t)sender, path, sizeof(path)) > 0 &&
             [expected isEqual:[NSString stringWithUTF8String:path]];
     }
-    if ((!replay && hypot(cursor.x - screen.x, cursor.y - screen.y) < 2) ||
-        !NSPointInRect([surface convertPoint:local fromView:nil], surface.bounds)) {
-        _held = NO;
+    if (!continuation && ((!replay && hypot(cursor.x - screen.x, cursor.y - screen.y) < 2) ||
+        !NSPointInRect([surface convertPoint:local fromView:nil], surface.bounds))) {
         [super sendEvent:event];
         return;
     }
@@ -238,9 +244,11 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
         if (target) [target relay:operation value:nil path:@"untagged-scroll"];
         return;
     }
-    if (type == NSEventTypeLeftMouseDown) _held = YES;
-    if (!_held) return;
-    if (type == NSEventTypeLeftMouseUp) _held = NO;
+    if (type == NSEventTypeLeftMouseDown) {
+        if (_pointerOwner) return;
+        _pointerOwner = sender;
+    } else if (!continuation && !hover) return;
+    if (type == NSEventTypeLeftMouseUp) _pointerOwner = 0;
     NSEvent *localEvent = [NSEvent mouseEventWithType:type location:local modifierFlags:event.modifierFlags
         timestamp:event.timestamp windowNumber:window.windowNumber context:nil eventNumber:event.eventNumber
         clickCount:event.clickCount ?: 1 pressure:event.pressure];
@@ -249,6 +257,7 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
         [surface mouseUp:localEvent];
         if ([surface isKindOfClass:RelaySurface.class]) [(RelaySurface *)surface setSender:sender];
     }
+    else if (hover) [surface mouseMoved:localEvent];
     else [surface mouseDragged:localEvent];
 }
 @end
@@ -505,7 +514,7 @@ int main(int argc, const char **argv) {
                     @"--chrome-ax-manual", @"--chrome-ax-enhanced", @"--chrome-zero-height-scroll",
                     @"--key-diagnostics", @"--video-freshness", @"--restore-cursor", @"--ax-text-proxy",
                     @"--intent-trace", @"--edit-intents", @"--chrome-cdp", @"--chrome-cdp-ws", @"--cdp-ws-test-link",
-                    @"--cdp-ws-test-submit-timeout",
+                    @"--cdp-ws-test-submit-timeout", @"--cdp-ws-native-video", @"--cdp-ws-test-launch-endpoint",
                     @"--tap-redelivery",
                     @"--agent-cursor-warp", @"--agent-cursor-warp-hid"] containsObject:flag]) return 2;
         }
@@ -513,13 +522,21 @@ int main(int argc, const char **argv) {
         BOOL chromeWS = [flags containsObject:@"--chrome-cdp-ws"];
         BOOL wsTestLink = [flags containsObject:@"--cdp-ws-test-link"];
         BOOL testSubmitTimeout = [flags containsObject:@"--cdp-ws-test-submit-timeout"];
+        BOOL wsNativeVideo = [flags containsObject:@"--cdp-ws-native-video"];
+        BOOL wsTestLaunchEndpoint = [flags containsObject:@"--cdp-ws-test-launch-endpoint"];
         if (chromeCDP != (pairingFile != nil) || chromeWS != (cdpPortFile != nil) || chromeWS != (cdpTargetURL != nil) ||
-            ((wsTestLink || cdpTabDisplay || testSubmitTimeout) && !chromeWS) || (chromeCDP && chromeWS) ||
+            ((wsTestLink || cdpTabDisplay || testSubmitTimeout || wsNativeVideo || wsTestLaunchEndpoint) && !chromeWS) ||
+            (wsNativeVideo && (cdpTabDisplay || wsTestLink)) || (chromeCDP && chromeWS) ||
             (wsTestLink && testSubmitTimeout) ||
             ((chromeCDP || chromeWS) && [flags containsObject:@"--ax-text-proxy"])) return 2;
         id<CDPVideoRelay> cdp = chromeCDP ? [[CDPRelay alloc] initWithPairing:pairingFile] :
             chromeWS ? [[CDPWebSocketRelay alloc] initWithPortFile:cdpPortFile targetURL:cdpTargetURL testLink:wsTestLink] : nil;
         if ((chromeCDP || chromeWS) && (!cdp || !origin)) return 2;
+        if (chromeWS) {
+            CDPWebSocketRelay *ws = (CDPWebSocketRelay *)cdp;
+            ws.nativeVideo = wsNativeVideo;
+            ws.testLaunchEndpoint = wsTestLaunchEndpoint;
+        }
         if (reuseDisplay && [flags containsObject:@"--physical"]) return 2;
         if ([flags containsObject:@"--chrome-ax-manual"] && [flags containsObject:@"--chrome-ax-enhanced"]) return 2;
         NSString *kind = genericLaunch ? @"generic" : standalone ? @"pixels-bridge" : args[5];
@@ -581,7 +598,7 @@ int main(int argc, const char **argv) {
             if (cdp) {
                 pid_t pid = [Window(origin)[@"kCGWindowOwnerPID"] intValue];
                 if (!IsChrome([NSRunningApplication runningApplicationWithProcessIdentifier:pid])) return 2;
-                [options removeObject:@"--video"];
+                if (!wsNativeVideo) [options removeObject:@"--video"];
             }
             if (virtual) [options addObject:@"--virtual-panel"];
             if ([flags containsObject:@"--video-freshness"] || [kind isEqual:@"generic-video-freshness"])

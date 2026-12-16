@@ -414,6 +414,7 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
 }
 - (BOOL)executeAXIntent:(RelayIntent *)intent {
     switch (intent.kind) {
+        case RelayPointerHover: case RelayPointerMove: return NO;
         case RelayPointerDown: [self executePointerDown:intent]; return YES;
         case RelayClick: case RelayDrag: [self executePointerUp:intent]; return YES;
         case RelayScroll: [self executeScroll:intent]; return YES;
@@ -489,14 +490,23 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
     self.pressed = [self ready] ? HitPath(self, self.dragStart, self.hitOnly) : nil;
     self.rangePath = nil;
 }
+- (void)mouseMoved:(NSEvent *)event {
+    [super mouseMoved:event];
+    if ([self.cdp respondsToSelector:@selector(streamsPointer)] && [self.cdp streamsPointer] && [self ready])
+        [self dispatchIntent:[self eventIntent:event kind:RelayPointerHover
+            point:[self convertPoint:event.locationInWindow fromView:nil]]];
+}
 - (void)mouseDragged:(NSEvent *)event {
     [self receipt:event];
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
     if (self.dragPoints.count < 128)
-        [self.dragPoints addObject:[NSValue valueWithPoint:[self convertPoint:event.locationInWindow fromView:nil]]];
+        [self.dragPoints addObject:[NSValue valueWithPoint:point]];
     if (!self.cdp && !self.dragged && self.chromeGestures && !self.hitOnly && [self ready] &&
         NSPointInRect(self.dragStart, self.bounds))
         self.rangePath = RangePath(self.mirror, SourcePoint(self, self.dragStart));
     self.dragged = YES;
+    if (self.dragPoints && [self.cdp respondsToSelector:@selector(streamsPointer)] && [self.cdp streamsPointer] && [self ready])
+        [self dispatchIntent:[self eventIntent:event kind:RelayPointerMove point:point]];
 }
 - (void)mouseUp:(NSEvent *)event {
     [self receipt:event];

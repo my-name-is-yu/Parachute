@@ -3,7 +3,7 @@ if (!/^\d+$/.test(port)) throw Error("Invalid loopback port");
 const http = "http://127.0.0.1:" + port;
 const targets = await (await fetch(http + "/json/list")).json();
 const target = targets.find(t => URL.canParse(t.url) && new URL(t.url).searchParams.get("role") === role);
-if (!target && action !== "new") throw Error("Fixture target not found: " + role);
+if (!target && !["new", "trace"].includes(action)) throw Error("Fixture target not found: " + role);
 const ws = new WebSocket(target?.webSocketDebuggerUrl ??
   (await (await fetch(http + "/json/version")).json()).webSocketDebuggerUrl);
 const pending = new Map();
@@ -11,6 +11,7 @@ let nextID = 0;
 ws.addEventListener("message", ({data}) => {
   const {id, result, error} = JSON.parse(data);
   pending.get(id)?.(error ?? result);
+  pending.delete(id);
 });
 const timeout = setTimeout(() => process.exit(2), 5000);
 await new Promise((resolve, reject) => {
@@ -48,6 +49,28 @@ try {
       expression:"({width:innerWidth,height:innerHeight})", returnByValue:true
     });
     console.log(JSON.stringify(result.value));
+  } else if (action === "trace") {
+    const {writeFile} = await import("node:fs/promises");
+    const events = [];
+    const finished = new Promise(resolve => {
+      ws.addEventListener("message", ({data}) => {
+        const {method, params} = JSON.parse(data);
+        if (method === "Tracing.dataCollected") events.push(...params.value);
+        if (method === "Tracing.tracingComplete") resolve();
+      });
+    });
+    const deadline = setTimeout(() => process.exit(2), 12000);
+    clearTimeout(timeout);
+    try {
+      await command("Tracing.start", {categories:"blink.user_timing,cc,viz", transferMode:"ReportEvents"});
+      console.log("trace-ready");
+      await new Promise(resolve => setTimeout(resolve, Number(args[1])));
+      await command("Tracing.end");
+      await finished;
+      await writeFile(args[0], JSON.stringify(events));
+    } finally {
+      clearTimeout(deadline);
+    }
   }
 } finally {
   clearTimeout(timeout);

@@ -27,6 +27,8 @@ static NSString *CDPApprovalDeferral(void) {
 - (instancetype)initWithPortFile:(NSString *)path targetURL:(NSString *)url testLink:(BOOL)testLink;
 @property(nonatomic) CGDirectDisplayID tabDisplay;
 @property(nonatomic) BOOL testSubmitTimeout;
+@property(nonatomic) BOOL nativeVideo;
+@property(nonatomic) BOOL testLaunchEndpoint;
 @end
 
 @implementation CDPWebSocketRelay {
@@ -97,7 +99,8 @@ static NSString *CDPApprovalDeferral(void) {
     }
     NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
     _session = [NSURLSession sessionWithConfiguration:config];
-    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"ws://127.0.0.1:%@/devtools/browser", port]];
+    NSString *path = self.testLaunchEndpoint ? lines[1] : @"/devtools/browser";
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"ws://127.0.0.1:%@%@", port, path]];
     _socket = [_session webSocketTaskWithURL:url];
     Log(@"cdp-ws-awaiting-approval", @{@"idleSeconds": @5});
     [_socket resume];
@@ -228,8 +231,10 @@ static NSString *CDPApprovalDeferral(void) {
                     [self command:@"Target.setDiscoverTargets" params:@{@"discover": @YES} session:nil reply:nil];
                 [self page:@"Page.enable" params:nil reply:^(NSDictionary *enabled) {
                     if (!enabled) { [self stop:@"page-unavailable"]; return; }
-                    [self page:@"Page.startScreencast" params:@{@"format": @"png"} reply:nil];
-                    [self capture:self->_pageSession];
+                    if (!self.nativeVideo) {
+                        [self page:@"Page.startScreencast" params:@{@"format": @"png"} reply:nil];
+                        [self capture:self->_pageSession];
+                    }
                 }];
             }];
         }];
@@ -353,8 +358,12 @@ static NSString *CDPApprovalDeferral(void) {
     Log(@"cdp-proxy-frame", evidence);
 }
 
+- (BOOL)streamsPointer { return YES; }
+
 - (BOOL)executeIntent:(RelayIntent *)intent {
-    if (!_socket || !_frame || _input.count >= 32 || intent.kind == RelayTextWrite) return NO;
+    if (!_socket || !_pageSession || (!self.nativeVideo && !_frame) || intent.kind == RelayTextWrite) return NO;
+    BOOL release = intent.kind == RelayClick || intent.kind == RelayDrag;
+    if (_input.count >= (release ? 32 : 31)) return NO;
     [_input addObject:intent];
     [self pumpInput];
     return YES;
@@ -409,11 +418,20 @@ static NSString *CDPApprovalDeferral(void) {
         CGFloat width = [viewport[@"clientWidth"] doubleValue], height = [viewport[@"clientHeight"] doubleValue];
         if (width <= 0 || height <= 0) { reply(nil); return; }
         NSPoint point = intent.targetPoint;
-        NSMutableDictionary *args = [@{@"x": @(point.x * width), @"y": @(point.y * height),
+        CGFloat x = point.x * width, y = point.y * height;
+        if (self.nativeVideo && self->_bounds.size.width > 0)
+            y = height + (point.y - 1) * self->_bounds.size.height * width / self->_bounds.size.width;
+        NSMutableDictionary *args = [@{@"x": @(x), @"y": @(y),
             @"modifiers": @(modifiers)} mutableCopy];
         if (intent.kind == RelayScroll) {
             [args addEntriesFromDictionary:@{@"type": @"mouseWheel", @"deltaX": @(intent.scrollDeltaX),
                 @"deltaY": @(intent.scrollDelta)}];
+        } else if (intent.kind == RelayPointerHover || intent.kind == RelayPointerMove) {
+            BOOL drag = intent.kind == RelayPointerMove;
+            if (drag != self->_mouseHeld) { reply(@{}); return; }
+            [args addEntriesFromDictionary:@{@"type": @"mouseMoved",
+                @"button": drag ? (self->_middleClick ? @"middle" : @"left") : @"none",
+                @"buttons": @(drag ? (self->_middleClick ? 4 : 1) : 0)}];
         } else {
             BOOL down = intent.kind == RelayPointerDown;
             if (down) self->_pendingLink = nil;
@@ -427,7 +445,7 @@ static NSString *CDPApprovalDeferral(void) {
             if (!down && !self->_mouseHeld) { reply(@{}); return; }
             if (down && modifiers == 4) {
                 NSString *lookup = [NSString stringWithFormat:
-                    @"document.elementFromPoint(%f,%f)?.closest('a[href]')?.href", point.x * width, point.y * height];
+                    @"document.elementFromPoint(%f,%f)?.closest('a[href]')?.href", x, y];
                 [self page:@"Runtime.evaluate" params:@{@"expression": lookup, @"returnByValue": @YES}
                       reply:^(NSDictionary *result) {
                     id href = result[@"result"][@"value"];
@@ -449,21 +467,18 @@ static NSString *CDPApprovalDeferral(void) {
                 }];
                 return;
             }
-            self->_mouseHeld = down;
             BOOL middle = !down && self->_middleClick;
+            self->_mouseHeld = down;
             self->_middleClick = NO;
-            if (intent.kind == RelayDrag && !middle) {
-                for (NSUInteger i = 1; i + 1 < intent.dragPath.count; i++) {
-                    NSPoint drag = intent.dragPath[i].pointValue;
-                    [self page:@"Input.dispatchMouseEvent" params:@{@"type": @"mouseMoved", @"x": @(drag.x * width),
-                        @"y": @(drag.y * height), @"button": @"left", @"buttons": @1, @"modifiers": @(modifiers)} reply:nil];
-                }
-            }
             [args addEntriesFromDictionary:@{@"type": down ? @"mousePressed" : @"mouseReleased",
                 @"button": middle ? @"middle" : @"left", @"buttons": @(down ? 1 : 0),
                 @"modifiers": middle ? @0 : @(modifiers), @"clickCount": @(MAX(1, intent.clickCount))}];
         }
-        [self page:@"Input.dispatchMouseEvent" params:args reply:reply];
+        [self page:@"Input.dispatchMouseEvent" params:args reply:^(NSDictionary *result) {
+            if (self.testLaunchEndpoint) Log(@"cdp-ws-test-pointer", @{@"type": args[@"type"], @"x": @(x),
+                @"y": @(y), @"buttons": args[@"buttons"] ?: @0, @"ok": @(result != nil)});
+            reply(result);
+        }];
     }];
 }
 

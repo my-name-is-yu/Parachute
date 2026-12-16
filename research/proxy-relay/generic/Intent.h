@@ -1,5 +1,6 @@
 typedef NS_ENUM(NSUInteger, RelayIntentKind) {
-    RelayPointerDown, RelayClick, RelayDrag, RelayScroll, RelayKeyDown, RelayKeyUp, RelayTextWrite
+    RelayPointerDown, RelayClick, RelayDrag, RelayScroll, RelayKeyDown, RelayKeyUp, RelayTextWrite,
+    RelayPointerHover, RelayPointerMove
 };
 
 @interface RelayIntent : NSObject

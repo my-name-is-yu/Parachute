@@ -16,7 +16,8 @@ lab, BIN = relay["lab"], relay["BIN"]
 NATIVE = HERE.parent / ".work/video-probe"
 HTML = (HERE / "video-fixture.html").read_bytes()
 CASES = ("covered", "partial", "virtual", "minimized", "separate-covered", "diagnostic-covered", "timer-covered")
-GESTURES = ("ax-gesture", "pid-gesture", "hid-gesture")
+CDP_GESTURES = ("ws-virtual", "ws-covered")
+GESTURES = ("ax-gesture", "pid-gesture", "hid-gesture", *CDP_GESTURES)
 
 
 def now():
@@ -97,33 +98,47 @@ def content(port, role, frame):
     return (frame["X"], frame["Y"] + frame["Height"] - viewport["height"], viewport["width"], viewport["height"])
 
 
-def gesture_trial(out, route, layout, a, b, pid, port, display, stack):
+def gesture_trial(out, route, layout, a, b, pid, port, target_url, display, stack):
     host_log = out / "host.jsonl"
+    ws = route in CDP_GESTURES
+    flags = []
+    if ws:
+        flags += ["--chrome-cdp-ws", "--cdp-ws-test-launch-endpoint",
+                  f"--cdp-port-file={out / 'b-profile/DevToolsActivePort'}", f"--cdp-target-url={target_url}"]
+        if route == "ws-virtual":
+            flags += ["--cdp-ws-native-video"]
     stack.enter_context(lab.child(host_log, BIN, "generic", str(b), f"--reuse-display={display['id']}",
-                                  "--intent-trace", "--video-freshness"))
+                                  "--intent-trace", "--video-freshness", *flags))
     host = lab.wait_for(host_log, lambda r: r["kind"] == "lab-ready")
-    lab.wait_for(host_log, lambda r: r["kind"] == "video-frame")
+    ax, ay, _, _ = content(port, "A", layout["frames"][a])
+    if ws:
+        command(NATIVE, "focus", str(ax + 320), str(ay + 27))
+        ready_kind = "cdp-ws-attached" if route == "ws-virtual" else "cdp-proxy-frame"
+        wait_for(lambda: any(r["kind"] == ready_kind for r in rows(host_log)), ready_kind, 14)
+    if route != "ws-covered":
+        lab.wait_for(host_log, lambda r: r["kind"] == "video-frame")
     watch = out / "watch.jsonl"
     stack.enter_context(lab.child(watch, BIN, "watch", str(pid), str(host["pid"]), "Parachute Takeover A"))
-    ax, ay, _, _ = content(port, "A", layout["frames"][a])
     command(NATIVE, "focus", str(ax + 72), str(ay + 27))
     baseline = lab.wait_for(watch, lambda r: r["kind"] == "watch" and r["aFocused"])
     target = content(port, "B", layout["frames"][b])
-    if route == "ax-gesture":
+    if route in ("ax-gesture", "ws-virtual"):
         frame = layout["frames"][b]
         px, py, pw, ph = host["content"]
         rect = (px, py + (target[1]-frame["Y"])*ph/frame["Height"],
                 pw*target[2]/frame["Width"], ph*target[3]/frame["Height"])
         dest_pid, wid = host["pid"], host["wid"]
+    elif route == "ws-covered":
+        dest_pid, wid, rect = host["pid"], host["wid"], host["content"]
     else:
         dest_pid, wid, rect = (pid if route == "pid-gesture" else 0), b, target
     capture = out / "proxy.jsonl"
-    with lab.child(capture, NATIVE, "proxy", str(host["wid"]), "4", out / "proxy") as video:
+    with lab.child(capture, NATIVE, "proxy", str(host["wid"]), "5", out / "proxy") as video:
         lab.wait_for(capture, lambda r: r["kind"] == "screenshot" and "colors" in r)
         start = now()
         status = lab.invoke(out / "driver.jsonl", NATIVE, "drive", str(dest_pid), str(wid),
                             *map(str, (*rect, ax+72, ay+27)), timeout=6)
-        time.sleep(.4)
+        time.sleep(.75)
         end = now()
         video.wait(timeout=6)
     events = [r for r in rows(out / "page.jsonl") if start <= r["t"] <= end]
@@ -162,9 +177,11 @@ def gesture_trial(out, route, layout, a, b, pid, port, display, stack):
                     for before,after in zip(posts,posts[1:])
                     if before["actor"] == "agent" and before["kind"] == "pre-cursor" and after["kind"] == "post-cursor"]
     host_events = [r for r in rows(host_log) if start <= r["t"] <= end]
-    return dict(case=route, status=status, posted=len(sent), bEvents=[r["type"] for r in b_pointer],
+    return dict(case=route, placement=layout, status=status, posted=len(sent), bEvents=[r["type"] for r in b_pointer],
                 expected=expected, coordinateErrors=errors,
                 orderMatch=len(expected) == len(b_path) == len(errors),
+                captureRequested=[r["accepted"] for r in events if r["kind"] == "capture-request"],
+                cdpDispatch=[r for r in host_events if r["kind"] == "cdp-ws-test-pointer"],
                 receiverEvents=[r["type"] for r in host_events if r["kind"] == "surface-input"],
                 appEvents=[r["type"] for r in host_events if r["kind"] == "lab-app-input"],
                 bOutsideRelease=any(r["type"] == "pointerup" and r["x"] >= r["w"] for r in b_pointer),
@@ -179,7 +196,7 @@ def gesture_trial(out, route, layout, a, b, pid, port, display, stack):
                 agentCursorDisplacement=max(displacement, default=None))
 
 
-def matrix_trial(out, case, browser, base, display, server):
+def matrix_trial(out, case, browser, base, display, server, trace=False):
     page = out / "page.jsonl"
     server.log = page
     with ExitStack() as stack:
@@ -195,7 +212,7 @@ def matrix_trial(out, case, browser, base, display, server):
             return child.pid, port
 
         paint = "" if case in GESTURES else "&paint=timer" if case == "timer-covered" else "&paint=raf"
-        url_b = base + "?role=B" + paint
+        url_b = base + "?role=B" + paint + ("&trace=1" if trace else "")
         url_a = base + "?role=A"
         b_pid, b_port = chrome("b", url_b, case == "diagnostic-covered")
         wait_for(lambda: any(r["role"] == "B" and r["kind"] == "ready" for r in rows(page)), "B fixture")
@@ -206,8 +223,8 @@ def matrix_trial(out, case, browser, base, display, server):
             cdp(a_port, "new", "-", url_a)
         wait_for(lambda: any(r["role"] == "A" and r["kind"] == "ready" for r in rows(page)), "A fixture")
         cdp(a_port, "bounds", "A", 40, 95, 760, 710)
-        bounds = (715 if case in GESTURES else 550 if case == "partial" else 100, 150, 600, 500)
-        if case == "virtual":
+        bounds = (715 if case in GESTURES and case not in CDP_GESTURES else 550 if case == "partial" else 100, 150, 600, 500)
+        if case in ("virtual", "ws-virtual"):
             x, y, _, _ = display["bounds"]
             bounds = (x + 60, y + 90, 600, 500)
         cdp(b_port, "bounds", "B", *bounds)
@@ -219,28 +236,37 @@ def matrix_trial(out, case, browser, base, display, server):
             cdp(b_port, "bounds", "B", "minimized")
         initial = geometry(windows(), a, b)
         ax, ay, _, _ = content(a_port, "A", initial["frames"][a])
+        require_a_above = case not in ("minimized", "virtual", "ws-virtual")
         for _ in range(3):
-            command(NATIVE, "focus", str(ax + 70), str(ay + 28))
+            command(NATIVE, "focus", str(ax + 25), str(ay + 28))
             time.sleep(.7)
             before = geometry(windows(), a, b)
-            if before["front"] == a_pid and (before["aAboveB"] or case == "minimized"):
+            if before["front"] == a_pid and (before["aAboveB"] or not require_a_above):
                 break
         assert before["samePID"] == (case != "separate-covered"), before
-        assert before["front"] == a_pid and (before["aAboveB"] or case == "minimized"), before
+        assert before["front"] == a_pid and (before["aAboveB"] or not require_a_above), before
         if case.endswith("covered"):
             assert before["covered"] == 1 and before["visibleB"], before
+        elif case in ("virtual", "ws-virtual"):
+            assert before["covered"] == 0 and before["visibleB"], before
         elif case in ("partial", *GESTURES):
             assert 0 < before["covered"] < 1 and before["visibleB"], before
-        elif case == "virtual":
-            assert before["covered"] == 0 and before["visibleB"], before
         else:
             assert not before["visibleB"], before
         if case in GESTURES:
-            return gesture_trial(out, case, before, a, b, a_pid, b_port, display, stack)
-        start = now()
-        with (out / "capture.jsonl").open("w") as log:
-            subprocess.run([NATIVE, "capture", str(b), "3"], stdout=log, check=True, timeout=8)
-        end = now()
+            return gesture_trial(out, case, before, a, b, a_pid, b_port, url_b, display, stack)
+        with ExitStack() as capture:
+            if trace:
+                trace_log = out / "trace.log"
+                trace_process = capture.enter_context(lab.child(trace_log, "node", HERE / "video-cdp.mjs",
+                    b_port, "trace", "-", out / "trace.json", "4400"))
+                wait_for(lambda: "trace-ready" in trace_log.read_text(), "Chrome trace")
+            start = now()
+            with (out / "capture.jsonl").open("w") as log:
+                subprocess.run([NATIVE, "capture", str(b), "3"], stdout=log, check=True, timeout=8)
+            end = now()
+            if trace and trace_process.wait(timeout=7):
+                raise RuntimeError("Chrome trace did not finish")
         native = rows(out / "capture.jsonl")
         after = geometry(windows(), a, b)
         shots = [out / f"cdp-{i}.png" for i in range(3)]
@@ -271,6 +297,7 @@ def main():
     parser.add_argument("--cases", nargs="+", choices=(*CASES, *GESTURES), default=CASES)
     parser.add_argument("--reps", type=int, default=3)
     parser.add_argument("--serve", action="store_true", help="serve only the manual pointer fixture")
+    parser.add_argument("--trace", action="store_true", help="record Chromium compositor trace in capture cases")
     args = parser.parse_args()
     args.out = args.out.resolve()
     args.out.mkdir()
@@ -298,7 +325,7 @@ def main():
                 out = args.out / f"{case}-{n}"
                 out.mkdir()
                 try:
-                    result = matrix_trial(out, case, args.browser, base, display, server)
+                    result = matrix_trial(out, case, args.browser, base, display, server, args.trace)
                 except (RuntimeError, AssertionError, subprocess.SubprocessError) as e:
                     result = {"case":case, "failure":str(e)}
                 (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")

@@ -4,6 +4,8 @@
 @property(nonatomic, readonly) NSImage *frame;
 @property(nonatomic, copy) void (^frameChanged)(void);
 - (void)startWithBounds:(NSRect)bounds;
+@optional
+- (BOOL)streamsPointer;
 @end
 
 @interface CDPRelay : NSObject <CDPVideoRelay>
@@ -111,7 +113,7 @@
         case RelayScroll: kind = @"wheel"; break;
         case RelayKeyDown: kind = @"keyDown"; break;
         case RelayKeyUp: kind = @"keyUp"; break;
-        case RelayTextWrite: return NO;
+        case RelayTextWrite: case RelayPointerHover: case RelayPointerMove: return NO;
     }
     if (!_frame || _queue.count >= 64) return NO;
     NSUInteger flags = ((intent.modifiers & NSEventModifierFlagOption) ? 1 : 0) |

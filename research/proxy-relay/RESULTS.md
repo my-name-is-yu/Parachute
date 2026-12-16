@@ -413,7 +413,7 @@ Repro from `research/proxy-relay`:
 ```sh
 clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-deprecated-declarations \
   generic/VideoProbe.m -framework AppKit -framework ScreenCaptureKit -framework CoreMedia \
-  -framework CoreVideo -o .work/video-probe
+  -framework CoreVideo -framework IOSurface -o .work/video-probe
 python3 generic/video_probe.py .work/video-repro --reps 3
 python3 generic/video_probe.py .work/gesture-repro --cases ax-gesture pid-gesture hid-gesture --reps 3
 ```
@@ -433,3 +433,33 @@ Through the generic proxy and direct PID, A received three presses and typed `11
 No successful end-to-end trajectory or event-to-frame latency could be measured: there was no B gesture marker to time. In the generic probe, in-window receipt and the external proxy were independently checked; the screenshots before/after remained visually blank in the Canvas area. See `.work/video-gesture-measured/ax-gesture-1/proxy-001.png` and `proxy-018.png`. The table uses `.work/video-gesture-repeat/` for AX/HID and `.work/video-gesture-measured/` for direct PID; initial placement failures are logged separately. Timestamped sender coordinates, view receipts, B event sequence/buttons/capture, and 180 ms external proxy sampling are in the per-trial `driver.jsonl`, `host.jsonl`, `page.jsonl`, and `proxy.jsonl`. The next experiment should keep bounds-independent gesture ownership through release **and** compare a real pointer executor; changing the bounds guard alone would not make AX emit a Canvas trail.
 
 Physical mouse and stock-client tests are separate: [Stock Skydive checks](STOCK-SKYDIVE-CHECKS.md).
+
+### Continuous WebSocket pointer relay (VM follow-up)
+
+The bridge now retains the synthetic sender that pressed inside the proxy until that sender releases. Drag and up stay with the owned view even outside its bounds. The WebSocket executor sends each move during the gesture, not as a replay on mouseup. Drag moves use the held button as both the CDP `button` and `buttons` state. In the first diagnostic trial, `button:"none", buttons:1` drew the inside trail but did not retain Blink pointer capture or deliver outside events; the held-button variant did both. Coordinates are extrapolated, not clamped: the fixture's 600-CSS-pixel canvas received its last drag at x=648 and release at x=678. AX actions were not changed.
+
+Both conditions use normal Chrome with a disposable profile and separate windows A/B in the same browser process. The diagnostic harness uses an explicitly launched loopback DevTools port (`--cdp-ws-test-launch-endpoint`), not Chrome's approval listener. The ordinary `--chrome-cdp-ws` endpoint still requires manual approval. In the virtual condition `--cdp-ws-native-video` keeps the native SCStream proxy and uses CDP for input only. In the fully covered condition CDP supplies both input and video.
+
+| B placement / proxy video | Valid trials | Ordered Canvas path | Outside release / capture | Distinct blue trail sizes before up | Press / first trail / release to sampled pixels (ms) |
+|---|---:|---|---|---|---|
+| Reused virtual display / native | 3 | 8/8 per trial, max error 0.00 CSS px at 0.01 px resolution | 3/3 / 3/3 | 5, 5, 5 | 94.0–116.1 / 46.7–199.5 / 62.2–72.3 |
+| Fully covered / CDP | 3 | 8/8 per trial, max error 0.00 CSS px at 0.01 px resolution | 3/3 / 3/3 | 3, 4, 3 | 26.5–457.8 / 161.0–179.4 / 66.8–222.7 |
+
+Eight events are hover, down, five held moves, and up; both capture transition events arrived separately, with one pointer ID. Latency is host receipt of the fixture's DOM event log to the first external proxy screenshot with the corresponding marker. HTTP logging delay and screenshot cadence limit precision; these are not compositor timestamps or timings for every drag point. A received three human presses and the expected `1 → 11 → 111` in each trial. Across 149–155 watcher samples/trial there was no sampled A focus, frontmost app, relative order, geometry, or helper activation change and no coordinate-matched cross-input or unexpected B keys. Sender pre/post cursor samples showed 0.00 pt movement. This run did not exercise physical input, marked IME, high-rate drags, or arbitrary viewport layouts.
+
+Evidence: `.work/ws-continuous-final/ws-{virtual,covered}-{1,3}/` plus replacement trials in `.work/ws-continuous-repeat/` and `.work/ws-covered-replacement/`. Two initial placements (one per condition) failed the pre-trial global window order check and are excluded. That gate is now only required for overlapping windows; the virtual replacement still required A focused before driving. External screenshots show the growing trail and release marker in both valid first trials.
+
+### Presentation versus capture follow-up
+
+IOSurface IDs/seeds are from **ScreenCaptureKit output buffers**, not Chrome's CALayer contents. In both valid covered timer runs and all three visible diagnostic runs, SCStream recycled two surface IDs while seeds and display timestamps advanced and every sample reported status 0. Covered timer B still returned one color (22 samples per trial), vs six colors (40 samples per trial) with occlusion backgrounding disabled. Output-buffer turnover alone therefore does not show fresh source presentation.
+
+A browser-level Chromium trace ran during native capture, before any target screenshot. In `.work/ws-presentation-trace/timer-covered-1/`, B's renderer emitted four Canvas user-timing marks across the trace, but no renderer-local commit or submit-to-presentation trace events; SCStream saw one color in 23 samples. The virtual-display positive control (`.work/ws-presentation-visible-control/virtual-1/`) emitted 27 marks, renderer commit and submit-to-presentation events, and six colors in 33 SCStream samples. Browser/GPU/other-renderer activity remained visible in the covered trace, so the missing events were not a global trace failure. This points upstream of native capture for covered B in this diagnostic, but does not trace the exact Chrome layer through WindowServer or rule out additional capture issues. No CALayer or CARenderer hook, video-frame callback test, or separate Space run was completed.
+
+```sh
+make -C generic
+clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-deprecated-declarations \
+  generic/VideoProbe.m -framework AppKit -framework ScreenCaptureKit -framework CoreMedia \
+  -framework CoreVideo -framework IOSurface -o .work/video-probe
+python3 generic/video_probe.py .work/ws-gesture-repro --cases ws-virtual ws-covered --reps 3
+python3 generic/video_probe.py .work/ws-trace-repro --cases timer-covered diagnostic-covered --trace --reps 1
+```

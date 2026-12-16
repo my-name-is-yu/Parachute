@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <IOSurface/IOSurface.h>
 #import <dlfcn.h>
 
 static void Log(NSString *kind, NSDictionary *fields) {
@@ -48,8 +49,15 @@ static void Image(NSString *kind, CGImageRef image, NSInteger error, NSString *p
     CVImageBufferRef buffer = CMSampleBufferGetImageBuffer(sample);
     if (!buffer || CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly)) return;
     const uint8_t *bytes = CVPixelBufferGetBaseAddress(buffer);
+    NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sample, NO);
+    NSDictionary *frame = attachments.firstObject;
+    IOSurfaceRef surface = CVPixelBufferGetIOSurface(buffer);
     if (bytes) Log(@"stream", @{@"colors": Colors(bytes,CVPixelBufferGetWidth(buffer),CVPixelBufferGetHeight(buffer),
-                                                CVPixelBufferGetBytesPerRow(buffer),YES)});
+                                                CVPixelBufferGetBytesPerRow(buffer),YES),
+                                @"status": frame[SCStreamFrameInfoStatus] ?: @(-1),
+                                @"displayTime": frame[SCStreamFrameInfoDisplayTime] ?: @0,
+                                @"surface": @(surface ? IOSurfaceGetID(surface) : 0),
+                                @"seed": @(surface ? IOSurfaceGetSeed(surface) : 0)});
     CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
 }
 @end
