@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import queue
 import signal
+import socket
 import statistics
 import subprocess
 import tempfile
@@ -19,9 +20,11 @@ import urllib.request
 HERE = Path(__file__).resolve().parent
 WORK = HERE / ".work"
 CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+CHROME_LAB = Path.home() / "repos/ext/ChromeLab.app/Contents/MacOS/Google Chrome"
 EXPECTED = "青い空に白い雲が流れる"
 MODES = ("native", "pid", "sky", "rewrite", "alternative", "cdp")
-EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "cdp-dual", "alternative-dual")
+EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "cdp-dual", "alternative-dual",
+               "shim-click", "shim-hover", "shim-click-view", "shim-hover-view")
 
 
 def build_binary(source, output, frameworks):
@@ -111,7 +114,8 @@ def summarize(mode, rows, status):
     final = final_drag[-1] if final_drag else {}
     counts = collections.Counter(row["kind"] for row in dom if row["kind"] not in ("sample", "ready"))
     motions = [x for x in dom if x["kind"] == "mousemove"]
-    active = {"moved": motions, "dragged": motions, "mousedown": [x for x in dom if x["kind"] == "mousedown"],
+    unmatched_motion = motions[:]
+    active = {"moved": unmatched_motion, "dragged": unmatched_motion, "mousedown": [x for x in dom if x["kind"] == "mousedown"],
               "mouseup": [x for x in dom if x["kind"] == "mouseup"]}
     errors = []
     missing = 0
@@ -138,7 +142,7 @@ def summarize(mode, rows, status):
     clicks = only(rows, "probe", "ai-click")
     leaks = 0
     for event in events:
-        if not (mode.startswith(("sky", "cdp")) or mode in ("pid", "rewrite")) or not before:
+        if not (mode.startswith(("sky", "cdp", "shim")) or mode in ("pid", "rewrite")) or not before:
             continue
         prior = [row for row in overlaps if row["ns"] < event["ns"]]
         expected = prior[-1]["target"] if prior else before[0]["ai"]
@@ -156,6 +160,8 @@ def summarize(mode, rows, status):
     releases = [row for row in dom if row["kind"] == "mouseup"]
     actual_overlap = sum(bool(acquired and acquired[0]["receiveNs"] < click["ns"] and
                               not any(up["receiveNs"] < click["ns"] for up in releases)) for click in clicks)
+    hover_matches = [r for r in motions if r["target"] == "text" and r["hovered"] and r["buttons"] == 0 and r["trusted"]
+                     and any(x.get("globalHeld") and math.dist(r["point"],x["client"]) <= 1 for x in events)]
     return {"stage": "runner", "kind": "summary", "status": status, "mode": mode, "exactSelection": exact,
             "selection": {k: final.get(k) for k in ("text", "anchor", "focus", "inLine", "hovered")},
             "focusPreserved": focus, "humanPosted": len(events), "humanMissing": missing,
@@ -164,6 +170,7 @@ def summarize(mode, rows, status):
             "aiClicks": len(clicks), "aiWhileHumanHeld": len([r for r in overlaps if r["humanHeld"]]),
             "aiDuringObservedSelection": actual_overlap,
             "aiDragCallbacks": len(only(rows, "probe", "ai-drag")),
+            "hoverDuringRealHold": len(hover_matches) if mode.startswith("shim-hover") else None,
             "aiAimMaxPt": max((math.dist(x["system"], x["target"]) for x in overlaps if not mode.startswith("alternative")),
                              default=None),
             "nativeCursorMaxPt": max((math.dist(x["system"], x["point"]) for x in events
@@ -211,7 +218,7 @@ def open_cdp(profile, page_url):
     return driver, messages
 
 
-def trial(mode, display, ordinal, output, snapshot):
+def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False):
     dom = []
     probe_rows = []
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Page, rows=dom))
@@ -221,6 +228,7 @@ def trial(mode, display, ordinal, output, snapshot):
     status = None
     setup = None
     chrome = None
+    listener = control = shim_input = None
     with tempfile.TemporaryDirectory(prefix="chrome-", dir=WORK) as profile, output.open("a") as log:
         def record(row):
             probe_rows.append(row)
@@ -243,11 +251,36 @@ def trial(mode, display, ordinal, output, snapshot):
         try:
             url = f"http://127.0.0.1:{server.server_port}/"
             extra = ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"] if mode.startswith("cdp") else []
-            with (WORK / "chrome.log").open("ab") as diagnostic:
-                chrome = subprocess.Popen([str(CHROME), f"--user-data-dir={profile}", "--no-first-run",
+            executable = CHROME
+            env = None
+            diagnostic_path = WORK / "chrome.log"
+            if mode.startswith("shim-"):
+                executable = CHROME_LAB
+                extra += ["--disable-breakpad", "--no-proxy-server",
+                          "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"]
+                if lab_no_sandbox:
+                    extra.append("--no-sandbox")
+                control_path = str(Path(profile) / "ctl")
+                listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                listener.bind(control_path)
+                listener.listen(1)
+                listener.settimeout(10)
+                env = {**os.environ, "DYLD_INSERT_LIBRARIES": str(WORK / "chrome-lab.dylib"),
+                       "PARACHUTE_CHROME_LAB_CONTROL": control_path, "PARACHUTE_CHROME_LAB_EXECUTABLE": str(executable)}
+                diagnostic_path = output.parent / (output.stem + ".browser.log")
+            with diagnostic_path.open("ab") as diagnostic:
+                chrome = subprocess.Popen([str(executable), f"--user-data-dir={profile}", "--no-first-run",
                     "--no-default-browser-check", "--disable-sync", "--disable-background-networking",
                     "--disable-extensions", "--window-size=920,520", "--window-position=210,220", *extra, f"--app={url}"],
-                    stdout=diagnostic, stderr=diagnostic, start_new_session=True)
+                    stdout=diagnostic, stderr=diagnostic, start_new_session=True, env=env)
+            if listener:
+                control, _ = listener.accept()
+                control.settimeout(2)
+                shim_input = control.makefile("rb")
+                handshake = json.loads(shim_input.readline())
+                record({"stage": "runner", "kind": "shim-loaded", "reply": handshake})
+                if handshake != {"ready": True, "pid": chrome.pid}:
+                    raise RuntimeError("No shim acknowledgement from the disposable browser PID")
             ready = None
             deadline = time.monotonic() + 12
             while time.monotonic() < deadline and chrome.poll() is None:
@@ -265,7 +298,7 @@ def trial(mode, display, ordinal, output, snapshot):
             settings = Path(profile) / "probe.json"
             settings.write_text(json.dumps(config))
             proc = subprocess.Popen([str(WORK / "probe"), str(settings)], text=True, stdout=subprocess.PIPE,
-                                    stdin=subprocess.PIPE if driver else subprocess.DEVNULL)
+                                    stdin=subprocess.PIPE if driver or control else subprocess.DEVNULL)
             reader = start_reading(proc)
             deadline = time.monotonic() + 16
             while True:
@@ -283,6 +316,13 @@ def trial(mode, display, ordinal, output, snapshot):
                     record({"stage": "runner", "kind": "cdp-reply", "reply": reply})
                     proc.stdin.write("+" if reply and "result" in reply else "-")
                     proc.stdin.flush()
+                if row["kind"] == "shim-command":
+                    request = (row["window"], row["type"], *row["point"], int(mode.endswith("-view")))
+                    control.sendall((" ".join(map(str,request)) + "\n").encode())
+                    reply = json.loads(shim_input.readline())
+                    record({"stage": "runner", "kind": "shim-reply", "type": row["type"], "reply": reply})
+                    proc.stdin.write("+" if reply.get("delivered") else "-")
+                    proc.stdin.flush()
                 if row["kind"] == "setup":
                     setup = row
                 if (row["kind"] == "human" and row["seq"] in (3, 7, 10)) or row["kind"] == "overlap":
@@ -295,7 +335,7 @@ def trial(mode, display, ordinal, output, snapshot):
                     recover()
                     break
             time.sleep(.28)
-        except (KeyboardInterrupt, queue.Empty, subprocess.TimeoutExpired):
+        except (KeyboardInterrupt, queue.Empty, subprocess.TimeoutExpired, OSError, ValueError):
             stop(proc)
             if proc and setup and not only(probe_rows, "probe", "restored"):
                 recover()
@@ -303,6 +343,9 @@ def trial(mode, display, ordinal, output, snapshot):
         finally:
             stop(proc)
             stop(driver)
+            for connection in (shim_input, control, listener):
+                if connection:
+                    connection.close()
             stop(chrome, tree=True)
             server.shutdown()
             server.server_close()
@@ -320,9 +363,12 @@ def main():
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--modes", nargs="+", choices=(*MODES, *EXTRA_MODES, "hold"), default=[*MODES, "hold"])
     parser.add_argument("--snapshot", type=Path)
+    parser.add_argument("--lab-no-sandbox", action="store_true", help="Disposable ChromeLab trials only")
     args = parser.parse_args()
     if args.output.exists() or not args.output.parent.is_dir() or not 1 <= args.runs <= 5:
         parser.error("use a fresh output path in an existing directory and 1–5 repetitions")
+    if args.lab_no_sandbox and not all(mode.startswith("shim-") for mode in args.modes):
+        parser.error("--lab-no-sandbox is only for disposable ChromeLab shim modes")
     if not CHROME.is_file():
         parser.error(f"Chrome is not installed at {CHROME}")
     if args.snapshot and (args.snapshot.exists() or not args.snapshot.parent.is_dir() or
@@ -331,6 +377,13 @@ def main():
     if any(mode.startswith("cdp") for mode in args.modes):
         subprocess.run(["node", "-e", "if (typeof WebSocket !== 'function') process.exit(1)"], check=True)
     WORK.mkdir(exist_ok=True)
+    if any(mode.startswith("shim-") for mode in args.modes):
+        if not CHROME_LAB.is_file():
+            parser.error(f"Missing opt-in disposable Chrome copy: {CHROME_LAB}")
+        subprocess.run(["xcrun", "clang++", "-fobjc-arc", "-dynamiclib", str(HERE / "ChromeLab.mm"),
+                        "-framework", "AppKit", "-framework", "ApplicationServices", "-o",
+                        str(WORK / "chrome-lab.dylib")], check=True)
+        subprocess.run(["codesign", "-f", "-s", "-", str(WORK / "chrome-lab.dylib")], check=True)
     build_binary(HERE / "Probe.mm", WORK / "probe", ["AppKit", "Carbon", "ScreenCaptureKit", "CoreMedia", "CoreVideo"])
     build_binary(HERE.parent / "concurrent-window-control" / "VirtualDisplay.mm", WORK / "display", ["AppKit"])
     display = subprocess.Popen([str(WORK / "display"), "--persistent"], text=True, stdout=subprocess.PIPE)
@@ -342,7 +395,7 @@ def main():
         for round_index in range(args.runs):
             for mode in args.modes:
                 if mode != "hold":
-                    summaries.append(trial(mode, info["did"], round_index + 1, args.output, args.snapshot))
+                    summaries.append(trial(mode, info["did"], round_index + 1, args.output, args.snapshot, args.lab_no_sandbox))
         if "hold" in args.modes:
             summaries.append(trial("hold", info["did"], 1, args.output, None))
     finally:

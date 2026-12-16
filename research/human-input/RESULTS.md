@@ -138,3 +138,22 @@ python3 -B native.py geometry --output .work/phase4/geometry-tracking.jsonl
 ```
 
 The geometry/tracking matrix exited 0 with **18/18** normal restores to `(10,10)` and no sampled held button. This matrix was not visually verified.
+
+## ChromeLab: the shim loaded; the copied browser did not load the fixture
+
+On the same VM, copied installed Chrome into `~/repos/ext/ChromeLab.app` and ad-hoc signed that copy. The browser and framework both reported `flags=0x2(adhoc)`, in contrast to the installed browser's `0x12a00(kill,restrict,library-validation,runtime)`. The installed bundle was not changed.
+
+`DYLD_INSERT_LIBRARIES` loaded the dylib into the browser process. The runner observed `{"ready":true,"pid":9271}` on the private Unix socket and checked it against the spawned browser PID. The acknowledgement is sent after the AppKit swizzles are installed; it does **not** demonstrate that Chromium called them during input. There was no dyld error and no reason to patch a Mach-O load command.
+
+| Boot control | Result before any human or AI event |
+|---|---|
+| Installed Chrome; no shim | Requested the loopback fixture and posted **5** telemetry rows by the first successful readback. |
+| Ad-hoc copy; no shim | DevTools listed the fixture URL with an empty title, but the server saw **0** requests and **0** telemetry rows during a six-second comparison. |
+| Ad-hoc copy with shim; sandbox retained | PID handshake succeeded in the first two launches; the fixture readiness gate expired before input. Removing the injection environment from the browser's child launch environment did not fix readiness. |
+| Ad-hoc copy with shim; explicit no-sandbox control | PID handshake succeeded; fixture readiness still expired with **0** human events posted and **0** AI actions. |
+
+Literal diagnostics: `Trying to load the allocator multiple times. This is *not* supported.` and `RuntimeError: Chrome fixture did not load`. The allocator warning also appeared in earlier successful installed-browser runs, so it is not a verified cause. The copied browser without the shim emitted `Tab Killed` at comparison shutdown; that line is likewise not evidence of the initial failure. The copy fails the fixture gate without the shim, and the sandbox-off control did not recover it. The signing change and bundle relocation were not isolated from one another.
+
+**Capability map:** injection startup is demonstrated on this disposable copy. Arms A (human drag with real button released plus AI clicks) and B (human hover during a real AI drag) are **both unmeasured**, not 0%-successful gestures. The first trial stopped before the input stage, so the direct renderer-view dispatch variants did not execute either. No tooltip or visual result.
+
+`ChromeLab.mm` contains the browser-process-only shim and logical-query telemetry. `run.py` exposes `shim-click`, `shim-hover`, and their `-view` variants. Use the isolated VM only and the explicitly named copy with a disposable profile. The raw boot comparison and shim logs are in `.work/phase5/`. The diagnostic no-sandbox option applies only to the copied browser, not the normal Chrome modes.

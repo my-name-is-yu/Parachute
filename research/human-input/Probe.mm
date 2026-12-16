@@ -319,6 +319,8 @@ static int Run(NSDictionary *config) {
     }
     BOOL inverse = [mode hasPrefix:@"alternative"];
     BOOL dual = [mode hasSuffix:@"-dual"];
+    BOOL shim = [mode hasPrefix:@"shim-"];
+    BOOL hover = [mode hasPrefix:@"shim-hover"];
     BOOL native = [mode isEqual:@"native"] || [mode isEqual:@"hold"] || inverse;
     BOOL hasAI = ![mode isEqual:@"native"] && ![mode isEqual:@"hold"];
     BOOL cdp = [mode hasPrefix:@"cdp"];
@@ -352,7 +354,7 @@ static int Run(NSDictionary *config) {
         }
         double fraction = fmax(0, fmin(i, 8)) / 8.0;
         CGPoint p = CGPointMake(round(start.x + (end.x - start.x) * fraction), round(start.y + (end.y - start.y) * fraction));
-        CGEventType type = i == -1 ? kCGEventMouseMoved : i == 0 ? kCGEventLeftMouseDown :
+        CGEventType type = i == -1 || hover ? kCGEventMouseMoved : i == 0 ? kCGEventLeftMouseDown :
             i == 9 ? kCGEventLeftMouseUp : kCGEventLeftMouseDragged;
         if (!native) {
             [overlay setContentSize:shape.image.size];
@@ -361,8 +363,9 @@ static int Run(NSDictionary *config) {
         }
         uint64_t sendNs = Now();
         CGPoint client = CGPointMake(p.x-origin.x, p.y-origin.y);
-        if (cdp) {
-            Log(@"cdp-command", @{@"type":@(type), @"client":XY(client)});
+        if (cdp || shim) {
+            Log(cdp ? @"cdp-command" : @"shim-command", @{@"type":@(type), @"client":XY(client),
+                @"point":XY(p), @"window":@(wid)});
             struct pollfd input = {STDIN_FILENO, POLLIN, 0};
             if (poll(&input, 1, 1000) != 1 || getchar() != '+') { healthy = NO; break; }
         } else {
@@ -384,7 +387,7 @@ static int Run(NSDictionary *config) {
             healthy = NO;
             break;
         }
-        if (dual && (i == -1 || i == 2 || i == 4 || i == 6 || i == 9)) {
+        if ((dual || hover) && (i == -1 || i == 2 || i == 4 || i == 6 || i == 9)) {
             if (panel.screen != virtualScreen || !panel.visible || Front() != pid) { healthy = NO; break; }
             CGEventType phase = i == -1 ? kCGEventLeftMouseDown : i == 9 ? kCGEventLeftMouseUp : kCGEventLeftMouseDragged;
             CGPoint target = CGPointMake(ai.x + (i == 9 ? 44 : i == -1 ? 0 : i * 7), ai.y);
@@ -394,7 +397,7 @@ static int Run(NSDictionary *config) {
             Pump(0.13);
             Log(@"overlap", @{@"humanSeq":@(seq), @"humanHeld":@(held), @"aiCount":@(counter.count),
                 @"aiHeld":@(aiHeld), @"system":XY(Pointer()), @"target":XY(target), @"front":@(Front() == pid)});
-        } else if (hasAI && !dual && (i == 2 || i == 4 || i == 6)) {
+        } else if (hasAI && !dual && !hover && (i == 2 || i == 4 || i == 6)) {
             if (panel.screen != virtualScreen || !panel.visible || Front() != pid) { healthy = NO; break; }
             CGPoint target = CGPointMake(ai.x + (i-4)*22, ai.y);
             for (CGEventType t : {kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseUp}) {
@@ -411,7 +414,7 @@ static int Run(NSDictionary *config) {
     }
     if (aiHeld && panel.screen == virtualScreen && panel.visible)
         Send(aiRoute, sky, source, getpid(), panelID, panelBounds, kCGEventLeftMouseUp, aiLast, aiLast, aiLast, group + 100);
-    if (held && !cdp && Front() == pid && WID(ChromeWindow(pid)) == wid)
+    if (held && !cdp && !shim && Front() == pid && WID(ChromeWindow(pid)) == wid)
         Send(native ? @"native" : ([mode isEqual:@"rewrite"] ? @"native" : mode), sky,
             source, pid, wid, box, kCGEventLeftMouseUp, last, last, ai, group);
     Pump(0.35);
