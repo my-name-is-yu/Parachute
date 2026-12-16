@@ -2,6 +2,8 @@ import importlib.util
 import json
 from contextlib import ExitStack
 from pathlib import Path
+import os
+import signal
 import sys
 import time
 
@@ -29,7 +31,7 @@ CASES = (
 )
 
 
-def setup_fixture():
+def setup_fixture(standalone=False):
     html = b"""<h1>Trip planner</h1>
 <button id="review">Review draft</button>
 <a id="fare" href="#fare">Fare details</a>
@@ -39,6 +41,9 @@ def setup_fixture():
 <label>Notes <textarea id="notes">draft</textarea></label>
 <canvas role="img" aria-label="Canvas target" id="canvas" width="150" height="40" style="background:gold"></canvas>
 <div style="height:800px"></div><button>Destination</button>"""
+    if standalone:
+        html = html.replace(b'id="passenger" value="Alice"',
+                            b'id="passenger" style="width:180px;font:14px monospace" value="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef"')
     js = b"""
 if (role === "B") {
   for (const id of ["review", "fare", "bag", "canvas"])
@@ -55,6 +60,9 @@ if (role === "B") {
     lab.HTML = lab.HTML.replace(b"  human: valid(", b'  seat: element("seat")?.value, passenger: element("passenger")?.value, '
                                 b'notes: element("notes")?.value,\n  human: valid(')
     lab.HTML = lab.HTML.replace(b"scroll: window.scrollY", b"scroll: document.scrollingElement.scrollTop")
+    if standalone:
+        lab.HTML = lab.HTML.replace(b"  human: valid(",
+                                    b'  selection: [element("passenger")?.selectionStart, element("passenger")?.selectionEnd],\n  human: valid(')
 
 
 def effect(rows, app, label, kind, before):
@@ -71,7 +79,7 @@ def effect(rows, app, label, kind, before):
     return any(r["kind"] == kind and (kind != "scroll" or r.get("scroll", 0) > 0) for r in rows)
 
 
-def scenario(out, chrome, gestures=False):
+def scenario(out, chrome, gestures=False, standalone=False):
     def call(name, binary, *args):
         return lab.invoke(out / (name + ".log"), binary, *map(str, args))
 
@@ -94,7 +102,7 @@ def scenario(out, chrome, gestures=False):
         except RuntimeError:
             marked = False
 
-        for app in (("chrome",) if gestures else ("chrome", "native")):
+        for app in (("chrome",) if gestures or standalone else ("chrome", "native")):
             with ExitStack() as target:
                 native = out / "native.log"
                 wid = chrome_wid
@@ -103,14 +111,33 @@ def scenario(out, chrome, gestures=False):
                     wid = lab.wait_for(native, lambda r: r["kind"] == "native-ready")["wid"]
                 host_log = out / (app + "-host.log")
                 mode = "generic-chrome-gestures" if gestures else "generic-extra"
-                host = target.enter_context(lab.child(host_log, BIN, "host", "regular", chrome, str(wid), mode))
-                ready = lab.wait_for(host_log, lambda r: r["kind"] == "lab-ready")
+                if standalone:
+                    launch = lab.invoke(out / "make-run.log", "make", "-C", RUNNER.parent / "generic", "run",
+                                        f"WID={wid}", f"LOG={host_log.resolve()}",
+                                        "FLAGS=--chrome-gestures --extra --selection-drag", timeout=30)
+                    if launch:
+                        raise RuntimeError(f"make run failed: {launch}")
+                    ready = lab.wait_for(host_log, lambda r: r["kind"] in ("lab-ready", "permissions-required", "display-unavailable"))
+                    if ready["kind"] != "lab-ready":
+                        raise RuntimeError(str(ready))
+                    pid = ready["pid"]
+                    target.callback(os.kill, pid, signal.SIGTERM)
+                    video = lab.wait_for(host_log, lambda r: r["kind"] in ("video-start", "video-error"))
+                    if video["kind"] != "video-start" or not ready["display"] or ready["policy"] != 0 or ready["key"] or str(ready["front"]) != chrome:
+                        raise RuntimeError(f"unexpected standalone state: {ready} {video}")
+                    print(json.dumps(dict(standalone=ready, video=video)), flush=True)
+                else:
+                    pid = target.enter_context(lab.child(host_log, BIN, "host", "regular", chrome, str(wid), mode)).pid
+                    ready = lab.wait_for(host_log, lambda r: r["kind"] == "lab-ready")
                 watch_log = out / (app + "-watch.log")
                 park_test_cursor()
-                target.enter_context(lab.child(watch_log, BIN, "watch", chrome, str(host.pid), "Parachute Takeover A"))
+                target.enter_context(lab.child(watch_log, BIN, "watch", chrome, str(pid), "Parachute Takeover A"))
                 lab.wait_for(watch_log, lambda r: r["kind"] == "watch" and r["aFocused"])
                 bx, by, bw, bh = ready["content"]
-                for target_app, operation, role, label, kind in CASES:
+                cases = CASES
+                if standalone:
+                    cases = CASES[:4] + (("chrome", "selection", "AXTextField", "Passenger", ""),) + CASES[4:7]
+                for target_app, operation, role, label, kind in cases:
                     if target_app != app:
                         continue
                     if gestures and operation not in ("drag", "scroll"):
@@ -121,8 +148,9 @@ def scenario(out, chrome, gestures=False):
                     start = now()
                     if status == 0:
                         fx, fy = lab.rows(out / (key + "-point.log"))[-1]["fraction"]
-                        status = call(key, BIN, "post", "pid", operation, host.pid, bx + fx * bw, by + fy * bh, 0, chrome)
-                    time.sleep(0.3)
+                        post = "drag" if operation == "selection" else operation
+                        status = call(key, BIN, "post", "pid", post, pid, bx + fx * bw, by + fy * bh, 0, chrome)
+                    time.sleep(0.8 if standalone else 0.3)
                     rows = [r for r in (lab.rows(native) if app == "native" else page())
                             if r.get("received", r.get("t", 0)) >= start and r.get("role", "B") == "B"]
                     human = [r for r in page() if r["role"] == "A" and r["received"] >= start]
@@ -135,9 +163,16 @@ def scenario(out, chrome, gestures=False):
                                   effect=effect(rows, app, label, kind, before), changed=changed,
                                   blur=any(r["kind"] == "blur" for r in human),
                                   relay=[r for r in events if r["kind"] in ("generic-relay", "generic-unsupported")])
-                    if gestures:
+                    if operation == "selection":
+                        result["dom"] = [r["selection"] for r in rows if "selection" in r]
+                        result["effect"] = any(lo < hi for lo, hi in result["dom"])
+                        result["positions"] = [r["status"] for r in events if r["kind"] == "generic-selection-position"]
+                    elif (gestures or standalone) and operation in ("drag", "scroll"):
                         field = "seat" if operation == "drag" else "scroll"
                         result["dom"] = sorted({r[field] for r in rows if field in r})
+                    if standalone:
+                        result["focusTitleUnavailable"] = sum(not r["focusedWindow"] for r in watch if r["t"] >= start)
+                        result["videoFrames"] = sum(r["kind"] == "video-frame" and r["queued"] for r in events)
                     results.append(result)
                     print(json.dumps(result), flush=True)
 
@@ -148,7 +183,7 @@ def scenario(out, chrome, gestures=False):
         commits = [r for r in page() if r["role"] == "A" and r["kind"] == "compositionend"]
         print(json.dumps(dict(imePrepared=marked, imePreserved=marked and len(commits) == 1 and
                               commits[0]["received"] >= confirm_time and commits[0].get("compositionData") == "か")), flush=True)
-        if gestures:
+        if gestures or standalone:
             return
         point_status = call("fallback-point", BIN, "probe-point", chrome_wid, "AXImage", "Canvas target")
         if not point_status:
@@ -168,9 +203,11 @@ def scenario(out, chrome, gestures=False):
 if __name__ == "__main__":
     base = Path(sys.argv[1])
     base.mkdir()
-    setup_fixture()
+    standalone = "--standalone" in sys.argv[2:]
+    gestures = "--chrome-gestures" in sys.argv[2:]
+    setup_fixture(standalone)
     for i in range(1, 4):
         try:
-            lab.trial(base / str(i), lambda out, chrome: scenario(out, chrome, "--chrome-gestures" in sys.argv[2:]), force=True)
+            lab.trial(base / str(i), lambda out, chrome: scenario(out, chrome, gestures, standalone), force=True)
         except RuntimeError as error:
             print(json.dumps(dict(attempt=i, setupFailure=str(error))), flush=True)

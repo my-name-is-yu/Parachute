@@ -383,7 +383,7 @@ int main(int argc, const char **argv) {
         }
         NSArray *flags = genericLaunch ? [args subarrayWithRange:NSMakeRange(3, args.count - 3)] : @[];
         for (NSString *flag in flags)
-            if (![@[@"--physical", @"--read-only", @"--extra", @"--native-input", @"--hit-only", @"--chrome-gestures"] containsObject:flag]) return 2;
+            if (![@[@"--physical", @"--read-only", @"--extra", @"--native-input", @"--hit-only", @"--chrome-gestures", @"--selection-drag"] containsObject:flag]) return 2;
         NSString *kind = genericLaunch ? @"generic" : standalone ? @"pixels-bridge" : args[5];
         BOOL generic = [kind containsString:@"generic"];
         BOOL virtual = generic && ![flags containsObject:@"--physical"] && ![kind containsString:@"physical"];
@@ -430,6 +430,7 @@ int main(int argc, const char **argv) {
                 surface.extra = [flags containsObject:@"--extra"] || [kind containsString:@"extra"];
                 surface.readOnly = [flags containsObject:@"--read-only"];
                 surface.hitOnly = [flags containsObject:@"--hit-only"];
+                surface.selectionDrag = [flags containsObject:@"--selection-drag"];
                 surface.chromeGestures = ([flags containsObject:@"--chrome-gestures"] ||
                     [kind isEqual:@"generic-chrome-gestures"]) &&
                     [[NSRunningApplication runningApplicationWithProcessIdentifier:surface.mirror.pid].bundleIdentifier

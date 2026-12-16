@@ -160,6 +160,21 @@ static id ScrollDestination(Mirror *mirror, NSArray *path, NSPoint point, BOOL d
     return best;
 }
 
+static BOOL TextIndex(id item, NSPoint point, CFIndex *index) {
+    AXValueRef position = AXValueCreate(kAXValueCGPointType, &point);
+    if (!position) return NO;
+    CFTypeRef raw = NULL;
+    AXError status = AXUIElementCopyParameterizedAttributeValue(Ref(item), CFSTR("AXRangeForPosition"), position, &raw);
+    CFRelease(position);
+    id value = CFBridgingRelease(raw);
+    CFRange range;
+    Log(@"generic-selection-position", @{@"status": @(status)});
+    if (status != kAXErrorSuccess || !value || CFGetTypeID((__bridge CFTypeRef)value) != AXValueGetTypeID() ||
+        !AXValueGetValue((__bridge AXValueRef)value, kAXValueCFRangeType, &range) || range.location < 0) return NO;
+    *index = range.location;
+    return YES;
+}
+
 @interface GenericSurface : RelaySurface
 @property(nonatomic, copy) NSArray *pressed;
 @property(nonatomic, copy) NSArray *rangePath;
@@ -169,6 +184,7 @@ static id ScrollDestination(Mirror *mirror, NSArray *path, NSPoint point, BOOL d
 @property(nonatomic) BOOL readOnly;
 @property(nonatomic) BOOL hitOnly;
 @property(nonatomic) BOOL chromeGestures;
+@property(nonatomic) BOOL selectionDrag;
 @end
 
 @implementation GenericSurface
@@ -202,6 +218,25 @@ static id ScrollDestination(Mirror *mirror, NSArray *path, NSPoint point, BOOL d
     if (![self ready]) return;
     NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
     if (self.dragged) {
+        if (self.selectionDrag && NSPointInRect(local, self.bounds)) {
+            NSArray *released = HitPath(self, local, self.hitOnly);
+            for (id item in pressed) {
+                NSString *role = Read(Ref(item), @"AXRole");
+                if (![@[@"AXTextField", @"AXTextArea"] containsObject:role ?: @""] ||
+                    ![released containsObject:item]) continue;
+                CFIndex start, end;
+                NSString *value = Read(Ref(item), @"AXValue");
+                if (Allowed(self.mirror, item, Front(), Read(Ref(self.mirror.app), @"AXFocusedWindow")) &&
+                    [value isKindOfClass:NSString.class] && TextIndex(item, SourcePoint(self, self.dragStart), &start) &&
+                    TextIndex(item, SourcePoint(self, local), &end) && start != end &&
+                    (NSUInteger)MAX(start, end) <= value.length) {
+                    CFRange range = CFRangeMake(MIN(start, end), MAX(start, end) - MIN(start, end));
+                    id selection = CFBridgingRelease(AXValueCreate(kAXValueCFRangeType, &range));
+                    if (selection) Apply(self.mirror, item, @"AXSelectedTextRange", selection);
+                } else Unsupported(@"selection-drag", @[item]);
+                return;
+            }
+        }
         if (!self.extra && !self.chromeGestures) return;
         NSArray *range = self.rangePath ?: pressed;
         self.rangePath = nil;

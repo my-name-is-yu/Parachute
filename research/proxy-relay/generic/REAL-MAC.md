@@ -25,6 +25,12 @@ For a control page, run `python3 ../run.py ../.work/local-mixed manual --mixed` 
 
 In the VM, run `python3 coverage.py ../.work/chrome-gestures --chrome-gestures` from this directory after building (use a new output directory). With a virtual proxy and two windows in the same Chrome instance, the DOM range changed from 50 to 51 and `document.scrollingElement.scrollTop` changed from 0 to 185, both 3/3. A retained marked Japanese `か` until deliberate Return in 3/3, with no sampled changes in focus, cursor, window geometry or order. This is a research-client trial, not stock Skydive or Codex verification.
 
-## VM permission limitation
+## VM standalone launch
 
-In this VM, System Settings required an administrator password to enable Accessibility for the bundle. `tccutil` only offered reset, and the scoped root SQLite transaction against the system TCC database failed with `attempt to write a readonly database (8)`. No permissions were changed. Use the System Settings grants above with an administrator on the real Mac; the CLI-hosted VM measurements do not verify standalone launch beyond the permission gate.
+Build before granting permissions. System Settings granted both permissions to the standalone bundle after administrator authorization. Ad-hoc signatures use the executable's hash, so after changing the binary you may need to remove and re-add the bundle to both lists. An unchanged `make run` now reuses the built bundle instead of compiling and signing it again.
+
+In an isolated VM, run `python3 coverage.py ../.work/standalone --standalone` from this directory. This invokes `make run` for each disposable Chrome fixture and checks the selected window's capture stream, DOM and A's marked text. The sender uses AX bounds to get test coordinates, not the proxy AX tree. The relay host is the standalone bundle, not the CLI host.
+
+`--selection-drag` also attempts to resolve drag endpoints in the same AX text field using `AXRangeForPosition` and sets `AXSelectedTextRange` only if it gets two distinct, in-bounds offsets. It does not focus B or forward raw events.
+
+In the final VM batch, all three standalone launches started live capture on the virtual display. Chrome DOM effects: button and checkbox 3/3 each, link 2/3, text field and text area 3/3 each, wheel 3/3 (`scrollTop` 0 → 180), range drag 3/3 (50 → 51), and selection drag 0/3. A retained marked `か` until Return in 2/2 runs with confirmed composition; the other run did not establish it. No A blur or sampled focus, cursor, window order or geometry change was recorded in that batch. In the initial post-grant batch, a separate macOS UserNotificationCenter process took focus during one run and interrupted A's composition; the final batch does not establish that system prompts cannot interfere.
