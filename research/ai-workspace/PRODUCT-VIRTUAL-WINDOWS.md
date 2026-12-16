@@ -449,6 +449,25 @@ With the Chrome anchor present, the minimized park already transferred sampled f
 
 See [per-trial anchor evidence](evidence/window-anchor.jsonl). Reproduce with the VM fixture kit and `~/.devin-files/parachute-virtual-windows/anchor-loop.py`, from the repository root. It accepts `chrome`, `peer`, or `removed` paired with `geometry` or `restore` (for example, `chrome:geometry`). The raw WindowServer traces include teardown; do not count a request produced while closing the anchor as a move-time request.
 
+### Does active display change before key appearance?
+
+**Conditions.** macOS 26.6.2 (25G83) VM with separate Spaces; disposable same-process Chrome A and B; B was selected before returning to physical A. Both foreground trials required fresh DOM marked `か`. Two rejected foreground setups did not dispatch the move. The observer polls SkyLight's active menu-bar UUID separately from Space membership and AppKit's main screen; its menu-read and WindowServer timestamps use the same raw Mach tick domain.
+
+**Facts.** In **2/2** usable foreground trials, the AX position write moved B from physical Space 1 to virtual display 38, Space 150. No display changed its current Space, the physical primary remained display 1, and no active-Space notification was observed in either move trace. `NSScreen.main` and B's membership were already virtual in a poll that still read the physical menu-bar UUID. The next sample read the virtual UUID. WindowServer's active key and main appearance requests for B came *after* that first virtual menu-bar sample in both trials. B was AX-focused afterward and A blurred and ended composition. The earlier migration-time request to **resign** B's key appearance preceded the first virtual menu-bar sample in both; that is distinct from the subsequent **set active** request.
+
+| Foreground trial | Last physical menu-bar read | First virtual menu-bar read | Migration requests B resign key | B requests active key |
+|---|---:|---:|---:|---:|
+| 0 | 77543037404 | 77564345658 | 77545522229 | 77565590267 |
+| 3 | 80479751100 | 80479953241 | 80479638272 | 80486216643 |
+
+No inactive-Chrome move dispatched. TextEdit gained the foreground with the disposable document focused, but the Escape/recreate check did not establish Japanese marked text: the first kana readbacks were empty, and one later AX sample could not see the document. The first full Parachute research build exited with `Cannot create two independent displays` while the installed accessory build and its camera displays were already running. The retry fixture instead hosts `VirtualWindows` in a regular Parachute research app with a physical titled window, but the fresh Chrome fixture timed out before reaching that app's gate. Two additional inactive-batch starts also failed to enumerate the fresh Chrome window (one window query timed out). The last geometry/capture preflight took 1.24 s / 0.54 s; those successes did not predict Chrome readiness.
+
+**Inference.** The foreground active-key request followed the measured menu-bar display switch; the switch is not a change of current Space per display. The timing doesn't distinguish a causal display-activation trigger from parallel effects of the geometry move. The preflight failures do not show whether a move with Chrome inactive would transfer key state.
+
+**Unverified.** TextEdit IME survival during a move, Chrome's AX focus while inactive, private AppKit key state, return to Chrome by ⌘Tab versus physical click, and the next-key recipient. No inactive move met the gate, so AXPress, scroll, AXValue, ⌘-down Canvas, and rendering were not retested.
+
+See [per-trial evidence](evidence/active-placement.jsonl). The VM entry point is `~/.devin-files/parachute-virtual-windows/active-placement.py`, invoked from the repository root. It uses `ActiveDisplay.swift` for sampling and synthetic ⌘Tab and `ParachuteActivation.mm` for the regular-window variant; the latter links `VirtualWindows.mm` and the AppKit, CoreGraphics, QuartzCore, CoreMedia, and ScreenCaptureKit frameworks. Raw probe and WindowServer logs are under the per-batch `active-placement-*` directories beside the runner.
+
 ### Appearance requests and background creation under separate Spaces
 
 The four matched WindowServer traces on returning to A show these client appearance requests (in order):
