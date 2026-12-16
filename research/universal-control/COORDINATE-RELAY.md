@@ -127,3 +127,52 @@ python3 coordinate_relay_trials.py Blender Untitled a-solo .work/held-blender-a 
 ```
 
 Evidence: `.work/held-krita-edge/` and `.work/held-blender-{zero,edge,right}/` hold `proxy-feedback-held.png`, `proxy-second-held.png`, `b-uncovered.png` and timestamped relay/A logs; matching `.log` files record the observed choice and the two PID tap logs end in `-tap.log`. A-only receipts are in `.work/held-blender-a/human.jsonl`. No integration, shared input writes or target modifications are needed.
+
+## Intermediate divergence despite a matching endpoint
+
+The theory team's isolated Tiled test saw 72 micro-move-then-threshold cases with matching final screens but differing intermediate screens. These VM trials inspect individual phases instead of counting a final image match as equivalent behavior.
+
+### Krita: the 3/4 score is not a missing input or a missing stroke in the solo control
+
+Reused the previous 1 pt overlap run and replayed its exact chosen stroke in a fresh 900×650 white Krita document, with the same 40 px brush, 77.7% zoom, cover and background route but no concurrent A drag. The first solo replay reached B's PID tap for all 13 phases. After the second stroke's first drag, all 49 pixels in the ±3 pt square at **(448,510)** were dark. After the next drag to **(425,485)**, that same square had no dark pixels and its minimum value was 128; the arriving drag at (448,510) had not been lost. By up, the other three squares were dark, reproducing exactly the previous **3/4** screenshot result, including the gray faceted patch over that point. The earlier overlap screenshot had the same 0/49 dark pixels at (448,510) even after uncover.
+
+A second B-only replay reproduced the patch, then a normal foreground save to a disposable PPM gave an independent document check. At 77.7% canvas scale with window origin of the canvas near (77,100), (448,510) maps to approximately document (477,528). The exported pixel and its ±3 px neighbourhood were black, and all four requested sites contained black, with a visibly continuous second stroke. The screenshot score measured a presentation discrepancy, not an interpolation gap in the saved solo document. This does not identify the exact Qt/Krita/compositor component producing the patch; the original overlap document was not independently exported. The patch appeared in both the proxy and direct window capture, so a proxy-only scaling error is insufficient to explain it.
+
+### Tiled: the selection is absent in the held proxy and appears on up
+
+Unmodified Tiled 1.12.2, a disposable empty map, Rectangular Select, fixed 1200×650 pt window at (−1230,46) on the 1× virtual display. Compare foreground HID with the existing 1 pt covered relay, first with A dragging and then with A idle. The starting canvas crop was byte-identical to the HID crop. A trial that began with an existing selection was excluded; the subsequent next click cleared it, enabling a clean baseline.
+
+| Sample | Foreground HID, window capture | Background, proxy and direct window capture |
+| --- | --- | --- |
+| Hover, down, moves +1 pt and +2 pt | No change in the canvas crop | No change |
+| First large move (480,290), then (510,315) and (550,350) | First change at (480,290), then growing preview: **123 → 657 → 1,632** pixels changed from hover (420×250 crop at x=430, y=245, maximum RGB-channel delta ≥18) | **0 → 0 → 0** on both background arms; old Quartz proxy shows the blank map |
+| Drag up (550,350) | Committed selection | Same canvas crop **byte-for-byte**, **8,751** changed pixels |
+| Next hover, click down/up (450,350) | Selection persists through down and clears on click up | Identical per-phase canvas crops, including return to the blank baseline after click up |
+
+The background receiver tap saw all **11/11** phases in each arm, and the correct final selection and next-click effects rule out failure to start or commit the drag as the explanation for this sequence. Tiled's `TileSelectionTool::mouseMoved` uses `QCursor::pos()` for admission and sets a selection preview after admission; release applies and clears that preview. The relay sampled the actual cursor on the A side, far from the synthetic down point, not following B's micro-moves. No getter or selection-preview callback was traced inside Tiled, so the exact admission instant and the boundary between preview generation, window-surface publication and shared capture remain unverified. Both old Quartz proxy and direct window screenshots lacked the held preview, even though the relay logged 30 legacy captures during the overlapping gesture. Thus a stale proxy panel or absence of SCK frames alone cannot account for the result. The B-only arm rules out concurrent A dragging as a necessary cause, but the foreground control also differs in activation and cover.
+
+A received the overlap drag and its up, then hover and the next down/up, and stored `abcd`. Only the isolated foreground reference used normal HID cursor motion; in background trials no intervention moved the real pointer for B. The relay, broker and target apps were not changed.
+
+### Apply the method to an unknown coordinate GUI
+
+1. Stabilize a fresh, matched starting state. Choose a task-relevant crop in window coordinates; compare before/hover baselines across routes before interpreting deltas. Feed the same phase list to each trial, with below-threshold moves, a clear crossing, a held sample, up and a next operation. Sample each phase after a fixed dwell and record both direct and proxy images. Exclude focus chrome, unrelated animation and the cursor from the crop; where they cannot be excluded, repeat baseline samples or report the comparison as indeterminate.
+2. Compare each crop against its own pre-action baseline, then compare aligned crops across routes. Report the first persistent divergence, even if the up image matches. For example, extract crop bytes via `ffmpeg -v error -i FRAME.png -vf crop=420:250:430:245,format=rgb24 -f rawvideo -`; compare the maximum channel delta per pixel and report the threshold, affected region and exact equality where applicable. Use phase order rather than assuming timestamp alignment; the proxy and direct snapshots are not simultaneous.
+3. Correlate that phase with tagged PID ingress and a fresh legacy-frame record. When available, check a separate state oracle after release (e.g. a document export or the next click's result). A PID tap is not a tool callback; two window captures can both read the same stale surface. Even repeated pixel agreement does not prove internal state equality, and bounded sampling can miss shorter transients. No application-specific hook or real-cursor borrowing is required to flag a difference; diagnosing its exact internal owner can require source or a separate oracle.
+
+Build the standard relay, coordinate fixture and mouse tap as above/in the README. `relay_phase_trials.py APP TITLE OUTPUT PLAN [--overlap]` consumes an array of `[phase, x, y]` records in B-window points and saves paired samples `proxy-N.png` and `target-N.png`. Keep the phase list short enough for the 12 s tap window. The measured plans were:
+
+```text
+Krita: hover 245,355; down 270,325; move 285,360 310,343 325,365 475,365; up 475,365;
+       hover 470,490; down 470,490; move 448,510 425,485 405,510; up 405,510
+Tiled: hover 450,270; down 450,270; move 451,270 452,270 480,290 510,315 550,350; up 550,350;
+       hover 450,350; down 450,350; up 450,350
+```
+
+Native control, after explicitly activating the same disposable Tiled window and verifying a blank baseline:
+
+```sh
+.work/fixture-coordinate coordinate-probe "$pid" "$wid" org.mapeditor.Tiled \
+  native-click-trace drag .work/tiled-native.png 450,270 451,270 452,270 480,290 510,315 550,350
+```
+
+The foreground probe captures per-event images and clicks at (start X, end Y) after the drag. Evidence: `.work/waypoint-krita-solo/{target-9,target-10,target-12}.png`, `.work/waypoint-krita-solo-doc/`, `.work/waypoint-export.png.ppm` (flat document), `.work/threshold-tiled-{clean,solo}/` and `.work/threshold-tiled-native-final-step-*.png`. The paired Tiled capture at phase 4 shows the first difference, and phases 7 and 10 show the matching committed selection and next-click result.

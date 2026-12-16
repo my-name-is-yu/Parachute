@@ -6,7 +6,8 @@ func coordinateProbe(_ args: [String]) {
     guard args.count >= 7, let pid = pid_t(args[0]), let wid = Int32(args[1]),
           let app = NSRunningApplication(processIdentifier: pid), app.bundleIdentifier == args[2],
           ["targeted", "focused", "focused-frames", "focused-repeat", "focused-perturb",
-           "focused-borrow", "focused-borrow-overlap", "focused-no-fields", "targeted-front", "native"].contains(args[3]),
+           "focused-borrow", "focused-borrow-overlap", "focused-no-fields", "targeted-front", "native",
+           "native-click-trace"].contains(args[3]),
           ["hover", "drag"].contains(args[4]),
           let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, 0) as? [[String: Any]],
           let row = rows.first(where: {
@@ -17,13 +18,14 @@ func coordinateProbe(_ args: [String]) {
         emit("coordinate-refused", ["reason": "target window identity unavailable"])
         return
     }
-    let native = args[3] == "native"
+    let nativeClickTrace = args[3] == "native-click-trace"
+    let native = args[3] == "native" || nativeClickTrace
     let repeatDrag = ["focused-repeat", "focused-perturb"].contains(args[3])
     let perturb = args[3] == "focused-perturb"
     let borrowOverlap = args[3] == "focused-borrow-overlap"
     let borrow = args[3] == "focused-borrow" || borrowOverlap
-    let frameTrace = args[3] == "focused-frames" || repeatDrag || borrow
-    let foregroundControl = args[3] == "native" || args[3] == "targeted-front"
+    let frameTrace = args[3] == "focused-frames" || repeatDrag || borrow || nativeClickTrace
+    let foregroundControl = native || args[3] == "targeted-front"
     let drag = args[4] == "drag"
     let initialFront = NSWorkspace.shared.frontmostApplication?.processIdentifier
     let points = args.dropFirst(6).compactMap { pair -> CGPoint? in
@@ -33,7 +35,7 @@ func coordinateProbe(_ args: [String]) {
         return CGPoint(x: x, y: y)
     }
     guard points.count == args.count - 6, points.count >= 2, points.count <= 24,
-          !(repeatDrag || borrow) || drag,
+          !(repeatDrag || borrow || nativeClickTrace) || drag,
           points.allSatisfy({ bounds.contains($0.applying(.init(translationX: bounds.minX, y: bounds.minY))) }),
           (foregroundControl ? initialFront == pid :
              initialFront != nil && initialFront != pid && (args[3].hasPrefix("focused") || !app.isActive)),
@@ -149,7 +151,7 @@ func coordinateProbe(_ args: [String]) {
             sendOwnedHumanMove()
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.022))
         } else {
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.034))
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: nativeClickTrace ? 0.28 : 0.034))
         }
         let restored = !borrow || expectedCursor == startCursor || moveDiagnosticCursor(to: startCursor)
         emit("coordinate-event", ["kind": type.rawValue, "x": local.x, "y": local.y, "posted": posted,
@@ -203,9 +205,16 @@ func coordinateProbe(_ args: [String]) {
             complete = false
         }
     }
+    if nativeClickTrace && NSWorkspace.shared.frontmostApplication?.processIdentifier != initialFront {
+        complete = false
+    }
     if frameTrace && drag && complete && NSWorkspace.shared.frontmostApplication?.processIdentifier == initialFront {
         let next = CGPoint(x: first.x, y: last.y)
         complete = post(.mouseMoved, next)
+        if nativeClickTrace && complete {
+            complete = NSWorkspace.shared.frontmostApplication?.processIdentifier == initialFront
+                && post(.leftMouseDown, next) && post(.leftMouseUp, next)
+        }
     }
     emit(complete ? "coordinate-complete" : "coordinate-incomplete", ["target": wid])
 }
