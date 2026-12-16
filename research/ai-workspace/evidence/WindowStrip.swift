@@ -247,18 +247,22 @@ struct WindowStrip {
                   "notchInset": main.safeAreaInsets.top, "scale": main.backingScaleFactor])
             return
         }
-        if args.first == "diff", args.count == 3 {
+        if args.first == "diff", args.count == 3 || args.count == 5 {
             guard let a = rgbImage(args[1]), let b = rgbImage(args[2]),
                   a.width == b.width, a.height == b.height else { exit(3) }
             var changed = 0, sum = 0, peak = 0
+            let start = args.count == 5 ? Int(args[3]) : 0
+            let end = args.count == 5 ? Int(args[4]) : a.width
+            guard let start, let end, start >= 0, start < end, end <= a.width else { exit(2) }
             for i in stride(from: 0, to: a.bytes.count, by: 4) {
+                guard (start..<end).contains((i / 4) % a.width) else { continue }
                 let differences = (i..<i+3).map { abs(Int(a.bytes[$0]) - Int(b.bytes[$0])) }
                 let error = differences.max()!
                 changed += error > 0 ? 1 : 0
                 sum += differences.reduce(0, +)
                 peak = max(peak, error)
             }
-            let pixels = a.width * a.height
+            let pixels = (end - start) * a.height
             emit(["pixels": pixels, "changed": changed, "peakChannelError": peak,
                   "meanChannelError": Double(sum) / Double(pixels * 3)])
             return
