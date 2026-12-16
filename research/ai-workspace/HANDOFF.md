@@ -20,6 +20,16 @@
 - [`Display.mm`](../../Display.mm), [`Preview.mm`](../../Preview.mm), [`Camera.mm`](../../Camera.mm): existing product and controller integration. The preview is read-only. It is not a substitute for proving a stock client can find the source.
 - [Product report](PRODUCT-VIRTUAL-WINDOWS.md), [current research log](WORKSPACE-STATUS.md), [same-PID study](SAME-INSTANCE.md), [native input/PoC](README.md), [user test guide](実機テスト.md). The PoC's explicit socket actions are useful controls, not transparent client support.
 
+## Start here: input research for Devin ③ and ④
+
+| Owner | Reproduction and evidence | Verdict |
+|---|---|---|
+| ③ Human cursor | [Pointer routes, cursor patch calibration and VM commands](POINTER-ARBITER.md#reproduction); `evidence/pointer-route-matrix.jsonl`, `evidence/pointer-arbiter-run.jsonl` | HID/session posts and bare warps moved Quartz in controls. Tap suppression did not undo ingress motion. Annotated and stamped PID delivery had no sampled displacement. Tested Quartz/AppKit reads shared one cursor. |
+| ④ Other apps and delivery | [Proxy fixture commands](INPUT-INDEPENDENCE.md#reproduction); `evidence/workspace-input-owned.jsonl` and `evidence/pointer-route-matrix.jsonl` | Use AX semantics first. Stamped native AppKit delivery to the fixture worked at the corrected top-down Y; cooperative pipe is a separate route, not proof of stock compatibility. |
+| ③ / ④ Keyboard | [VM keyboard commands](KEYBOARD-INDEPENDENCE.md#reproduction); `evidence/keyboard-independence.jsonl` and `evidence/stock-keyboard-calibration.jsonl` | Tagged HID and annotated/PID ingress could be filtered and semantically relayed to B with A composing; raw PID repost to B did not reach the page. A tap cannot filter an event it never sees. |
+
+Use the [stock pointer](#real-mac-pointerarbiter-kit-for-codex) and [stock keyboard](#real-mac-keyboardarbiter-kit-for-codex) procedures for observe-first classification. [Public analyses and the independence matrix](WORKSPACE-INDEPENDENCE.md) separate external claims from VM and real-Mac observations. Keep the stock client's explicit stop and the human's native input intact.
+
 ## Reproduce in an isolated VM
 
 Reference environment: Apple Silicon, macOS 26.6.2 (25G83), Chrome 159.0.8154.107, physical display 1600×1200 in the latest tests, one extended virtual display (1280×720 at −1280,0 where observed), separate Spaces enabled (`defaults read com.apple.spaces spans-displays` → `0`). Use Xcode command-line tools, Python 3, and Node with built-in WebSocket for the CDP diagnostic. Grant only normal Accessibility, Screen Recording and, when testing AE, Automation. Do not change SIP, TCC databases or global Spaces. Use disposable Chrome profiles and synthetic documents, with other Chrome debug instances stopped. Set ABC before and restore it after. Reuse a single virtual display per batch; stop GUI experiments if stock `screencapture` or CGWindowList stalls beyond 15 seconds, not on a lone display notification timeout.

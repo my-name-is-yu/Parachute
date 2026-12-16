@@ -1,0 +1,33 @@
+# Workspace independence: evidence and next architectures
+
+## Real-Mac observations vs public analyses
+
+Yu reports that stock Skydive executed seven changing-position proxy clicks. After the first click, during about seven seconds of human typing it issued no proxy clicks and resumed without prompting 1.617 s after the last release. A separate roughly 29-second, 135-key trial resumed after 1.874 s. Two windows attributed to the dialogue UI followed the cursor between physical and virtual displays. These are behavioral observations, not evidence of a particular hook, a fixed cooldown, or that cursor-following UI and input dispatch use the same state.
+
+| External source | What it reports | Not established by that source |
+|---|---|---|
+| [Inside Skydive](https://github.com/ClementineY/inside-skydive/blob/HEAD/research/03-execution-and-review/01-command-dispatch-and-recovery.md) | Swift metadata in builds 1002518 and 1002552 contains separate `userPosition`, `modelPosition`, `physicalMove`, `ownsCursor`, `heldButtons`, `virtualInput`, `followsDisplays` and display generation. `KeyboardFocus` has native and virtual cases; input-guard records include conflict release and a fresh-picture gate. | Which fields govern any of Yu's actions, which posting API was used, or whether virtual focus implies a second OS cursor or native IME. |
+| [aezizhu](https://github.com/aezizhu/skydive-reverse-engineering/blob/HEAD/docs/ANALYSIS.md) | Reports CGEvent and alternate IOHID paths for relative input; picture pixels map locally to displays. Reports a nonactivating launcher panel and focus-borrowing components (`SecureInputFocus`, `KeyWindowTracker`). | The route actually taken in the real-Mac proxy run, or whether Skydive activates a target on a particular click. Launcher focus behavior is not target-window activation. |
+| [Skydive Teardown](https://github.com/divyanshsinghtomar-ds/skydive-teardown/blob/HEAD/SKYDIVE-TEARDOWN.md) | Corroborates CGEvent and IOHID/Pointer Lock artifacts and a cursor-speed model calibrated to logarithmic distance; notes release of held input on interruption. | Static strings are not dispatch traces or measurements of resumption timing. |
+| [cua-driver](https://github.com/trycua/cua/blob/main/blog/inside-macos-window-internals.md) | Separates AppKit input activation via `SLPSPostEventRecordTo` from WindowServer raising via `SLPSSetFrontProcessWithOptions`. Reports SkyLight PID dispatch and the private remote-aware AX observer for an occluded Chromium tree. | Independent AppKit key state within one Chrome PID, creation directly on V, or an AX notification early enough to prevent exposure. The author's explanation of the Chromium event acceptance mechanism is explicitly conjecture. |
+
+Parachute already exercised SkyLight PID delivery and the window-only focus-record variant in [Drive.m](Drive.m). Raw PID keyboard delivery **to the page** failed in our separate-process B fixture, so cua-driver's claim about application-queue delivery is not a substitute for a DOM check. The remote-aware AX observer is a candidate for *tree freshness*, not an entitlement fix or proof of independent window birth. Compare it against public AX observation first on an occluded synthetic window. Do not modify or suppress Skydive's stop or human-interruption behavior.
+
+## State boundaries measured in this VM
+
+Each row states a measured separation or coupling under a specific mechanism, not a macOS invariant. “Active display” here means the sampled active menu-bar display, not the system's primary display ID.
+
+| State pair or boundary | Measured separation | Measured coupling or limit |
+|---|---|---|
+| Frame ↔ window Space/display membership | Moving within the same display or to 25/49% virtual overlap left the Chrome window in physical Space 1. | Crossing to 51% changed membership and focus in the staged foreground run. Direct external Space calls did not establish Chrome reassignment. |
+| Window Space ↔ display's current Space / active display | Foreground geometry move changed B membership while each display's current Space and the primary display stayed constant. The Parachute-foreground version also retained the physical active menu bar. | With Chrome foreground the menu bar did switch to V, before B's active-key appearance request. Ordering is not causation. |
+| App foreground ↔ internal key / AX focus | Inactive Chrome retained B as AX-focused during park; ⌘Tab or click then selected A. A non-key panel can accept targeted native delivery without becoming globally key. | Chrome A→B AX focus and IME commit occurred with the frontmost PID unchanged during foreground parking and minimized B restore. |
+| App foreground/key ↔ marked IME | With A foreground, AXPress, AXValue and stamped scroll/Canvas to parked B left A's composition intact; installed Restore Window also retained it. | Ordinary foreground switches and some Chrome tab/window creation interrupt A; app foreground alone does not predict commit. |
+| Membership/visibility ↔ rendering | Fully parked B delivered live SCWindow frames with preview closed. Covered windows with a 1 px virtual overlap also updated. | Fully covered zero-overlap control produced only 3 distinct samples out of 22; a series with identical parked geometry stalled some streams. Capture visibility is not proof of operator visibility or continuous presentation. |
+| Cursor ↔ target delivery | AX and stamped window-targeted operations reached synthetic targets without sampled Quartz cursor motion. | HID/session ingress and warp moved the globally shared readback; filtering afterward could not guarantee invisibility. |
+
+## Next configuration to test
+
+Keep an existing Chrome B at its original frame and Space, but cover it without activating it. Put only the observation surface on V and relay AX semantically. Compare live SCWindow cadence, AX read/write, A's IME and focus, and exposure when A moves or changes Spaces. This decouples the AI display from real-window location. The already measured fully covered 0 px control is a warning that rendering can stall; unlike an owned cover, relying on A as cover cannot survive an A move. Do not ship this as equivalent to fully parked B without a source-liveness and non-exposure test.
+
+**First attempt:** With A as a temporary cover, one run reached the overlap and stacking precondition but did not pass the IME gate; two earlier seeds timed out. A no-new-display rerun timed out establishing the initial A window on both launches. No covered AX relay, live-frame result or Space-switch result was measured. Logs: `covered-in-place.log` and `covered-in-place-no-display.log` in the persistent VM research directory. An owned cover was not tested.
