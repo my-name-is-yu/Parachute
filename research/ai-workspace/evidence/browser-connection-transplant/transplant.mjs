@@ -29,8 +29,9 @@ function pageAction(url, operation, value) {
 }
 
 export async function operate(api, command, report) {
-  const {op, windowId, frame, draft} = command;
-  if (!["park", "restore", "edit"].includes(op) || !Number.isInteger(windowId))
+  const {op, windowId, frame, draft, variant = "baseline"} = command;
+  if (!["park", "restore", "edit"].includes(op) || !Number.isInteger(windowId) ||
+      (variant !== "baseline" && !(op === "park" && variant === "keeper-close")))
     throw new Error("Invalid command");
   const source = await api.windows.get(windowId, {populate: true});
   const tabs = source.tabs;
@@ -50,10 +51,11 @@ export async function operate(api, command, report) {
   if (op === "edit") {
     if (typeof draft !== "string" || !/^draft on V [KD][12]$/.test(draft))
       throw new Error("Invalid fixture draft");
+    const sent = performance.timeOrigin + performance.now();
     const changed = await run(active, "edit", draft);
     if (changed.draft !== draft || changed.documentId !== before[tabs.indexOf(active)].documentId)
       throw new Error("Edit readback mismatch");
-    return {...snapshot(source), changed};
+    return {...snapshot(source), changed, editSentEpochMs: sent};
   }
   if (!Array.isArray(frame) || frame.length !== 4 || !frame.every(Number.isInteger) ||
       frame[2] !== source.width || frame[3] !== source.height)
@@ -68,7 +70,32 @@ export async function operate(api, command, report) {
   if (original.focused || original.tabs.length !== tabs.length || original.tabs.some((tab, i) =>
     tab.id !== tabs[i].id || tab.url !== tabs[i].url || tab.pendingUrl || tab.active !== tabs[i].active))
     throw new Error("Source changed before transfer");
-  await api.tabs.move(tabs.map(tab => tab.id), {windowId: destination.id, index: -1});
+  const ids = tabs.map(tab => tab.id);
+  const move = ids => api.tabs.move(ids, {windowId: destination.id, index: -1});
+  if (variant === "keeper-close") {
+    const keeper = await api.tabs.create({windowId, url: "about:blank", active: false, index: tabs.length});
+    const staged = await api.windows.get(windowId, {populate: true});
+    if (staged.focused || staged.tabs.length !== tabs.length + 1 ||
+        staged.tabs.at(-1)?.id !== keeper.id ||
+        staged.tabs.slice(0, -1).some((tab, i) => tab.id !== ids[i] || tab.url !== tabs[i].url ||
+          tab.pendingUrl || tab.active !== tabs[i].active))
+      throw new Error("Source changed during keeper setup");
+    if (ids.length > 1) await move(ids.slice(0, -1));
+    await move(ids.slice(-1));
+    const [remaining, moved] = await Promise.all([
+      api.windows.get(windowId, {populate: true}),
+      api.windows.get(destination.id, {populate: true})
+    ]);
+    if (remaining.focused || remaining.tabs.length !== 1 ||
+        remaining.tabs[0].id !== keeper.id || remaining.tabs[0].url !== "about:blank" ||
+        remaining.tabs[0].pendingUrl || moved.focused || moved.tabs.length !== ids.length + 1 ||
+        moved.tabs[0].id !== destination.tabs[0].id ||
+        moved.tabs.slice(1).some((tab, i) => tab.id !== ids[i] || tab.url !== tabs[i].url || tab.pendingUrl))
+      throw new Error("Live transfer not confirmed; old window not closed");
+    await api.windows.remove(windowId);
+  } else {
+    await move(ids);
+  }
   await api.tabs.remove(destination.tabs[0].id);
   await api.tabs.update(active.id, {active: true});
   const after = await Promise.all(tabs.map((tab, i) => run(tab, "scroll", before[i].offset)));

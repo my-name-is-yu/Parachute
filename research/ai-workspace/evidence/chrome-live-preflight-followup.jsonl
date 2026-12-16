@@ -1,0 +1,5 @@
+{"kind":"live-process-preflight","source":"phase3-live-preflight.log","scope":"Devin VM; freshly launched process using existing dedicated disposable profile","result":"Matched spawned disposable Chrome PID, start and dedicated argv"}
+{"kind":"live-full-preflight","result":"REFUSED: no existing approved browser connection; no connection attempted","dispatched":false,"fullMatch":false}
+{"kind":"live-candidate-profile-mismatch","result":"REFUSED: wrong or ambiguous --user-data-dir","dispatched":false,"candidate":"same fixture PID presented under a different profile path"}
+{"kind":"offline-foreign-pid","result":"foreign process rejected before browser or network observation","dispatched":false}
+{"kind":"live-tail-variants","trials":{"baseline":0,"keeper-close":0,"same-tick":0,"order-out":0},"reason":"no existing approved browser connection"}
