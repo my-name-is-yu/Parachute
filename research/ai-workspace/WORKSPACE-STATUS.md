@@ -34,6 +34,20 @@
 
 生ログ: `~/.devin-files/parachute-virtual-windows/chrome-tab-{mechanism,modifier,private}.log` と、各ログにある WindowServer トレース。今回のバッチでは 15 秒の画面取得・窓一覧ウォッチドッグは発火しなかった。
 
+### 生成前の配置・Chrome の対照・ウィンドウプール
+
+- **AXMain / AXFocused:** 仮想画面上の起点窓に AXMain=true を設定すると、Safari・TextEdit とも各 2/2 で読み戻しは true（各 1 回は false→true）。AXFocused は両アプリとも書き込み不可、setter が成功を返しても読み戻しは false（各 2/2）。全 8 窓は最初に物理画面と交差し、Chrome A は Return まで変換を維持した。AX の main 状態だけでは今回の生成位置は変わらず、内部の key や最後の操作窓を変えた実験ではない。
+- **保存された配置:** TextEdit はパーク中の合成起点窓を閉じて File → New を実行（1 回）。新窓は物理側に出た。TextEdit が閉じた窓の位置を永続化したかは未確認。Safari は quit 後も `NSWindow Frame BrowserWindowFrame` に仮想側の矩形が残ったが、PID が変わるコールド起動で物理側に Start Page が出た（1 回）。元のページを復元するセッションまでは成立していない。どちらも A は Return まで変換を維持。
+- **早期通知:** `AXCreated` は観測した同一 ID の `AXWindowCreated` より約 23–229 ms 早かった。両通知から既存の同期移動処理を呼ぶ試験版でも物理側との交差が残った（Safari 1 回 210–238 ms、TextEdit 2 回 141–165 ms と 69–299 ms）。Safari は復元項目の特定にも失敗。通知の先行は安全に移動可能な時点の先行を意味せず、比較条件も完全には揃っていない。短縮を実証できず、試験版は残していない。
+- **Chrome 159.0.8154.107:** 同じ CDP バックグラウンド生成・AX 移動・⌘クリックを通常／一時コンテキストで比較。各 2/2 で B に未選択タブが増え、同時に B が active-key appearance を要求し、A が blur して Return 前に確定。今回の操作では一時コンテキストでも防げず、CDP で生成したことだけでも防げない。これまでのクリックなしの成功と区別する。
+- **プールの診断:** 同一 PID・通常コンテキストで、同じローカル合成ページを載せた B と予備 B2 を事前にパーク。B2 を割り当て、AXPress で既存タブを遷移させても同一ターゲット ID と窓を保持した。A の変換中に予備 B3 を補充してパークした後も A は Return まで変換を維持（2/2）。この補充の B3 は物理側から始まった。別の対照で、CDP の作成時に仮想側座標を指定すると、B3 は最初に観測した時点から仮想内（58・36 サンプル、物理交差 0）で、A は Return まで変換を維持（2/2）。これは無露出の証明ではない。同バージョンの `TargetHandler::CreateTarget` は `Navigate` が戻った後に `SetBounds` を呼ぶため、ポーリング間に物理画面に出た可能性が残る。通常プロファイルでの補充、任意 URL の AX 遷移、既存の作業内容を持つ窓の貸し出し、無改造クライアントは未検証。
+
+**次に切り分ける対照:** Chromium [159.0.8154.107](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/) では、`browser_navigator.cc` が背景タブで `ADD_ACTIVE` を解除し、CDP の直接生成は `kShowWindowInactive` を指定する。一方、`InputHandler::InputInjector::InjectMouseEvent` は転送前に `RenderWidgetHostImpl::Focus()` を呼ぶ。これはページフォーカスであって、macOS のキーウィンドウ切替を直接呼ぶわけではない。同じ場所に CDP で移動だけを送った対照はタブを増やさず A を維持（2/2）。押下だけの対照は未測定で、押下配送・リンク処理のどちらがネイティブのキー要求を誘発するかは未特定。
+
+次は合成プロファイルの拡張で、対象窓を明示したクリックなしの `tabs.create({windowId, active:false})` と `windows.create({focused:false,left,top})` を測る。前者は `OpenTabHelper` で背景タブ指定に入り、後者は `WindowsCreateFunction` で `initial_bounds` を設定してから `ShowInactive` するため、同じ見かけの指定でも CDP の事後配置と順序が異なる。実行時にその矩形が採用されるかはまだ未検証。物理ディスプレイには識別できる合成パターンを使い、SCStream の表示時刻・フレーム状態・間隔を記録して、窓一覧の交差と実画素を同じ試行で比較する。既送フレームだけを分母にせず、欠測区間と静止フレームを区別して報告する。ディスプレイの構造を変える試験は今回は追加していない。
+
+生ログ: `~/.devin-files/parachute-virtual-windows/born-virtual-{ax,native,chrome,pool,positioned}.log` と `ax-created-candidate.log`。座標の交差は画素露出とは別であり、幾何計測で OS の原理的な制約や露出フレーム数までは断定しない。
+
 ## 純正クライアントの利用可否
 
 VM は arm64、macOS 26.6.2。アプリ一覧・Spotlight に ChatGPT.app / Codex.app なし、PATH とグローバル npm に Codex CLI なし。公式デスクトップの DMG URL は HTTP 200（ダウンロード応答まで確認。未インストール）。[Skydive の提供条件](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac)は、Mac 版 ChatGPT に対象の Pro プランまたは Business Premium でサインインすること（地域条件あり）。[Codex のネイティブ Computer Use](https://openai.com/index/codex-for-almost-everything/) も ChatGPT ログインを案内しており、対象機能が有効なアカウント／ワークスペースと macOS の通常権限が必要。**Skydive、Codex Computer Use はどちらも操作試験未実施**。CLI で API キー認証が使えても、純正デスクトップのネイティブ配送経路を使える証拠はない。
