@@ -73,7 +73,8 @@ def video_stages(host, effects, captures):
     return result
 
 
-def run(out, chrome, series, variant, route, operation, draft_only, video_target=None, workspace=None, workflow=None):
+def run(out, chrome, series, variant, route, operation, draft_only, video_target=None, workspace=None, workflow=None,
+        agent_warp=False):
     data = lab.rows(out / "identify.jsonl")[-1]
     target = 0 if variant in ("fixture", "background-fixture") else data["b"]
     owner, separator, mode = variant.partition("-")
@@ -95,9 +96,13 @@ def run(out, chrome, series, variant, route, operation, draft_only, video_target
             raise RuntimeError("B is not fully occluded by A")
     host_args = ("generic", str(target), f"--reuse-display={workspace}", "--intent-trace", "--video-freshness",
                  *(("--extra", "--edit-intents") if workflow else ()),
+                 *(("--agent-cursor-warp",) if agent_warp else ()),
+                 *(("--agent-cursor-warp-hid",) if agent_warp and route == "hid" else ()),
                  *(("--tap-redelivery",) if route.startswith("intercept-") else ())) if workspace else (
                      "host", policy, chrome, str(target), mode)
     with ExitStack() as stack:
+        if agent_warp:
+            park_test_cursor()
         host = stack.enter_context(lab.child(out / "host.log", BIN, *host_args))
         ready = lab.wait_for(out / "host.log", lambda row: row["kind"] == "lab-ready")
         x, y, w, h = ready["frame"]
@@ -147,7 +152,7 @@ def run(out, chrome, series, variant, route, operation, draft_only, video_target
             else:
                 x, y = x + w / 2, y + h / 2
 
-            if series in ("mouse", "pixels") or route in ("hid", "session"):
+            if not agent_warp and (series in ("mouse", "pixels") or route in ("hid", "session")):
                 park_test_cursor()
             stack.enter_context(lab.child(out / "watch.log", BIN, "watch", chrome, str(host.pid),
                                           "Parachute Takeover A"))
@@ -191,10 +196,10 @@ def run(out, chrome, series, variant, route, operation, draft_only, video_target
                     status = invoke("sender", discover, app, title)
                 else:
                     capture = "--pixels-metrics" if mode == "generic-video-freshness" else "--pixels"
-                    metrics_args = [target] if video_target else []
+                    metrics_args = [target] if video_target and not agent_warp else []
                     if workflow:
                         metrics_args.append(0 if workflow == "catalog" else 1)
-                    status = invoke("sender", discover, app, title, capture, route,
+                    status = invoke("sender", discover, app, title, capture, f"warp-{route}" if agent_warp else route,
                                     *metrics_args, timeout=25 if video_target else 15)
             else:
                 app, title = (("Google Chrome", "Parachute Takeover B") if route == "direct" else
@@ -271,6 +276,7 @@ def main():
     parser.add_argument("--reuse-chrome", action="store_true")
     parser.add_argument("--video-target", choices=("background", "covered", "virtual"))
     parser.add_argument("--workflow", choices=("catalog", "travel"))
+    parser.add_argument("--agent-cursor-warp", action="store_true")
     args = parser.parse_args()
     if args.reuse_chrome and not args.draft_only:
         parser.error("--reuse-chrome requires --draft-only")
@@ -281,6 +287,9 @@ def main():
     if args.workflow and (not args.video_target or not args.routes or
                           not set(args.routes) <= {"pid", "intercept-hid", "intercept-session"}):
         parser.error("--workflow requires --video-target and PID or interception routes")
+    if args.agent_cursor_warp and (args.workflow or not args.video_target or not args.routes or
+                                   not set(args.routes) <= {"hid", "session"}):
+        parser.error("--agent-cursor-warp requires --video-target and HID or session routes")
     args.out.mkdir(parents=True, exist_ok=True)
     if args.series in ("pixels", "manual"):
         fixture = "generic/task-fixture.js" if args.workflow else "generic/mixed-fixture.js" if args.mixed else "pixel-fixture.js"
@@ -330,7 +339,8 @@ def main():
                                 run(out, chrome, args.series, variant, route, operation, args.draft_only)
                             else:
                                 lab.trial(out, lambda path, pid: run(path, pid, args.series, variant, route,
-                                          operation, args.draft_only, args.video_target, display, args.workflow), force=True,
+                                          operation, args.draft_only, args.video_target, display, args.workflow,
+                                          args.agent_cursor_warp), force=True,
                                           enhanced=False, cover=args.video_target == "covered",
                                           display=display if args.video_target == "virtual" else None)
                         except (RuntimeError, subprocess.TimeoutExpired) as error:

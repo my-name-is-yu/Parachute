@@ -277,3 +277,22 @@ Current [Chromium source](https://github.com/chromium/chromium/blob/main/content
 | PID-post to self / agent PID or PSN | No / no | Not observed; callbacks did run | Not needed |
 
 Sampling starts after `CGEventPost` returns and polls roughly every 250 µs; these are single-trial sampled intervals, not visible-display duration or precise onset measurements. HID/session had already moved by callback entry and by the first query after the post returned, so returning NULL cannot undo that move. This does not resolve the precise update instant inside WindowServer. Annotated did call the matching tap without moving in this probe; this is not proof of proxy click delivery. PID/PSN scopes caught events posted **to** the process but not its own global HID post. This was a tagged test sender on the VM, not the stock agent.
+
+## Normal Chrome debugger comparison
+
+| Normal Chrome 159.0.8154.59 route | VM result | A-visible change |
+|---|---|---|
+| `chrome://inspect/#remote-debugging` → approval-only browser WebSocket | The VM's macOS Local Network prompt blocked the interactive setup. No listener or `DevToolsActivePort` was observed for that profile; no approval handshake completed. | Unverified live. Chromium source shows a prompt on each connection in the last active browser, then a global bar until the last approved connection closes. |
+| Developer-mode unpacked extension, single B tab | The same prompt blocked loading and pairing. | Unverified in normal Chrome. Both the legacy and migrated warning paths in this Chrome version's source display the extension notice globally, even on a single-target attach. The preceding Chrome for Testing trial observed the two-window bar. |
+| Launch control: `--remote-debugging-port=0`, browser WS, `Target.attachToTarget` only B | The port file contained the port and GUID path. The helper attached, read B's title and viewport, then detached. | A and B's before/attached window PNGs were byte-identical; neither showed a bar. Focused A with marked IME was not established in this control. Relaunch is required and this is not the approval path. |
+
+Evidence: `.work/normal-chrome-local-network-blocker.png` and `.work/normal-chrome-launch-cdp/{a,b}-{before,attached}.png`. Exact-version source: [approval WebSocket and connection count](https://github.com/chromium/chromium/blob/159.0.8154.59/content/browser/devtools/devtools_http_handler.cc), [approval dialog and global connection bar](https://github.com/chromium/chromium/blob/159.0.8154.59/chrome/browser/devtools/chrome_devtools_manager_delegate.cc), and [extension global warning](https://github.com/chromium/chromium/blob/159.0.8154.59/chrome/browser/extensions/api/debugger/debugger_api.cc). No tested no-relaunch route established zero A-visible change.
+
+## Proxy-owned cursor warp (VM)
+
+| Sender / tap | DOM clicks | Sampled move displacement | Post-to-warp, three moves |
+|---|---:|---|---|
+| HID / HID | 3/3 | 2.47 ms on one; not sampled on two | 5.41, 0.37, 0.40 ms |
+| Session / session | 3/3 | 0.71, 0.70, 2.49 ms | 3.69, 0.80, 3.66 ms |
+
+Both returned `status: 0`, with no sampled A focus or window order/geometry change and marked `か` preserved until deliberate Return. A sparse session watch did catch a transient cursor move. The sender sampled from post return through 35 ms, not cursor presentation on the display. Simulated human motion changed the observed position but did not demonstrate that PID-zero events updated the restore point between clicks. Actual hardware tracking and stock Skydive behavior remain unverified. See `.work/agent-warp-sampled/` and `.work/agent-warp-final/` for `host.log`, `sender.log`, `watch.log` and `result.json`. Flag-off PID control completed 3/3 DOM clicks. Early video-metrics runs had pixel stability timeouts; the warp experiment uses the sender's proxy screenshot marker without demanding stable independent B capture.

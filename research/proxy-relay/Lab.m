@@ -121,9 +121,30 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
 @property(nonatomic) BOOL keyDiagnostics;
 @property(nonatomic) BOOL tapRedelivery;
 @property(nonatomic, strong) CursorRestore *cursorRestore;
+- (void)deliverWarpedMouse:(CGEventRef)event;
 @end
 
 @implementation LabApplication
+- (void)deliverWarpedMouse:(CGEventRef)event {
+    NSWindow *window = self.target;
+    if (!window.isVisible || window.isKeyWindow || self.isActive ||
+        (self.human && Front() != self.human) ||
+        ![window.contentView isKindOfClass:GenericSurface.class]) return;
+    CGPoint point = CGEventGetLocation(event);
+    CGFloat top = CGRectGetMaxY(CGDisplayBounds(CGMainDisplayID()));
+    NSPoint local = [window convertPointFromScreen:NSMakePoint(point.x, top - point.y)];
+    GenericSurface *surface = (GenericSurface *)window.contentView;
+    CGEventType kind = CGEventGetType(event);
+    NSEventType type = kind == kCGEventLeftMouseDown ? NSEventTypeLeftMouseDown :
+        kind == kCGEventLeftMouseUp ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDragged;
+    NSEvent *original = [NSEvent eventWithCGEvent:event];
+    NSEvent *mapped = [NSEvent mouseEventWithType:type location:local modifierFlags:original.modifierFlags
+        timestamp:original.timestamp windowNumber:window.windowNumber context:nil eventNumber:original.eventNumber
+        clickCount:original.clickCount ?: 1 pressure:original.pressure];
+    if (type == NSEventTypeLeftMouseDown) [surface mouseDown:mapped];
+    else if (type == NSEventTypeLeftMouseUp) [surface mouseUp:mapped];
+    else [surface mouseDragged:mapped];
+}
 - (void)applicationWillBecomeActive:(NSNotification *)notification {
     Log(@"app-will-active", @{@"front": @(Front()), @"key": @(self.target.isKeyWindow)});
     if (_yieldBefore && _human) {
@@ -464,7 +485,8 @@ int main(int argc, const char **argv) {
             if (![@[@"--physical", @"--read-only", @"--extra", @"--native-input", @"--hit-only", @"--chrome-gestures", @"--selection-drag",
                     @"--chrome-ax-manual", @"--chrome-ax-enhanced", @"--chrome-zero-height-scroll",
                     @"--key-diagnostics", @"--video-freshness", @"--restore-cursor", @"--ax-text-proxy",
-                    @"--intent-trace", @"--edit-intents", @"--chrome-cdp", @"--tap-redelivery"] containsObject:flag]) return 2;
+                    @"--intent-trace", @"--edit-intents", @"--chrome-cdp", @"--tap-redelivery",
+                    @"--agent-cursor-warp", @"--agent-cursor-warp-hid"] containsObject:flag]) return 2;
         }
         BOOL chromeCDP = [flags containsObject:@"--chrome-cdp"];
         if (chromeCDP != (pairingFile != nil) || (chromeCDP && [flags containsObject:@"--ax-text-proxy"])) return 2;
@@ -476,7 +498,11 @@ int main(int argc, const char **argv) {
         BOOL generic = [kind containsString:@"generic"];
         BOOL virtual = generic && ![flags containsObject:@"--physical"] && ![kind containsString:@"physical"];
         BOOL restoreCursor = [flags containsObject:@"--restore-cursor"] || [kind isEqual:@"generic-restore-cursor"];
+        BOOL agentCursorWarp = [flags containsObject:@"--agent-cursor-warp"];
+        BOOL hidWarp = [flags containsObject:@"--agent-cursor-warp-hid"];
         if (restoreCursor && !virtual) return 2;
+        if ((hidWarp && !agentCursorWarp) ||
+            (agentCursorWarp && (!virtual || restoreCursor || [flags containsObject:@"--tap-redelivery"]))) return 2;
         LabApplication *app = [LabApplication sharedApplication];
         NSString *policy = genericLaunch ? @"regular" : args[2];
         BOOL toggle = [policy isEqual:@"toggle"];
@@ -607,6 +633,16 @@ int main(int argc, const char **argv) {
         }
         if (!window) return 3;
         app.target = window;
+        AgentCursorWarp *agentWarp = nil;
+        if (agentCursorWarp) {
+            agentWarp = [AgentCursorWarp new];
+            agentWarp.window = window;
+            __weak LabApplication *weakApp = app;
+            agentWarp.deliver = ^(CGEventRef event) { [weakApp deliverWarpedMouse:event]; };
+            BOOL enabled = [agentWarp start:hidWarp ? kCGHIDEventTap : kCGSessionEventTap];
+            Log(@"agent-cursor-warp-ready", @{@"enabled": @(enabled), @"hid": @(hidWarp)});
+            if (!enabled) return 4;
+        }
         if (restoreCursor) {
             CursorRestore *restore = [CursorRestore new];
             restore.display = displayID;
@@ -642,6 +678,7 @@ int main(int argc, const char **argv) {
                            @"policy": @(app.activationPolicy), @"key": @(window.isKeyWindow), @"visible": @(window.isVisible),
                            @"frame": @[@(bounds.origin.x), @(bounds.origin.y), @(bounds.size.width), @(bounds.size.height)]});
         [app run];
+        [agentWarp setDeliver:nil];
         if (policySignal) dispatch_source_cancel(policySignal);
         [proxy close];
     }

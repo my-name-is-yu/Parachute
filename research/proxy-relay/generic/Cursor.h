@@ -17,6 +17,82 @@ static CGPoint CursorPosition(void) {
 - (void)restoreAfter:(NSEvent *)event;
 @end
 
+@interface AgentCursorWarp : NSObject
+@property(nonatomic, weak) NSWindow *window;
+@property(nonatomic, copy) void (^deliver)(CGEventRef);
+@property(nonatomic) CGPoint human;
+@property(nonatomic) int64_t heldBy;
+@property(nonatomic) CFMachPortRef tap;
+@property(nonatomic) CFRunLoopSourceRef source;
+- (BOOL)start:(CGEventTapLocation)location;
+@end
+
+static CGEventRef WarpAgentCursor(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *context) {
+    AgentCursorWarp *warp = (__bridge AgentCursorWarp *)context;
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        warp.heldBy = 0;
+        return event;
+    }
+    const int64_t sender = CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID);
+    const CGPoint point = CGEventGetLocation(event);
+    if (!sender) {
+        if (type == kCGEventMouseMoved || type == kCGEventLeftMouseDragged) warp.human = point;
+        return event;
+    }
+    NSWindow *window = warp.window;
+    if (sender <= 1 || sender == getpid() || !window.isVisible || window.isKeyWindow || NSApp.isActive)
+        return event;
+    NSView *view = window.contentView;
+    const CGFloat top = CGRectGetMaxY(CGDisplayBounds(CGMainDisplayID()));
+    const NSPoint local = [window convertPointFromScreen:NSMakePoint(point.x, top - point.y)];
+    const BOOL inside = NSPointInRect([view convertPoint:local fromView:nil], view.bounds);
+    const BOOL held = warp.heldBy == sender;
+    if ((!inside && !held) || (warp.heldBy && !held)) return event;
+    if (type == kCGEventLeftMouseDown) warp.heldBy = sender;
+    if (type == kCGEventLeftMouseUp && held) warp.heldBy = 0;
+    const uint64_t entered = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    const CGPoint human = warp.human;
+    const CGError result = CGWarpMouseCursorPosition(human);
+    const uint64_t restored = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    const uint64_t timestamp = CGEventGetTimestamp(event);
+    CGEventRef copy = (type == kCGEventLeftMouseDown || (held && type != kCGEventMouseMoved))
+        ? CGEventCreateCopy(event) : NULL;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        Log(@"agent-cursor-warp", @{@"source": @(sender), @"type": @(type), @"status": @(result),
+            @"human": @[@(human.x), @(human.y)], @"eventAt": @(timestamp),
+            @"callbackAt": @(entered), @"restoredAt": @(restored)});
+        if (copy) {
+            warp.deliver(copy);
+            CFRelease(copy);
+        }
+    });
+    return NULL;
+}
+
+@implementation AgentCursorWarp
+- (BOOL)start:(CGEventTapLocation)location {
+    if (!CGPreflightListenEventAccess() || !CGPreflightPostEventAccess()) return NO;
+    self.human = CursorPosition();
+    if (!isfinite(self.human.x) || !isfinite(self.human.y)) return NO;
+    const CGEventMask mask = CGEventMaskBit(kCGEventMouseMoved) | CGEventMaskBit(kCGEventLeftMouseDown) |
+        CGEventMaskBit(kCGEventLeftMouseDragged) | CGEventMaskBit(kCGEventLeftMouseUp);
+    self.tap = CGEventTapCreate(location, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
+                               mask, WarpAgentCursor, (__bridge void *)self);
+    if (!self.tap) return NO;
+    self.source = CFMachPortCreateRunLoopSource(NULL, self.tap, 0);
+    if (!self.source) return NO;
+    CFRunLoopAddSource(CFRunLoopGetMain(), self.source, kCFRunLoopCommonModes);
+    return CGEventTapIsEnabled(self.tap);
+}
+- (void)dealloc {
+    if (_source) {
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), _source, kCFRunLoopCommonModes);
+        CFRelease(_source);
+    }
+    if (_tap) CFRelease(_tap);
+}
+@end
+
 @implementation CursorRestore
 - (void)sample {
     CGPoint point = CursorPosition();

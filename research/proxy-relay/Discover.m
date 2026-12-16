@@ -189,7 +189,7 @@ static void PixelPost(NSString *route, pid_t pid, CGEventRef event) {
     else if ([route hasPrefix:@"intercept-"]) {
         CGEventSetIntegerValueField(event, kCGEventSourceUserData, InterceptTag);
         CGEventPost(TapLocation(route), event);
-    } else CGEventPost([route isEqual:@"hid"] ? kCGHIDEventTap : kCGSessionEventTap, event);
+    } else CGEventPost([route hasSuffix:@"hid"] ? kCGHIDEventTap : kCGSessionEventTap, event);
 }
 
 static void PixelKey(NSString *route, pid_t pid, CGKeyCode code, CGEventFlags flags) {
@@ -263,16 +263,32 @@ static void PixelStep(SCContentFilter *filter, SCStreamConfiguration *config, CG
         if (FrontPID() != front) { Output(@{@"stage": @"front changed"}); exit(8); }
         uint64_t mouseUp = 0;
         BOOL restore = [route hasPrefix:@"session-restore"];
-        if ([route hasPrefix:@"intercept-"]) {
+        if ([route hasPrefix:@"intercept-"] || [route hasPrefix:@"warp-"]) {
             CGEventRef moved = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, point, kCGMouseButtonLeft);
             if (!moved) exit(8);
+            uint64_t moveAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             PixelPost(route, pid, moved);
             CFRelease(moved);
-            usleep(35000);
-            CGEventRef observed = CGEventCreate(NULL);
-            CGPoint cursor = observed ? CGEventGetLocation(observed) : CGPointZero;
-            if (observed) CFRelease(observed);
-            Output(@{@"stage": @"after-intercept-move", @"step": @(stage), @"x": @(cursor.x), @"y": @(cursor.y)});
+            BOOL warp = [route hasPrefix:@"warp-"];
+            uint64_t displaced = 0, back = 0;
+            CGPoint cursor = CGPointZero;
+            if (!warp) usleep(35000);
+            do {
+                CGEventRef observed = CGEventCreate(NULL);
+                if (!observed) exit(8);
+                cursor = CGEventGetLocation(observed);
+                CFRelease(observed);
+                uint64_t at = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                if (hypot(cursor.x - point.x, cursor.y - point.y) < 2) {
+                    if (!displaced) displaced = at;
+                } else if (displaced && !back) back = at;
+                if (warp) usleep(250);
+            } while (warp && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - moveAt < 35 * NSEC_PER_MSEC);
+            if (warp)
+                Output(@{@"stage": @"after-warp-move", @"step": @(stage), @"x": @(cursor.x), @"y": @(cursor.y),
+                         @"posted": @(moveAt), @"firstDisplaced": @(displaced), @"firstBack": @(back),
+                         @"atDestination": @(hypot(cursor.x - point.x, cursor.y - point.y) < 2)});
+            else Output(@{@"stage": @"after-intercept-move", @"step": @(stage), @"x": @(cursor.x), @"y": @(cursor.y)});
         }
         CGEventRef before = restore ? CGEventCreate(NULL) : NULL;
         BOOL canRestore = before != NULL;
@@ -353,7 +369,7 @@ int main(int argc, const char **argv) {
         BOOL listing = argc == 3;
         if (route && ((!metrics && strcmp(argv[3], "--pixels")) ||
                       ![@[@"pid", @"hid", @"session", @"session-restore", @"session-restore-delayed",
-                          @"intercept-hid", @"intercept-session"] containsObject:route] ||
+                          @"intercept-hid", @"intercept-session", @"warp-hid", @"warp-session"] containsObject:route] ||
                       !CGPreflightPostEventAccess())) return 2;
         if (!route && !AXIsProcessTrusted()) return 2;
         NSArray *cg = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID));
