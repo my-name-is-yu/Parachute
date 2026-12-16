@@ -352,3 +352,36 @@ All **22/22** matrix trials exited normally, released the button, and restored t
 ```sh
 python3 -B native.py source-state --runs 1 --output .work/phase10-repro/owned-source-tables.jsonl
 ```
+
+## Phase 11: Swallow and re-emit
+
+With SIP enabled and no target injection, a modifying `kCGHIDEventTap` dropped **6/6** tagged synthetic HID button events (down/drag/up, private and HID source controls). In both trials, AppKit, combined-session and HID queries in the owned, unshimmed process stayed released at all **8/8** post-dispatch samples. The equivalent annotated-session controls updated those queries, as in Phase 10. The HID tap still did not prevent cursor movement: each probe moved from V to the physical target and then **105 pt** during the swallowed drag. These were synthetic HID-tap posts, not physical-device traffic.
+
+In the V-to-V relay trial, the HID tap swallowed **3/3** originals. After each observed drop the controller posted a fresh private-source, window-local SkyLight event to the owned nonactivating proxy. All **3/3** expected down/drag/up callbacks arrived at the intended local points; the drag traveled **25 pt**, and AppKit, combined-session and HID stayed released at **4/4** samples. The proxy received all three with `pressedMouseButtons=0`, so a proxy must latch its own gesture state rather than use the stock getter. **25/25** source-matrix trials released and restored normally.
+
+### Stock apps, with no real AI button
+
+One run per cell, no shim. The targeted AI destination was the owned V proxy, except in the separate stock Chrome menu/drop controls below. “Boundary” gave the cursor to AI only after the human sequence; this is not simultaneous gesture ownership.
+
+| Cursor ownership / AI route | Stock Chrome A | Stock Chrome B | Stock TextEdit |
+|---|---|---|---|
+| Human native on primary; only the AI action is targeted | Exact selection, **8/8** pressed human drags, **3/3** AI clicks during observed selection | **4/11** expected human moves qualified as trusted CSS hover with `buttons=0` during the proxy hold; **3/3** AI drag callbacks | Exact selection, **3/3** proxy click pairs; **3/3** proxy drags in B, **0 pt** sampled native pointer error. No TextEdit hover readback. |
+| Human native; cursor handed over at the boundary and AI action targeted | Exact selection, **8/8** pressed drags, **3/3** AI clicks after selection | **5/11** matched human moves before handover; **3/3** proxy drag callbacks afterward | Exact selection; **3/3** proxy click pairs or drag callbacks after the human sequence. No TextEdit hover readback. |
+| AI keeps and moves cursor on V; neither side posts real button events | Exact selection and **3/3** AI clicks during selection, but **0/8** human drags reported a pressed button | **0/11** expected human DOM moves; **3/3** AI drag callbacks | Exact selection with **0/8** global-held samples and **3/3** proxy click pairs; **3/3** proxy drags in B. No TextEdit hover readback. |
+
+Stock Chrome matched **5/11** human moves in both native-cursor B arms. That limitation also occurred before AI took the cursor in the boundary arm; the result does not isolate the cause of the missing moves. The proxy reported global buttons released on **9/9** AI drag callbacks in the three Chrome B variants. All **12/12** Chrome/TextEdit hybrid trials finished and restored normally. The V-cursor route is *not* native human input and does not meet the full §7 gate.
+
+In the separate stock Chrome native-UI comparison, the no-real-button SkyLight route started a trusted HTML drag but produced **0/1** drops, no `dragenter`, and ended with effect `none`. The native control delivered **1/1** exact trusted drops. Targeted right-click **did** open Chrome's context menu **1/1**, with a trusted DOM event and a Chrome-owned menu window in **279 ms**; the native control opened it **1/1** in **690 ms**. These single samples are not a latency comparison. The targeted arm posted no native mouse button and did not move the pointer to the menu; menu navigation, Finder/OS menus and inter-app drop remain unverified.
+
+### Queued controller-loss recovery
+
+After socket-owner loss, the probe now sends movement-only samples and calibrates the native recovery click from trusted DOM `screen − client` readback. It does not click if that readback is missing or window identity/bounds changed. The fixed `56 pt` adjustment had failed **3/3** in the opposite direction when the configured origin was already correct. Live calibration passed the trusted recovery-button gate **3/3** for queued events and **2/2** direct-view trials that reached dispatch. The third direct-view trial stopped at target setup (status **3**), so the combined runner exited **1**.
+
+```sh
+mkdir -p .work/phase11-repro
+python3 -B native.py source-state --runs 1 --output .work/phase11-repro/hid-relay.jsonl
+python3 -B run.py --runs 1 --modes alternative alternative-hover alternative-handover alternative-hover-handover sky-logical sky-logical-hover --output .work/phase11-repro/chrome-hybrid.jsonl
+python3 -B native.py textedit --hybrid --runs 1 --output .work/phase11-repro/textedit-hybrid.jsonl
+python3 -B run.py --runs 1 --modes native-dnd sky-dnd native-menu sky-menu --output .work/phase11-repro/chrome-native-ui.jsonl
+python3 -B run.py --chromium-snapshot 1774315 --shim-screen-y-offset 56 --runs 3 --modes shim-fault-post shim-fault-view --output .work/phase11-repro/recovery.jsonl
+```

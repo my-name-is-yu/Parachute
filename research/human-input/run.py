@@ -32,7 +32,8 @@ LAB_TARGETS = {"electron": ELECTRON_LAB, "firefox": FIREFOX_LAB, "text": TEXT_LA
 EXPECTED = "青い空に白い雲が流れる"
 MODES = ("native", "pid", "sky", "rewrite", "alternative", "cdp")
 EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "sky-hover-dual",
-               "cdp-dual", "alternative-dual",
+               "cdp-dual", "alternative-dual", "alternative-hover", "alternative-handover", "alternative-hover-handover",
+               "sky-logical", "sky-logical-hover", "sky-dnd", "sky-menu", "native-menu",
                "shim-click", "shim-hover", "shim-click-view", "shim-hover-view", "shim-fault-view", "shim-wheel-view",
                "shim-cursor-view", "shim-cursor-native", "shim-tooltip-view", "shim-tooltip-native",
                "shim-menu-native", "shim-dnd-view", "shim-dnd-native", "native-dnd", "shim-click-hit", "shim-hover-hit",
@@ -176,6 +177,9 @@ def summarize(mode, rows, status):
     hover_matches = [r for r in motions if r["target"] == "text" and r["hovered"] and r["buttons"] == 0 and r["trusted"]
                      and ai_downs and clicks and ai_downs[0]["ns"] <= r["receiveNs"] < clicks[-1]["ns"]
                      and any(x["globalHeld"] and math.dist(r["point"], x["client"]) <= 1 for x in events)]
+    logical_hover = [r for r in motions if r["target"] == "text" and r["hovered"] and r["buttons"] == 0 and r["trusted"]
+                     and ai_downs and clicks and ai_downs[0]["ns"] <= r["receiveNs"] < clicks[-1]["ns"]
+                     and any(not x["globalHeld"] and math.dist(r["point"], x["client"]) <= 1 for x in events)]
     fault = only(rows, "runner", "shim-controller-killed")
     after_fault = only(rows, "probe", "shim-native-after")
     post_fault = [r for r in dom if fault and r["receiveNs"] > fault[0]["ns"]]
@@ -197,6 +201,7 @@ def summarize(mode, rows, status):
             "aiDuringObservedSelection": actual_overlap,
             "aiDragCallbacks": len(only(rows, "probe", "ai-drag")),
             "hoverDuringRealHold": len(hover_matches) if mode.startswith("shim-hover") or mode == "sky-hover-dual" else None,
+            "hoverDuringLogicalHold": len(logical_hover) if mode in ("alternative-hover", "sky-logical-hover") else None,
             "aiAimMaxPt": max((math.dist(x["system"], x["target"]) for x in overlaps if not mode.startswith("alternative")),
                              default=None),
             "nativeCursorMaxPt": max((math.dist(x["system"], x["point"]) for x in events
@@ -414,6 +419,18 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                     capture = output.with_name(f"{output.stem}-{mode}-{ordinal}.png")
                     subprocess.run(["screencapture", "-x", "-m", str(capture)], check=True, timeout=2)
                     proc.stdin.write("+")
+                    proc.stdin.flush()
+                if row["kind"] == "shim-recovery-calibrate":
+                    matches = [event for event in dom if event["kind"] == "mousemove" and event["trusted"] and
+                               event["receiveNs"] >= row["beginNs"] and
+                               any(math.dist(event["screen"], point) <= 1 for point in row["points"])]
+                    response = "-\n"
+                    if matches:
+                        observed = matches[-1]
+                        point = [desired + screen - client for desired, screen, client in
+                                 zip(ready["recovery"], observed["screen"], observed["point"])]
+                        response = "+ {} {}\n".format(*point)
+                    proc.stdin.write(response)
                     proc.stdin.flush()
                 if row["kind"] == "setup":
                     setup = row

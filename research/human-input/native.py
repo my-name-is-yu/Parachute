@@ -58,11 +58,14 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--runs", default=3, type=int, choices=range(1, 6))
     parser.add_argument("--source-overlap", action="store_true", help="Compare source states with the virtual panel held or idle")
+    parser.add_argument("--hybrid", action="store_true", help="Compare native, boundary-handover and targeted overlap")
     args = parser.parse_args()
     if args.output.exists() or not args.output.parent.is_dir():
         parser.error("use a fresh output path in an existing directory")
-    if args.source_overlap and args.target != "textedit":
-        parser.error("--source-overlap requires the TextEdit target")
+    if (args.source_overlap or args.hybrid) and args.target != "textedit":
+        parser.error("--source-overlap and --hybrid require the TextEdit target")
+    if args.source_overlap and args.hybrid:
+        parser.error("choose --source-overlap or --hybrid")
     if args.target == "textedit" and subprocess.run(["pgrep", "-x", "TextEdit"], stdout=subprocess.DEVNULL).returncode != 1:
         parser.error("TextEdit must not already be running")
     WORK.mkdir(exist_ok=True)
@@ -99,10 +102,15 @@ def main():
                 routes.append("shim")
             if args.source_overlap:
                 routes = [f"sky:{state}:{real}" for state in (-1, 0, 1) for real in ("idle", "held")]
+            if args.hybrid:
+                routes = [f"hybrid-{gesture}-{ownership}" for ownership in ("native", "handover", "virtual")
+                          for gesture in ("select", "hover")]
             if args.target == "source-state":
                 routes = [f"{route}:{state}:{real}" for route in ("pid", "sky", "sky-annotated")
                           for state in (-1, 0, 1) for real in ("idle", "held")]
-                routes.extend(f"{route}:{state}:idle" for route in ("native", "native-drop") for state in (-1, 1))
+                routes.extend(f"{route}:{state}:idle" for route in ("native", "native-drop", "native-hid-drop")
+                              for state in (-1, 1))
+                routes.append("native-hid-relay:1:idle")
             ok = True
             for index in range(1, args.runs + 1):
                 for route in routes:

@@ -137,7 +137,7 @@ struct VirtualHold {
         CGEventPost(kCGHIDEventTap, event);
         CFRelease(event);
     }
-    bool start(pid_t foreground) {
+    bool open(pid_t foreground) {
         panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(point.x - 50,
             CGRectGetMaxY(Primary()) - point.y - 50, 100, 100)
             styleMask:NSWindowStyleMaskNonactivatingPanel | NSWindowStyleMaskBorderless
@@ -149,8 +149,11 @@ struct VirtualHold {
         [panel orderFrontRegardless];
         Pump(.10);
         CGRect bounds = Box(Window(getpid(), panel.title));
-        if (!panel.visible || Front() != foreground || !CGRectContainsPoint(bounds, point) ||
-            !CGPointEqualToPoint(Pointer(), point)) return false;
+        return panel.visible && Front() == foreground && CGRectContainsPoint(bounds, point) &&
+            CGPointEqualToPoint(Pointer(), point);
+    }
+    bool start(pid_t foreground) {
+        if (!open(foreground)) return false;
         post(kCGEventLeftMouseDown);
         held = true;
         Pump(.12);
@@ -260,8 +263,8 @@ struct TapTrial {
         ++trial.dropped;
         return nullptr;
     }
-    bool start() {
-        tap = CGEventTapCreate(kCGAnnotatedSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
+    bool start(CGEventTapLocation location) {
+        tap = CGEventTapCreate(location, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
             CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventLeftMouseUp) |
             CGEventMaskBit(kCGEventLeftMouseDragged), filter, this);
         if (!tap) return false;
@@ -289,31 +292,42 @@ static int SourceState(NSString *route, NSWindow *window, Surface *view, CGRect 
     BOOL held = [parts[2] isEqual:@"held"];
     VirtualHold ai(virtualPoint);
     if (held && !ai.start(getpid())) return 5;
-    BOOL drop = [parts[0] isEqual:@"native-drop"];
+    BOOL relay = [parts[0] isEqual:@"native-hid-relay"];
+    BOOL hidDrop = relay || [parts[0] isEqual:@"native-hid-drop"];
+    BOOL drop = hidDrop || [parts[0] isEqual:@"native-drop"];
     Sender sender(drop ? @"native" : parts[0], getpid(), (CGWindowID)window.windowNumber, bounds, state);
     if (!sender.source || ([parts[0] hasPrefix:@"sky"] && !sender.sky.available())) return 5;
     TapTrial tap(sender.group);
-    if (drop && !tap.start()) {
+    if (drop && !tap.start(hidDrop ? kCGHIDEventTap : kCGAnnotatedSessionEventTap)) {
         Emit(@"tap-unavailable", @{@"listenAccess":@(CGPreflightListenEventAccess())});
         return 5;
     }
+    if (relay && !ai.open(getpid())) return 5;
+    CGRect aiBounds = relay ? Box(Window(getpid(), ai.panel.title)) : CGRectNull;
+    Sender proxy(@"sky", getpid(), (CGWindowID)ai.panel.windowNumber, aiBounds, kCGEventSourceStatePrivate);
+    if (relay && (!proxy.source || !proxy.sky.available())) return 5;
     view.sourceProbe = YES;
     view.probeSourceID = CGEventSourceGetSourceStateID(sender.source);
     [view.seen removeAllObjects];
-    CGPoint start = CGPointMake(bounds.origin.x + 90, bounds.origin.y + 140);
+    CGPoint start = relay ? virtualPoint : CGPointMake(bounds.origin.x + 90, bounds.origin.y + 140);
     const CGEventType types[] = {kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseDragged, kCGEventLeftMouseUp};
     NSMutableArray *samples = [NSMutableArray array];
     for (NSUInteger index = 0; index < 4; ++index) {
-        CGPoint point = CGPointMake(start.x + (index >= 2 ? 105 : 0), start.y);
+        CGPoint point = CGPointMake(start.x + (index >= 2 ? (relay ? 25 : 105) : 0), start.y);
         CGEventRef event = CGEventCreateMouseEvent(sender.source, types[index], point, kCGMouseButtonLeft);
         if (!event) return 5;
         CGEventSetIntegerValueField(event, kCGEventSourceUserData, sender.group);
         CGEventSetIntegerValueField(event, kCGEventSourceStateID, view.probeSourceID);
         CGEventSetIntegerValueField(event, kCGMouseEventButtonNumber, kCGMouseButtonLeft);
         CGEventSetIntegerValueField(event, kCGMouseEventClickState, index ? 1 : 0);
+        unsigned before = tap.dropped;
         sender.send(event, point);
         CFRelease(event);
         Pump(.12);
+        if (relay && index && tap.dropped == before + 1) {
+            proxy.mouse(types[index], point);
+            Pump(.12);
+        }
         [samples addObject:@{@"system":XY(Pointer()), @"appkit":@(NSEvent.pressedMouseButtons),
             @"senderTable":@(CGEventSourceButtonState(view.probeSourceID, kCGMouseButtonLeft)),
             @"combined":@(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft)),
@@ -538,32 +552,71 @@ static int TextEdit(NSString *route, CGPoint virtualPoint, NSString *title) {
     if (CGWarpMouseCursorPosition(virtualPoint) != kCGErrorSuccess) return 4;
     Pump(.1);
     NSArray *overlap = [route componentsSeparatedByString:@":"];
+    BOOL hybrid = [route hasPrefix:@"hybrid-"];
+    BOOL hover = hybrid && [route containsString:@"hover"];
+    BOOL handover = hybrid && [route hasSuffix:@"-handover"];
+    BOOL cursorOnV = hybrid && [route hasSuffix:@"-virtual"];
     CGEventSourceStateID state = overlap.count == 3 ? (CGEventSourceStateID)[overlap[1] intValue] : kCGEventSourceStatePrivate;
     BOOL realHeld = overlap.count == 3 && [overlap[2] isEqual:@"held"];
     VirtualHold ai(virtualPoint);
     if (realHeld && !ai.start(pid)) return 5;
-    Sender sender(overlap[0],pid,wid,b,state);
+    if (hybrid && !ai.open(pid)) return 5;
+    Sender proxy(@"sky", getpid(), (CGWindowID)ai.panel.windowNumber,
+        hybrid ? Box(Window(getpid(), ai.panel.title)) : CGRectNull);
+    if (hybrid && (!proxy.source || !proxy.sky.available())) return 5;
+    Sender sender(hybrid ? (cursorOnV ? @"sky" : @"native") : overlap[0],pid,wid,b,state);
     if (!sender.source) return 5;
+    auto sendAI = [&](CGEventType type, CGPoint point) {
+        if (cursorOnV || handover) CGWarpMouseCursorPosition(point);
+        proxy.mouse(type, point);
+        Pump(.08);
+    };
     sender.mouse(kCGEventMouseMoved,start); Pump(.15);
-    sender.mouse(kCGEventLeftMouseDown,start); Pump(.15);
+    if (!hover) { sender.mouse(kCGEventLeftMouseDown,start); Pump(.15); }
+    if (hover && !handover) sendAI(kCGEventLeftMouseDown, virtualPoint);
     CGPoint maxErrorFromV = Pointer();
     double maxDelta = hypot(maxErrorFromV.x - virtualPoint.x, maxErrorFromV.y - virtualPoint.y);
     int realHeldSamples = 0;
+    double maxHumanCursorError = 0;
     for (int index = 1; index <= 8; index++) {
         if (Front() != pid || !CGRectEqualToRect(Box(Window(pid, title)),b)) {
-            if ([route isEqual:@"native"]) {
+            if (!hover && [sender.route isEqual:@"native"]) {
                 CGPoint pointer = Pointer();
                 sender.mouse(kCGEventLeftMouseUp, pointer);
             }
+            if (hover && !handover) sendAI(kCGEventLeftMouseUp, virtualPoint);
             return 5;
         }
         CGPoint point = CGPointMake(start.x + (end.x - start.x) * index / 8.0, end.y);
-        sender.mouse(kCGEventLeftMouseDragged,point); Pump(.1);
+        sender.mouse(hover ? kCGEventMouseMoved : kCGEventLeftMouseDragged,point); Pump(.1);
         CGPoint sampled = Pointer();
+        maxHumanCursorError = fmax(maxHumanCursorError, Distance(sampled, point));
         realHeldSamples += CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonLeft);
         maxDelta = fmax(maxDelta, hypot(sampled.x - virtualPoint.x, sampled.y - virtualPoint.y));
+        if (hybrid && !handover && index % 2 == 0 && index <= 6) {
+            CGPoint target = CGPointMake(virtualPoint.x + index * 4, virtualPoint.y);
+            if (hover) sendAI(kCGEventLeftMouseDragged, target);
+            else {
+                sendAI(kCGEventLeftMouseDown, target);
+                sendAI(kCGEventLeftMouseUp, target);
+            }
+        }
     }
-    sender.mouse(kCGEventLeftMouseUp,end); Pump(.2);
+    if (!hover) { sender.mouse(kCGEventLeftMouseUp,end); Pump(.2); }
+    else if (!handover) sendAI(kCGEventLeftMouseUp, CGPointMake(virtualPoint.x + 30, virtualPoint.y));
+    if (handover && !NSEvent.pressedMouseButtons && Front() == pid) {
+        if (hover) {
+            sendAI(kCGEventLeftMouseDown, virtualPoint);
+            for (int i = 1; i <= 3; ++i) sendAI(kCGEventLeftMouseDragged, CGPointMake(virtualPoint.x + i * 8, virtualPoint.y));
+            sendAI(kCGEventLeftMouseUp, CGPointMake(virtualPoint.x + 30, virtualPoint.y));
+        } else {
+            for (int i = 0; i < 3; ++i) {
+                CGPoint point = CGPointMake(virtualPoint.x + i * 8, virtualPoint.y);
+                sendAI(kCGEventLeftMouseDown, point);
+                sendAI(kCGEventLeftMouseUp, point);
+            }
+        }
+    }
     ai.release();
     CFRange selected = {};
     id rangeValue = AXRead(text,kAXSelectedTextRangeAttribute);
@@ -572,7 +625,7 @@ static int TextEdit(NSString *route, CGPoint virtualPoint, NSString *title) {
     NSString *selectedText = AXRead(text,kAXSelectedTextAttribute);
     Emit(@"textedit-selection", @{@"route":route, @"text":selectedText ?: @"", @"range":@[@(selected.location),@(selected.length)],
         @"system":XY(Pointer()), @"virtual":XY(virtualPoint), @"maxHeldDistanceFromVirtual":@(maxDelta), @"front":@(Front() == pid),
-        @"realHeldSamples":@(realHeldSamples), @"aiEvents":ai.view.seen ?: @[]});
+        @"realHeldSamples":@(realHeldSamples), @"humanCursorErrorPt":@(maxHumanCursorError), @"aiEvents":ai.view.seen ?: @[]});
     return 0;
 }
 
