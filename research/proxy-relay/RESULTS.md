@@ -413,7 +413,7 @@ Repro from `research/proxy-relay`:
 ```sh
 clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-deprecated-declarations \
   generic/VideoProbe.m -framework AppKit -framework ScreenCaptureKit -framework CoreMedia \
-  -framework CoreVideo -framework IOSurface -o .work/video-probe
+  -framework CoreVideo -framework IOSurface -framework ApplicationServices -o .work/video-probe
 python3 generic/video_probe.py .work/video-repro --reps 3
 python3 generic/video_probe.py .work/gesture-repro --cases ax-gesture pid-gesture hid-gesture --reps 3
 ```
@@ -459,7 +459,28 @@ A browser-level Chromium trace ran during native capture, before any target scre
 make -C generic
 clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-deprecated-declarations \
   generic/VideoProbe.m -framework AppKit -framework ScreenCaptureKit -framework CoreMedia \
-  -framework CoreVideo -framework IOSurface -o .work/video-probe
+  -framework CoreVideo -framework IOSurface -framework ApplicationServices -o .work/video-probe
 python3 generic/video_probe.py .work/ws-gesture-repro --cases ws-virtual ws-covered --reps 3
 python3 generic/video_probe.py .work/ws-trace-repro --cases timer-covered diagnostic-covered --trace --reps 1
 ```
+
+### Approved WebSocket and marked Japanese Canvas follow-up (VM)
+
+Normal Google Chrome 159 launched with disposable profiles and no launch-time debugger flag. A and B shared the same Chrome process. In each measured placement the operator enabled remote debugging in `chrome://inspect/#remote-debugging`, tabbed from the draft to the idle button, approved Chrome once, and dismissed the automation bar. The relay opened the ordinary approval endpoint and reused one browser WebSocket across three drags and the click control in that placement (one attempt, one attachment). Approvals were not scripted. The fixture reports viewport sizes directly; the harness opens no inspection WebSocket.
+
+```sh
+python3 generic/video_probe.py .work/approved-canvas-repro --approved --cases ws-virtual ws-covered --reps 3
+```
+
+Follow the shell's two operator checkpoints for each disposable profile. Verify A/B's original viewport heights before starting the workload; A returned from 567 to 623 CSS px, and B from 357 to 413. The harness resets both fixtures between trials without navigating or reattaching. A real Hiragana composition of `か` is required before every drag; the movement-only workload interleaves three simulated human pointer moves in A without editing its draft. Return is posted deliberately after outside release.
+
+| B placement / video | Ordered pointer events; capture and outside release | Marked `か` until Return | Trail sizes before release | Press / first trail / release to sampled proxy pixels |
+|---|---|---|---|---|
+| Reused virtual display / native | 8/8 each; 3/3 | 3/3 | 5 each | 41.1–209.1 / 130.6–150.7 / 176.8–199.6 ms |
+| Fully covered / CDP | 8/8 each; 3/3 | 3/3 | 3 each | 356.3–407.1 / 89.5–153.3 / 192.5–371.1 ms |
+
+Mapped errors rounded to 0.00 CSS px. The latency clock starts at host receipt of the B event log and ends at the first external proxy screenshot with its marker. In every movement-only trial A received the three intended moves, did not blur, and committed exactly once after Return. In 132–139 watcher samples per trial, there was no A focus loss, foreground change, helper activation, relative window reorder, or geometry change. Agent posts displaced the sampled cursor by 0.00 pt; no coordinate-matched pointer leakage in either direction or unexpected keys in B were observed.
+
+In one extra control per placement, the simulated human also clicked A's own button. Chrome committed `か` without blurring the draft, 1.9–2.2 ms after the human mouse-down post and 73.8–78.6 ms **before** the first agent hover was posted. B still received the full drag. This separates normal human-click behavior from agent interference; the movement-only trials do not claim survival while clicking or typing new characters.
+
+Evidence: `.work/approved-canvas-dismissed/ws-virtual/` and `.work/approved-canvas-final/ws-covered/` contain the one-attempt/one-attach logs, per-drag results, Canvas and composition events, window samples, sender traces, and external pixels. An earlier virtual set established isolation but included two drags before the bar was dismissed; it is not included in the table. A separate Space and physical-Mac/stock-Skydive behavior were not tested.

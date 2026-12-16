@@ -21,8 +21,16 @@ const details = e => ({seq:++seq, type:e.type, x:e.clientX, y:e.clientY, button:
 if (role === "A") {
   document.body.innerHTML = '<input aria-label="Human draft" autofocus><button style="position:fixed;left:280px;top:0">Human click</button>';
   for (const type of pointer) addEventListener(type, e => report("pointer", details(e)));
-  addEventListener("input", e => report("human", {value:e.target.value}));
-  addEventListener("blur", () => report("blur"));
+  addEventListener("input", e => report("human", {value:e.target.value, inputType:e.inputType, composing:e.isComposing}));
+  addEventListener("blur", e => report("blur", {draft:e.target instanceof HTMLInputElement}), true);
+  for (const type of ["compositionstart", "compositionupdate", "compositionend"])
+    addEventListener(type, e => report(type, {data:e.data}));
+  if (params.has("marked")) {
+    const button = document.querySelector("button");
+    button.addEventListener("mousedown", e => { if (document.activeElement.matches("input")) e.preventDefault(); });
+    button.addEventListener("click", () => report("human-click"));
+    addEventListener("keydown", e => report("human-key", {key:e.key, composing:e.isComposing}));
+  }
 } else {
   const canvas = document.body.appendChild(document.createElement("canvas"));
   const ctx = canvas.getContext("2d");
@@ -46,6 +54,23 @@ if (role === "A") {
   if (params.get("paint") === "timer") setInterval(() => paint(draws), 500);
   setInterval(() => report("heartbeat", {raf, draws, ticks:++ticks, visible:document.visibilityState}), 400);
   let last;
+  if (params.has("reset")) {
+    let generation = 0;
+    async function reset() {
+      try {
+        const next = Number(await (await fetch("/reset", {cache:"no-store"})).text());
+        if (next !== generation) {
+          generation = next;
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          last = null;
+          report("canvas-reset", {generation});
+        }
+      } finally {
+        setTimeout(reset, 300);
+      }
+    }
+    reset();
+  }
   for (const type of pointer) canvas.addEventListener(type, e => {
     report("pointer", details(e));
     if (type === "pointerdown") {
@@ -74,5 +99,25 @@ if (role === "A") {
   });
   addEventListener("keydown", () => report("unexpected-key"));
 }
+if (role === "A" && params.has("marked")) {
+  let generation = 0;
+  async function resetDraft() {
+    try {
+      const next = Number(await (await fetch("/reset", {cache:"no-store"})).text());
+      if (next !== generation) {
+        generation = next;
+        document.querySelector("input").value = "";
+        report("draft-reset", {generation});
+      }
+    } finally {
+      setTimeout(resetDraft, 300);
+    }
+  }
+  resetDraft();
+}
+const viewport = () => report("viewport", {width:innerWidth,height:innerHeight});
+addEventListener("resize", viewport);
+setInterval(viewport, 1000);
+viewport();
 report("ready");
 </script>

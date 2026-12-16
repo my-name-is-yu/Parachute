@@ -156,12 +156,20 @@ static void Human(CGFloat x, CGFloat y, BOOL type) {
     usleep(20000);
 }
 
-static void Drive(pid_t pid, CGWindowID wid, CGRect content, CGPoint human) {
+static void HumanStep(CGPoint point, NSString *mode) {
+    if ([mode isEqual:@"marked-move"]) {
+        Mouse(@"human", 0, 0, kCGEventMouseMoved, point);
+    } else {
+        Human(point.x, point.y, !mode);
+    }
+}
+
+static void Drive(pid_t pid, CGWindowID wid, CGRect content, CGPoint human, NSString *mode) {
     const CGFloat x[] = {.18,.21,.36,.52,.71,.91,1.08,1.13};
     const CGFloat y[] = {.28,.30,.35,.30,.42,.48,.54,.56};
-    Human(human.x,human.y,YES);
+    HumanStep(human, mode);
     for (NSUInteger i = 0; i < 8; i++) {
-        if (i == 3 || i == 5) Human(human.x + 8*i,human.y,YES);
+        if (i == 3 || i == 5) HumanStep(CGPointMake(human.x + ([mode isEqual:@"marked-click"] ? 0 : 8*i), human.y), mode);
         CGPoint point = CGPointMake(content.origin.x + x[i]*content.size.width,
                                     content.origin.y + y[i]*content.size.height);
         CGEventType type = i == 0 ? kCGEventMouseMoved : i == 1 ? kCGEventLeftMouseDown :
@@ -169,6 +177,28 @@ static void Drive(pid_t pid, CGWindowID wid, CGRect content, CGPoint human) {
         Mouse(@"agent",pid,wid,type,point);
         usleep(230000);
     }
+}
+
+static BOOL Place(pid_t pid, NSString *name, CGPoint p, CGSize size) {
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    CFArrayRef windows = NULL;
+    AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, (CFTypeRef *)&windows);
+    CFRelease(app);
+    BOOL placed = NO;
+    for (id item in CFBridgingRelease(windows)) {
+        AXUIElementRef window = (__bridge AXUIElementRef)item;
+        CFStringRef title = NULL;
+        AXUIElementCopyAttributeValue(window, kAXTitleAttribute, (CFTypeRef *)&title);
+        if (![CFBridgingRelease(title) hasPrefix:name]) continue;
+        AXValueRef point = AXValueCreate(kAXValueCGPointType, &p);
+        AXValueRef dimensions = AXValueCreate(kAXValueCGSizeType, &size);
+        placed = AXUIElementSetAttributeValue(window, kAXSizeAttribute, dimensions) == kAXErrorSuccess &&
+            AXUIElementSetAttributeValue(window, kAXPositionAttribute, point) == kAXErrorSuccess;
+        CFRelease(point);
+        CFRelease(dimensions);
+        break;
+    }
+    return placed;
 }
 
 int main(int argc, char **argv) {
@@ -188,10 +218,13 @@ int main(int argc, char **argv) {
             NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll,0));
             Log(@"windows", @{@"front": @(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier),
                                @"rows": windows});
-        } else if ([mode isEqual:@"drive"] && argc == 10) {
+        } else if ([mode isEqual:@"place"] && argc == 8) {
+            return !Place(atoi(argv[2]), @(argv[3]), CGPointMake(atof(argv[4]),atof(argv[5])),
+                          CGSizeMake(atof(argv[6]),atof(argv[7])));
+        } else if ([mode isEqual:@"drive"] && (argc == 10 || argc == 11)) {
             Drive(atoi(argv[2]),(CGWindowID)atoi(argv[3]),
                   CGRectMake(atof(argv[4]),atof(argv[5]),atof(argv[6]),atof(argv[7])),
-                  CGPointMake(atof(argv[8]),atof(argv[9])));
+                  CGPointMake(atof(argv[8]),atof(argv[9])), argc == 11 ? @(argv[10]) : nil);
         } else if ([mode isEqual:@"focus"] && argc == 4) {
             Human(atof(argv[2]),atof(argv[3]),NO);
         } else return 2;

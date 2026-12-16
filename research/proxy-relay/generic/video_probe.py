@@ -29,6 +29,11 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/reset":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(str(self.server.generation).encode())
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
@@ -98,20 +103,23 @@ def content(port, role, frame):
     return (frame["X"], frame["Y"] + frame["Height"] - viewport["height"], viewport["width"], viewport["height"])
 
 
-def gesture_trial(out, route, layout, a, b, pid, port, target_url, display, stack):
+def gesture_trial(out, route, layout, a, b, pid, port, target_url, display, stack, approved=None):
     host_log = out / "host.jsonl"
     ws = route in CDP_GESTURES
     flags = []
-    if ws:
+    if approved:
+        host_log, host, ax, ay, target, page, human_mode = approved
+    elif ws:
         flags += ["--chrome-cdp-ws", "--cdp-ws-test-launch-endpoint",
                   f"--cdp-port-file={out / 'b-profile/DevToolsActivePort'}", f"--cdp-target-url={target_url}"]
         if route == "ws-virtual":
             flags += ["--cdp-ws-native-video"]
-    stack.enter_context(lab.child(host_log, BIN, "generic", str(b), f"--reuse-display={display['id']}",
-                                  "--intent-trace", "--video-freshness", *flags))
-    host = lab.wait_for(host_log, lambda r: r["kind"] == "lab-ready")
-    ax, ay, _, _ = content(port, "A", layout["frames"][a])
-    if ws:
+    if not approved:
+        stack.enter_context(lab.child(host_log, BIN, "generic", str(b), f"--reuse-display={display['id']}",
+                                      "--intent-trace", "--video-freshness", *flags))
+        host = lab.wait_for(host_log, lambda r: r["kind"] == "lab-ready")
+        ax, ay, _, _ = content(port, "A", layout["frames"][a])
+    if ws and not approved:
         command(NATIVE, "focus", str(ax + 320), str(ay + 27))
         ready_kind = "cdp-ws-attached" if route == "ws-virtual" else "cdp-proxy-frame"
         wait_for(lambda: any(r["kind"] == ready_kind for r in rows(host_log)), ready_kind, 14)
@@ -119,9 +127,11 @@ def gesture_trial(out, route, layout, a, b, pid, port, target_url, display, stac
         lab.wait_for(host_log, lambda r: r["kind"] == "video-frame")
     watch = out / "watch.jsonl"
     stack.enter_context(lab.child(watch, BIN, "watch", str(pid), str(host["pid"]), "Parachute Takeover A"))
-    command(NATIVE, "focus", str(ax + 72), str(ay + 27))
+    if not approved:
+        command(NATIVE, "focus", str(ax + 72), str(ay + 27))
     baseline = lab.wait_for(watch, lambda r: r["kind"] == "watch" and r["aFocused"])
-    target = content(port, "B", layout["frames"][b])
+    if not approved:
+        target = content(port, "B", layout["frames"][b])
     if route in ("ax-gesture", "ws-virtual"):
         frame = layout["frames"][b]
         px, py, pw, ph = host["content"]
@@ -137,11 +147,12 @@ def gesture_trial(out, route, layout, a, b, pid, port, target_url, display, stac
         lab.wait_for(capture, lambda r: r["kind"] == "screenshot" and "colors" in r)
         start = now()
         status = lab.invoke(out / "driver.jsonl", NATIVE, "drive", str(dest_pid), str(wid),
-                            *map(str, (*rect, ax+72, ay+27)), timeout=6)
+                            *map(str, (*rect, ax+(320 if approved else 72), ay+27)),
+                            *((human_mode,) if approved else ()), timeout=6)
         time.sleep(.75)
         end = now()
         video.wait(timeout=6)
-    events = [r for r in rows(out / "page.jsonl") if start <= r["t"] <= end]
+    events = [r for r in rows(page if approved else out / "page.jsonl") if start <= r["t"] <= end]
     samples = [r for r in rows(watch) if r["kind"] == "watch" and start <= r["t"] <= end]
     posts = rows(out / "driver.jsonl")
     b_pointer = sorted((r for r in events if r["role"] == "B" and r["kind"] == "pointer"),
@@ -160,10 +171,11 @@ def gesture_trial(out, route, layout, a, b, pid, port, target_url, display, stac
         return math.hypot(event["x"]+frame[0]-post["x"], event["y"]+frame[1]-post["y"]) <= 4
     agent_leak = [r for r in a_pointer if any(near(r, (ax,ay), post) for post in sent)]
     human_leak = [r for r in b_path if any(near(r, target, post) for post in human_posts)]
+    screenshots = [r for r in rows(capture) if r["kind"] == "screenshot" and r["t"] >= start and "colors" in r]
+    up = next((r["t"] for r in sent if r["type"] == 2), end)
     results = {}
     for stage, color in (("press",1),("trail",2),("release",3)):
-        frames = [r for r in rows(capture) if r["kind"] == "screenshot" and
-                  r["t"] >= start and "colors" in r and r["colors"][color] > 8]
+        frames = [r for r in screenshots if r["colors"][color] > 8]
         match = next((r for r in b_path if (stage == "press" and r["type"] == "pointerdown") or
                       (stage == "trail" and r["type"] == "pointermove" and r["buttons"] == 1) or
                       (stage == "release" and r["type"] == "pointerup")), None)
@@ -178,6 +190,11 @@ def gesture_trial(out, route, layout, a, b, pid, port, target_url, display, stac
                     if before["actor"] == "agent" and before["kind"] == "pre-cursor" and after["kind"] == "post-cursor"]
     host_events = [r for r in rows(host_log) if start <= r["t"] <= end]
     return dict(case=route, placement=layout, status=status, posted=len(sent), bEvents=[r["type"] for r in b_pointer],
+                start=start, end=end, humanClicks=sum(r["kind"] == "human-click" for r in events),
+                humanMoves=sum(r["type"] == "pointermove" and any(near(r, (ax,ay), p) for p in human_posts)
+                               for r in a_pointer),
+                preUpTrailSizes=len({r["colors"][2] for r in screenshots if r["t"] < up and r["colors"][2] > 8}),
+                draftBlurs=sum(r["kind"] == "blur" and r.get("draft") for r in events),
                 expected=expected, coordinateErrors=errors,
                 orderMatch=len(expected) == len(b_path) == len(errors),
                 captureRequested=[r["accepted"] for r in events if r["kind"] == "capture-request"],
@@ -194,6 +211,98 @@ def gesture_trial(out, route, layout, a, b, pid, port, target_url, display, stac
                 helperActivated=any(r["kind"] in ("app-will-active","app-did-active","window-key")
                                     and start <= r["t"] <= end for r in rows(host_log)),
                 agentCursorDisplacement=max(displacement, default=None))
+
+
+def approved_trials(out, case, browser, base, display, server, reps):
+    page = out / "page.jsonl"
+    server.log = page
+    with ExitStack() as stack:
+        profile = out / "profile"
+        stack.callback(shutil.rmtree, profile, ignore_errors=True)
+        flags = ["--no-first-run", "--no-default-browser-check", f"--user-data-dir={profile}"]
+        server.generation = 0
+        url_b, url_a = base + "?role=B&reset=1", base + "?role=A&marked=1"
+        chrome = stack.enter_context(lab.child(out / "chrome.log", browser, *flags, url_b))
+        pid = chrome.pid
+        wait_for(lambda: any(r["role"] == "B" and r["kind"] == "ready" for r in rows(page)), "B fixture")
+        command(browser, *flags, "--new-window", url_a)
+        wait_for(lambda: any(r["role"] == "A" and r["kind"] == "ready" for r in rows(page)), "A fixture")
+        ids = wait_for(lambda: all((a := chosen(windows(), "Parachute Takeover A", pid),
+                                    b := chosen(windows(), "Parachute Takeover B", pid))) and
+                                (a["kCGWindowNumber"], b["kCGWindowNumber"]), "A/B window IDs")
+        a, b = ids
+        command(NATIVE, "place", str(pid), "Parachute Takeover A", "40", "95", "760", "710")
+        x, y, _, _ = display["bounds"]
+        pos = (x+60, y+90) if case == "ws-virtual" else (100, 150)
+        command(NATIVE, "place", str(pid), "Parachute Takeover B", *map(str, (*pos, 600, 500)))
+        command(BIN, "refocus", str(pid))
+        portfile = profile / "DevToolsActivePort"
+        print("In A, open chrome://inspect/#remote-debugging in a new tab, enable remote debugging, "
+              f"close settings and run: touch '{out / 'operator-ready'}'", flush=True)
+        wait_for(lambda: portfile.exists() and (out / "operator-ready").exists(), "manual debugger toggle", 180)
+        def viewport_row(role):
+            return next(r for r in reversed(rows(page)) if r["role"] == role and r["kind"] == "viewport")
+        before_heights = {role: viewport_row(role)["height"] for role in ("A", "B")}
+        host_log = out / "host.jsonl"
+        started = now()
+        stack.enter_context(lab.child(host_log, BIN, "generic", str(b), f"--reuse-display={display['id']}",
+                            "--chrome-cdp-ws", f"--cdp-port-file={portfile}", f"--cdp-target-url={url_b}",
+                            "--intent-trace", "--video-freshness", *(("--cdp-ws-native-video",) if case == "ws-virtual" else ())))
+        host = lab.wait_for(host_log, lambda r: r["kind"] == "lab-ready")
+        print("Tab from the editor to Human click in A, wait for the idle gate, approve Chrome once, "
+              f"close its automation bar and run: touch '{out / 'operator-dismissed'}'", flush=True)
+        wait_for(lambda: any(r["kind"] == "cdp-ws-attached" for r in rows(host_log)), "approval", 180)
+        wait_for(lambda: (out / "operator-dismissed").exists(), "manual bar dismissal", 180)
+        wait_for(lambda: all(viewport_row(role)["t"] >= started and viewport_row(role)["height"] == height
+                             for role, height in before_heights.items()),
+                 "original viewport heights after bar dismissal", 30)
+        state = json.loads(command(lab.BIN, "ime-state"))
+        stack.callback(command, lab.BIN, "ime-restore", state["current"],
+                       *("enabled" if state[k] else "disabled" for k in ("parentEnabled", "paletteEnabled")))
+        command(lab.BIN, "ime-select", str(pid))
+        def viewport(role, frame):
+            v = viewport_row(role)
+            return frame["X"], frame["Y"] + frame["Height"] - v["height"], v["width"], v["height"]
+        for n in range(1, reps+2):
+            human_mode = "marked-move" if n <= reps else "marked-click"
+            trial = out / (f"drag-{n}" if n <= reps else "click-control")
+            trial.mkdir()
+            server.generation = n
+            wait_for(lambda: any(r["kind"] == "canvas-reset" and r["generation"] == n for r in rows(page)),
+                     "Canvas reset")
+            wait_for(lambda: any(r["kind"] == "draft-reset" and r["generation"] == n for r in rows(page)),
+                     "draft reset")
+            layout = geometry(windows(), a, b)
+            assert layout["samePID"] and layout["visibleB"] and layout["front"] == pid, layout
+            assert (layout["covered"] == 0 if case == "ws-virtual" else
+                    layout["covered"] == 1 and layout["aAboveB"]), layout
+            ax, ay, _, _ = viewport("A", layout["frames"][a])
+            command(NATIVE, "focus", str(ax+72), str(ay+27))
+            composed = now()
+            command(lab.BIN, "ime-key", str(pid), "compose")
+            def marked():
+                return next((r for r in rows(page) if r["role"] == "A" and r["t"] >= composed
+                             and r.get("composing") and r.get("value") == "か"), None)
+            try:
+                marker = wait_for(marked, "marked か", 2)
+            except RuntimeError:
+                print("Select Hiragana and manually compose か (without Return) in A.", flush=True)
+                marker = wait_for(marked, "manual marked か", 90)
+            with ExitStack() as drag:
+                result = gesture_trial(trial, case, layout, a, b, pid, None, url_b, display, drag,
+                                       (host_log, host, ax, ay, viewport("B", layout["frames"][b]), page, human_mode))
+            confirm = now()
+            command(lab.BIN, "ime-key", str(pid), "confirm")
+            commits = wait_for(lambda: [r for r in rows(page) if r["kind"] == "compositionend" and
+                                        r["role"] == "A" and r["t"] >= marker["t"]], "composition end")
+            result.update(humanMode=human_mode,
+                          imePreserved=len(commits) == 1 and commits[0]["t"] >= confirm and commits[0]["data"] == "か",
+                          confirm=confirm, marked=marker, commits=commits)
+            (trial / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+            print(json.dumps(result), flush=True)
+        print(json.dumps({"approvalAttempts": sum(r["kind"] == "cdp-ws-awaiting-approval" and r["t"] >= started
+                                                    for r in rows(host_log)),
+                          "attachments": sum(r["kind"] == "cdp-ws-attached" for r in rows(host_log))}), flush=True)
 
 
 def matrix_trial(out, case, browser, base, display, server, trace=False):
@@ -298,7 +407,10 @@ def main():
     parser.add_argument("--reps", type=int, default=3)
     parser.add_argument("--serve", action="store_true", help="serve only the manual pointer fixture")
     parser.add_argument("--trace", action="store_true", help="record Chromium compositor trace in capture cases")
+    parser.add_argument("--approved", action="store_true", help="manual Chrome approval and marked IME; one socket per placement")
     args = parser.parse_args()
+    if args.approved and any(case not in CDP_GESTURES for case in args.cases):
+        parser.error("--approved requires ws-virtual or ws-covered")
     args.out = args.out.resolve()
     args.out.mkdir()
     with ExitStack() as stack, ThreadingHTTPServer(("127.0.0.1",0), Handler) as server:
@@ -321,6 +433,11 @@ def main():
             ready = lab.wait_for(path, lambda r: r["kind"] == "display-ready")
             display = next(s for s in ready["screens"] if s["id"] == ready["display"])
         for case in args.cases:
+            if args.approved:
+                out = args.out / case
+                out.mkdir()
+                approved_trials(out, case, args.browser, base, display, server, args.reps)
+                continue
             for n in range(1, args.reps + 1):
                 out = args.out / f"{case}-{n}"
                 out.mkdir()
