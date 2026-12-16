@@ -106,6 +106,14 @@ PHASE26_MODES = tuple(f"compare-proxy-file-chrome-phase26-input-timing-text-huma
 )) + ("compare-proxy-file-text-phase26-input-timing-solo-selection-human",
       "compare-proxy-file-chrome-phase26-input-timing-compose-two-owned-selection-human")
 COMPARISON_MODES += PHASE26_MODES
+PHASE27_REFERENCE = "compare-proxy-file-chrome-phase27-input-timing-compose-two-owned-selection-human"
+PHASE27_DROP_MODES = tuple(f"compare-proxy-file-chrome-phase27-input-timing-text-human-os-early-{arm}selection-overlap"
+                           for arm in ("", "reject-", "refront-", "ax-"))
+PHASE27_SHARED_MODES = tuple(f"compare-proxy-file-text-phase27-input-timing-text-human-os-early-{arm}selection-overlap"
+                             for arm in ("", "ax-"))
+PHASE27_MODES = tuple(f"compare-proxy-file-chrome-phase27-input-timing-text-human-compose-two-{arm}"
+                      for arm in ("solo-selection-human", "local-selection-overlap", "os-selection-overlap"))
+COMPARISON_MODES += (*PHASE27_MODES, *PHASE27_DROP_MODES, *PHASE27_SHARED_MODES, PHASE27_REFERENCE)
 COMPARISON_MODES += (
     "compare-proxy-file-text-phase22-input-separate-peer-solo",
     "compare-proxy-file-text-phase22-input-separate-peer-primed-selection-overlap",
@@ -570,7 +578,7 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                         ready = None
                     else:
                         ready = {**ready, **{key: samples[-1][key] for key in ("viewportOrigin", "viewport")}}
-                if ready and mode in SNAPSHOT_DRAG_MODES + PHASE25_DRAG_MODES:
+                if ready and mode in SNAPSHOT_DRAG_MODES + PHASE25_DRAG_MODES + PHASE27_DROP_MODES:
                     samples = [row for row in dom if row["kind"] == "sample"][-5:]
                     if (len(samples) < 5 or samples[-1]["browserMs"] - ready["browserMs"] < 1200 or
                             any(row["viewport"] != samples[-1]["viewport"] for row in samples)):
@@ -602,6 +610,11 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                     config.update(finderDestination=str(receive), finderMarker=str(finder_marker))
                 elif file_destination == "text":
                     config["destinationTitle"] = destination.name
+                    if mode in PHASE27_SHARED_MODES:
+                        second = Path(profile) / "Parachute second document.txt"
+                        second.write_text("Parachute drop destination\n")
+                        subprocess.run(["open", "-a", "TextEdit", str(second)], check=True, timeout=5)
+                        config["destinationTitle"] = second.name
             if mode.endswith("-stream"):
                 worker = ("--ai-stream-roundtrip" if mode == "compare-geometry-stream" else
                           "--ai-stream-zero" if stream_policy == "zero-suppression" else "--ai-stream")
@@ -772,22 +785,23 @@ def main():
     if (args.lab_no_sandbox or args.shim_screen_y_offset) and not all(
             mode.startswith("shim-") for mode in args.modes):
         parser.error("Disposable browser options are only for shim modes")
+    snapshot_drag_modes = SNAPSHOT_DRAG_MODES + PHASE25_DRAG_MODES + PHASE27_DROP_MODES
     if args.chromium_snapshot is not None and not all(
-            mode.startswith("shim-") or mode in SNAPSHOT_DRAG_MODES + PHASE25_DRAG_MODES for mode in args.modes):
+            mode.startswith("shim-") or mode in snapshot_drag_modes for mode in args.modes):
         parser.error("Chromium snapshots are only for disposable shim and snapshot-compatible drag trials")
     if set(args.modes).intersection(SNAPSHOT_DRAG_MODES) and args.target != "chromium":
         parser.error("Phase 22 drag trials require the Chromium target")
     if args.trace_chromium_drag and (args.chromium_snapshot is None or
-            not set(args.modes) <= set(SNAPSHOT_DRAG_MODES + PHASE25_DRAG_MODES)):
+            not set(args.modes) <= set(snapshot_drag_modes)):
         parser.error("Drag tracing requires snapshot-compatible drag modes in a disposable Chromium snapshot")
     if args.source_state is not None and not all(mode in ("sky", "sky-dual", "sky-hover-dual") for mode in args.modes):
         parser.error("--source-state requires SkyLight control modes")
     fixture_modes = {"shim-click-hit", "shim-hover-hit", "shim-click", "shim-hover", "shim-click-post", "shim-hover-post"}
-    reference_ime = "compare-proxy-file-chrome-phase26-input-timing-compose-two-owned-selection-human"
-    if (reference_ime in args.modes) != (args.text_widget == "ime"):
-        parser.error("The Phase 26 IME reference requires the owned IME text widget")
+    reference_ime = {PHASE27_REFERENCE, "compare-proxy-file-chrome-phase26-input-timing-compose-two-owned-selection-human"}
+    if bool(reference_ime.intersection(args.modes)) != (args.text_widget == "ime"):
+        parser.error("The IME reference requires the owned IME text widget")
     if args.text_widget == "ime":
-        fixture_modes.add(reference_ime)
+        fixture_modes.update(reference_ime)
     firefox_controls = {"native", "shim-click-key-hit", "shim-hover-key-hit"}
     if args.target != "firefox" and firefox_controls.intersection(args.modes) - {"native"}:
         parser.error("Key-equivalent probes require --target firefox")

@@ -24,6 +24,11 @@ static void Emit(NSString *kind, NSDictionary *fields) {
 @property BOOL checkIME;
 @end
 @implementation TextSurface
+- (void)keyDown:(NSEvent *)event {
+    if (self.checkIME) Emit(@"appkit-key", @{@"code":@(event.keyCode),
+        @"source":self.inputContext.selectedKeyboardInputSource ?: @""});
+    [super keyDown:event];
+}
 - (void)setMarkedText:(id)text selectedRange:(NSRange)selection replacementRange:(NSRange)replacement {
     [super setMarkedText:text selectedRange:selection replacementRange:replacement];
     NSRange marked = self.markedRange;
@@ -144,6 +149,7 @@ int main(int argc, char *argv[]) {
         window.contentView = root;
         [window makeKeyAndOrderFront:nil];
         [window makeFirstResponder:table ? (NSView *)table : root];
+        if (ime) text.selectedRange = NSMakeRange(text.string.length,0);
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         [app activateIgnoringOtherApps:YES];
@@ -170,7 +176,7 @@ int main(int argc, char *argv[]) {
             end = XY(NSMakePoint(NSMaxX(last) - 2 - NSMinX(content), NSMaxY(content) - NSMidY(last)));
         }
         Emit(@"ready", @{@"start":start, @"end":end, @"marker":@[@54, @64], @"recovery":@[@140, @260],
-            @"ime":@[@560,start[1]], @"fileDrop":@[@560,@220],
+            @"ime":@[@575,start[1]], @"fileDrop":@[@560,@220], @"ownedWindow":@(window.windowNumber),
             @"viewport":XY(NSMakePoint(content.size.width, content.size.height)),
             @"outer":XY(NSMakePoint(window.frame.size.width, window.frame.size.height))});
         NSTimer *timer = [NSTimer timerWithTimeInterval:.08 repeats:YES block:^(NSTimer *unused) {

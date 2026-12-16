@@ -706,6 +706,56 @@ All 60 solo AX queries per attribute returned `-25205` (unsupported): `AXMarkedT
 
 The TextEdit solo modes are the `compose-two*-solo` and `compose-cancel-solo` arms in `PHASE26_MODES`; raw logs: `.work/phase26/ime-solo.jsonl`, `ime-solo-native-source.jsonl`, and `final-kana.jsonl`. The default-source version is the current harness. The reference mode is `compare-proxy-file-chrome-phase26-input-timing-compose-two-owned-selection-human` with `--target text --text-widget ime --runs 3`; failed attempts are `owned-ime.jsonl` and `final-owned.jsonl`.
 
+## Phase 27: explicit Kana selection and accepted-drop activation
+
+### Japanese Kana setup
+
+After focusing the editor, the probe explicitly selected `com.apple.inputmethod.Kotoeri.KanaTyping.Japanese` and posted the Kana keys `3`, `E`, Return, `4`, Return (intended: あい, then う). `TISSelectInputSource` returned zero and `TISCopyCurrentKeyboardInputSource` reported that exact source at all five key posts in every stock TextEdit solo trial. The first three trials produced an exact `あいう` AX suffix **2/3**; allowing 1.4 s instead of 0.55 s to settle produced it **1/3**. The other trials inserted the literal string `3e\n4\n`. There was no usable AX marked range. The proxy's TIS readback alone therefore does not establish that the foreground editor handles a key via the IME.
+
+The owned `NSTextView` now reports its window number; the probe waits for the matching on-screen Quartz window from the same PID instead of using the browser-window heuristic. Setup passed **3/3** on each attempt. In the final reference, the receiving view's `NSTextInputContext.selectedKeyboardInputSource` also reported the exact Kana source on **15/15** key-downs, yet the view recorded **15/15** literal insertions with no marked text and **0** marked updates. This rules out a source-ID mismatch in the reference, but not in stock TextEdit, whose input context was not inspected. No verified 3/3 stock solo baseline was obtained; the two-stroke B1/B2 matrix was not run.
+
+Reproduce using `PHASE27_MODES[0]` with `--runs 3`, and `PHASE27_REFERENCE` with `--target text --text-widget ime --runs 3`. Raw logs: `.work/phase27/{solo,owned,final-solo,final-owned}.jsonl`.
+
+### Accepted drop and post-hoc foreground restoration
+
+| Stock Chrome destination | Exact copy | Chrome activates after release | TextEdit frontmost before next click | TextEdit next AX caret is `[4,0]` |
+|---|---:|---:|---:|---:|
+| Allow copy | 3/3 | 3/3 | 0/3 | 0/3 |
+| Advertise no allowed operation | 0/3 | 0/3 | 3/3 | 3/3 |
+| Allow copy, then re-front TextEdit without raising its window | 3/3 | 3/3 | 3/3 | 0/3 |
+
+The re-front arm called `_SLPSSetFrontProcessWithOptions` with the TextEdit window and `0x200` **258–295 ms after** the source ended log. The call returned zero **3/3**; TextEdit was foreground before the down, but Chrome's window still ordered above TextEdit in all three pre-click samples. The native down reached the TextEdit PID tap **3/3**, yet the original `[4,11]` selection remained, as in accepted-copy controls. The subsequent separate Romaji probe showed an AX suffix of `あ` **3/3** with re-front versus literal `a\n` **3/3** each in the accepted and rejected controls; no marked boundary or next character was verified. This is a post-hoc foreground restoration, not prevention or a viable first-click workaround. Private TextEdit key state was not measured.
+
+The owned-source LLDB runs reproduced all three exact stock copies. `CoreDragEndDragging` was reached from `CoreDragMessageHandler`; the resolved `_SLPSSetFrontProcessWithOptions`, `SLPSSetFrontProcess`, `SetFrontProcess`, `TransformProcessType`, and `SLPSPostEventRecordTo` breakpoints did not hit during the drop. `CoreDragSendDropMessage` did not resolve. This does not inspect WindowServer or rule out other IPC paths.
+
+In Chromium 1774315, **2/2 reached copy callbacks** entered `-[WebContentsViewCocoa performDragOperation:]` inactive, called Chromium's `-[BrowserCrApplication activateIgnoringOtherApps:]` and AppKit's implementation **0.55–0.82 ms** later, and returned accepted while AppKit still reported inactive. Chromium framework frames were on the activation stack. The workspace event arrived **12–13 ms after the activation call began**; the receiving window reported key **52–66 ms after callback entry**, and its AppKit did-become-active notification followed at **68–72 ms**. The three rejected controls had no release-time callback or activation. One nominal copy run failed the TextEdit setup gate, and only **1/3** nominal copy runs verified exact DOM payload (the other reached callback returned copy without DOM proof). This identifies an explicit Chromium activation request in the reachable copy path, not a proof that it is necessary or that WindowServer does not make a concurrent request. In the separate snapshot LLDB run, breakpoints resolved in five of six scheduled trials but no target front-process signature was logged. The exact AppKit-to-WindowServer IPC and a successful non-activating Chrome copy remain unverified.
+
+### Same-process versus cross-process destination
+
+[Agent Screen ADR 0001](https://github.com/Fanzzzd/agent-screen/blob/54f8879/docs/adr/0001-background-input-through-skylight.md) distinguishes WindowServer foreground from AppKit activation. Its [`shared_app::posts_to`](https://github.com/Fanzzzd/agent-screen/blob/54f8879/apps/macos/src/mac/shared_app/mod.rs) also checks the focused window independently of the foreground PID. We used that distinction and bounded `AXFocusedWindow` reads; we did not copy its focus mutations, hand-back, or HID holds. [Munim's `SkyLight.activateWithoutRaise` and `borrowFocus`](https://github.com/munimtechnologies/munim-computer-use/blob/a41b6d2/macos/Sources/main.swift) post focus records rather than calling the front-process setter, but its keyboard focus loan deliberately waits for idle and restores focus afterward. Neither is evidence that a native accepted drop can be made non-activating. We did not use a focus loan.
+
+The AX arm samples the two apps' reported focused-window IDs at start, motion, release posting, source end, and before/after the next click. These are per-app reports, not WindowServer key-window IDs. The SkyLight export scan found a key-focus **process** getter but no verified window getter on 25G83; no guessed ABI was called. The Chromium trace independently records AppKit key-window/active notifications. Stock TextEdit has no in-process instrumentation.
+
+| A: TextEdit, B destination | AX focus reads | Exact drop | A frontmost before next down | Next down reaches A PID tap | A caret moves on next click |
+|---|---|---:|---:|---:|---:|
+| Second TextEdit document, same PID | Off | 3/3 | 3/3 | 3/3 | 3/3 |
+| Second TextEdit document, same PID | On | 3/3 | 3/3 | 3/3 | 3/3 |
+| Chrome, different PID | Off (reused above) | 3/3 | 0/3 | 3/3 | 0/3 |
+| Chrome, different PID | On | 3/3 | 0/3 | 3/3 | 0/3 |
+
+With two TextEdit documents, the AX focus read continued to name A's window even after the exact file path was inserted into B's other document. With Chrome, foreground changed **17–30 ms after** release feed with AX reads enabled, before source-end; TextEdit still named A's document and Chrome still named its own window. The next down reached TextEdit and restored foreground, without moving its caret. Drop and click outcomes were unchanged by AX observations. The later one-character Romaji probe showed the `あ` AX suffix in **3/3** same-PID control runs versus **1/3** with AX reads, and **0/3** cross-PID (both arms); the other runs gave literal `a\n`. That sample does not distinguish observer impact from the unstable baseline. The same-PID result uses no wait for A and no hand-back for **this** destination and early A press; it does not isolate PID from destination behavior or demonstrate preservation of IME, arbitrary press timing, or a non-activating Chrome copy.
+
+Reproduce with the `PHASE27_SHARED_MODES` pair (two disposable TextEdit documents; the human document is raised only during setup in both arms) and the `PHASE27_DROP_MODES` `-ax-` arm, all with `--runs 3`. Raw data: `.work/phase27/{final-stock,final-proxy,focus-stock,drop-stack}.jsonl` and `drop-stack.browser.log`.
+
+```sh
+m=compare-proxy-file-chrome-phase27-input-timing-text-human-os-early
+PARACHUTE_DROP_TRACE=1 python3 -B run.py --chromium-snapshot 1774315 --trace-chromium-drag \
+  --runs 3 --modes "$m-selection-overlap" "$m-reject-selection-overlap" \
+  --output .work/phase27/reproduce-stack.jsonl
+python3 -B drag_lldb.py --method session-start --runs 3 --modes "$m-selection-overlap" \
+  --output .work/phase27/reproduce-proxy.jsonl
+```
+
 ## Still open
 
 - Finder's in-app drag events, TextEdit's incoming-drop callbacks, TextEdit hover, selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. Native thumb tests and Chrome's explicit DOM pointer capture are distinct tests, not proof of arbitrary OS capture.

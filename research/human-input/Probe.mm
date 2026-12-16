@@ -515,39 +515,48 @@ static TISInputSourceRef CopyInputSource(NSString *identifier) {
     return (__bridge_retained TISInputSourceRef)matches.firstObject;
 }
 
+static NSString *CurrentInputSourceID() {
+    TISInputSourceRef current = TISCopyCurrentKeyboardInputSource();
+    if (!current) return @"";
+    NSString *identifier = (__bridge NSString *)TISGetInputSourceProperty(current,kTISPropertyInputSourceID);
+    CFRelease(current);
+    return identifier ?: @"";
+}
+
 static void ComposeJapanese(const Route &sky, CGEventSourceRef source, pid_t pid, CGWindowID window,
                             CGRect box, CGPoint point, void (^whileMarked)() = nil,
                             bool twoStrokes = false, void (^sample)(NSString *) = nil,
-                            bool cancel = false, bool hiraganaKey = false, bool observePostDrop = false) {
+                            bool cancel = false, bool hiraganaKey = false, bool observePostDrop = false,
+                            bool kanaTyping = false, bool keepResponder = false) {
     TISInputSourceRef previous = TISCopyCurrentKeyboardInputSource();
     if (!previous) {
         Log(@"phase25-ime", @{@"selectionStatus":@(-1)});
         return;
     }
-    if (sample && (observePostDrop || Front() == pid)) {
+    if (sample && !keepResponder && (observePostDrop || Front() == pid)) {
         for (CGEventType type : {kCGEventMouseMoved,kCGEventLeftMouseDown,kCGEventLeftMouseUp}) {
             Send(@"native",sky,source,pid,window,box,type,point,point,point,Now());
             Pump(.08);
         }
     }
-    NSString *parentID = @"com.apple.inputmethod.Kotoeri.RomajiTyping";
+    NSString *parentID = kanaTyping ? @"com.apple.inputmethod.Kotoeri.KanaTyping"
+                                    : @"com.apple.inputmethod.Kotoeri.RomajiTyping";
     TISInputSourceRef parent = CopyInputSource(parentID);
     bool enabled = parent && TISGetInputSourceProperty(parent,kTISPropertyInputSourceIsEnabled) == kCFBooleanTrue;
     OSStatus enableStatus = parent ? (enabled ? noErr : TISEnableInputSource(parent)) : paramErr;
     TISInputSourceRef japanese = enableStatus ? nullptr : CopyInputSource([parentID stringByAppendingString:@".Japanese"]);
     OSStatus status = japanese ? TISSelectInputSource(japanese) : paramErr;
-    Pump(sample ? .55 : .22);
-    TISInputSourceRef current = TISCopyCurrentKeyboardInputSource();
-    NSString *active = current ? (__bridge NSString *)TISGetInputSourceProperty(current,kTISPropertyInputSourceID) : nil;
+    Pump(kanaTyping ? 1.4 : sample ? .55 : .22);
     Log(@"phase25-ime", @{@"enableStatus":@(enableStatus), @"selectionStatus":@(status),
-        @"front":@(Front()), @"source":active ?: @""});
+        @"front":@(Front()), @"source":CurrentInputSourceID()});
     if (!status && (observePostDrop || Front() == pid)) {
-        if (!sample) for (CGEventType type : {kCGEventMouseMoved,kCGEventLeftMouseDown,kCGEventLeftMouseUp}) {
+        if (!sample && !keepResponder) for (CGEventType type : {kCGEventMouseMoved,kCGEventLeftMouseDown,kCGEventLeftMouseUp}) {
             Send(@"native",sky,source,pid,window,box,type,point,point,point,Now());
             Pump(.08);
         }
         void (^postKey)(CGKeyCode, CGEventFlags) = ^(CGKeyCode code, CGEventFlags flags) {
-            Log(@"phase25-ime-key", @{@"code":@(code), @"front":@(Front()), @"flags":@(flags)});
+            Log(@"phase25-ime-key", @{@"code":@(code), @"front":@(Front()), @"flags":@(flags),
+                @"source":CurrentInputSourceID()});
             for (bool down : {true,false}) {
                 CGEventRef event = CGEventCreateKeyboardEvent(sample ? nullptr : source,code,down);
                 if (event) {
@@ -560,7 +569,7 @@ static void ComposeJapanese(const Route &sky, CGEventSourceRef source, pid_t pid
         };
         void (^key)(CGKeyCode) = ^(CGKeyCode code) { postKey(code,0); };
         if (hiraganaKey) postKey(kVK_ANSI_J,kCGEventFlagMaskControl | kCGEventFlagMaskShift);
-        key(kVK_ANSI_A);
+        key(kanaTyping ? kVK_ANSI_3 : kVK_ANSI_A);
         if (sample) sample(@"after-a");
         if (cancel) {
             key(kVK_Escape);
@@ -570,19 +579,18 @@ static void ComposeJapanese(const Route &sky, CGEventSourceRef source, pid_t pid
         }
         if (whileMarked) {
             whileMarked();
-            if (sample || Front() == pid) key(kVK_ANSI_I);
+            if (sample || Front() == pid) key(kanaTyping ? kVK_ANSI_E : kVK_ANSI_I);
         }
         if (sample) sample(@"pre-return");
         if (sample || Front() == pid) key(kVK_Return);
         if (sample) sample(@"post-return");
         if (twoStrokes && (sample || Front() == pid)) {
-            key(kVK_ANSI_U);
+            key(kanaTyping ? kVK_ANSI_4 : kVK_ANSI_U);
             if (sample) sample(@"after-u");
             if (sample || Front() == pid) key(kVK_Return);
             if (sample) sample(@"post-next-return");
         }
     }
-    if (current) CFRelease(current);
     OSStatus restore = status ? noErr : TISSelectInputSource(previous);
     OSStatus disable = !enabled && !enableStatus ? TISDisableInputSource(parent) : noErr;
     Log(@"phase25-ime-restore", @{@"status":@(restore), @"disableStatus":@(disable)});
@@ -819,6 +827,18 @@ static id FindAX(id element, NSString *role, int depth) {
         if (found) return found;
     }
     return nil;
+}
+
+static id FocusedWindowID(pid_t pid) {
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(app, .03);
+    id window = ReadAX(app,kAXFocusedWindowAttribute);
+    CFRelease(app);
+    static auto windowID = reinterpret_cast<AXError (*)(AXUIElementRef,CGWindowID *)>(
+        dlsym(RTLD_DEFAULT,"_AXUIElementGetWindow"));
+    CGWindowID wid = 0;
+    return window && windowID && windowID((__bridge AXUIElementRef)window,&wid) == kAXErrorSuccess
+        ? (id)@(wid) : NSNull.null;
 }
 
 static id DisposableWindow(NSString *bundle, NSString *title, pid_t &pid, CGPoint position, CGSize size) {
@@ -1135,7 +1155,8 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     bool native = [mode hasSuffix:@"-native"];
     bool overlap = [mode hasSuffix:@"-overlap"];
     bool humanOnly = [mode hasSuffix:@"-human"];
-    bool phase26 = [mode containsString:@"-phase26-"];
+    bool phase27 = [mode containsString:@"-phase27-"];
+    bool phase26 = phase27 || [mode containsString:@"-phase26-"];
     bool phase25 = phase26 || [mode containsString:@"-phase25-"];
     bool timing25 = phase25 && [mode containsString:@"-timing-"];
     bool imeContinuity25 = timing25 && [mode containsString:@"-compose-"];
@@ -1288,6 +1309,8 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
         humanEditor = FindAX(window,@"AXTextArea",6);
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:chromePID];
         [app activateWithOptions:0];
+        if (window && destPID == chromePID)
+            AXUIElementPerformAction((__bridge AXUIElementRef)window,kAXRaiseAction);
         Pump(.25);
         chromeWID = 0;
         chromeBox = AXBounds(window);
@@ -1322,6 +1345,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     ProxyDrag *delegate = [ProxyDrag new];
     dispatch_semaphore_t started25 = dispatch_semaphore_create(0);
     delegate.reject = phase26 && [mode containsString:@"-reject-"];
+    bool watchFocus = phase27 && [mode containsString:@"-ax-"];
     if (phase26) delegate.sampleFront = ^(NSString *stage) {
         NSMutableArray *order = [NSMutableArray array];
         for (NSDictionary *row in CFBridgingRelease(CGWindowListCopyWindowInfo(
@@ -1331,6 +1355,13 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
         }
         Log(@"phase26-front", @{@"phase":stage, @"front":@(Front()), @"humanPID":@(chromePID),
             @"destinationPID":@(destPID), @"humanWindow":@(chromeWID), @"destinationWindow":@(destWID), @"order":order});
+        if (watchFocus) {
+            pid_t before = Front();
+            id human = FocusedWindowID(chromePID);
+            id dest = destPID == chromePID ? human : FocusedWindowID(destPID);
+            Log(@"phase27-focus", @{@"phase":stage, @"frontBefore":@(before), @"frontAfter":@(Front()),
+                @"humanFocused":human, @"destinationFocused":dest});
+        }
     };
     FinderFileTrace finderTrace{};
     if (finderWindow && phase21) finderTrace.start(path);
@@ -1378,7 +1409,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     const char *trace = getenv("PARACHUTE_DRAG_TRACE");
     if (trace && ([@(trace) isEqual:@"observe"] || [@(trace) isEqual:@"session-start"] ||
             ([@(trace) isEqual:@"override"] && input))) {
-        Log(@"proxy-file-trace-ready", @{@"pid":@(getpid())});
+        Log(@"proxy-file-trace-ready", @{@"pid":@(getpid()), @"destinationPID":@(destPID)});
         sleep(6);
     }
     void (^feed)(NSInteger, int, CGPoint, bool) = ^(NSInteger mouseNumber, int step, CGPoint p, bool release) {
@@ -1398,6 +1429,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
                 if (phase20) CGEventSetIntegerValueField(cg,kCGEventSourceUserData,dragTraceTag+1+step);
             }
             [NSApp postEvent:event atStart:NO];
+            if (watchFocus) delegate.sampleFront(release ? @"release-posted" : @"motion-posted");
         });
         CFRunLoopWakeUp(CFRunLoopGetMain());
     };
@@ -1714,7 +1746,8 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
                         dispatch_semaphore_signal(marked);
                         Pump(twoStrokes25 ? 3.65 : .22);
                         sampleHuman(@"before-return",0);
-                    },twoStrokes25,sampleMarked,[mode containsString:@"-cancel-"],[mode containsString:@"-kana-"]);
+                    },twoStrokes25,sampleMarked,[mode containsString:@"-cancel-"],
+                    [mode containsString:@"-kana-"],false,phase27,[mode containsString:@"-owned-"]);
                 sampleHuman(@"after-ime",0);
             } else dispatch_group_async(gestures,queue,^{
                 CGPoint home = parked;
@@ -1794,6 +1827,12 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     }
     Log(@"proxy-file-result", @{@"finished":@(finished), @"sessionEnded":@(delegate.ended),
         @"operation":@(delegate.operation), @"pathInserted":@(pathInserted), @"fileCopied":@(fileCopied)});
+    if (phase27 && [mode containsString:@"-refront-"] && delegate.ended &&
+        delegate.operation == NSDragOperationCopy && Front() != chromePID) {
+        int status = ReassertFront(chromeWID,FocusRequest::WithOptions);
+        Log(@"phase27-refront", @{@"status":@(status), @"front":@(Front()), @"window":@(chromeWID)});
+        Pump(.12);
+    }
     if (!humanOnly && !sameThumb && !peerOnly && finished && (delegate.ended || semantic || ordinary25)) {
         NSInteger prior = view.count;
         [view mouseDown:DragMouse(NSEventTypeLeftMouseDown,NSMakePoint(120,80),panelWID,412)];
@@ -1812,6 +1851,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
             Pump(.085);
         }
         sampleHuman(@"next",0);
+        if (watchFocus) delegate.sampleFront(@"after-next");
         if (timing25 && !imeContinuity25 && CGRectContainsPoint(chromeBox,imePoint)) {
             ComposeJapanese(sky,source,chromePID,chromeWID,chromeBox,imePoint,nil,false,sampleMarked,false,false,phase26);
             sampleHuman(@"after-ime",0);
@@ -2332,7 +2372,20 @@ static int Run(NSDictionary *config) {
         }
     }
     for (int i = 0; i < 30 && Front() != pid; ++i) Pump(0.1);
-    NSDictionary *row = ChromeWindow(pid);
+    NSDictionary *row = nil;
+    CGWindowID ownedWindow = [config[@"target"] isEqual:@"text"] ? [config[@"page"][@"ownedWindow"] unsignedIntValue] : 0;
+    if (ownedWindow) {
+        for (int i = 0; i < 20 && !row; i++) {
+            NSArray *rows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly,kCGNullWindowID));
+            for (NSDictionary *candidate in rows) {
+                if (WID(candidate) == ownedWindow && [candidate[(__bridge NSString *)kCGWindowOwnerPID] intValue] == pid) {
+                    row = candidate;
+                    break;
+                }
+            }
+            if (!row) Pump(.08);
+        }
+    } else row = ChromeWindow(pid);
     CGRect box = Bounds(row), main = CGDisplayBounds(CGMainDisplayID()), virtualBox = CGDisplayBounds(did);
     CGWindowID wid = WID(row);
     BOOL generic = [config[@"generic"] boolValue];

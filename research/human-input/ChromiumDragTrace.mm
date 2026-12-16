@@ -234,6 +234,48 @@ static void WatchFirstMouse() {
     }
 }
 
+static void WatchDrop(Class cls, const char *name, bool argument, bool result) {
+    if (!cls) return;
+    SEL selector = sel_registerName(name);
+    Method method = class_getInstanceMethod(cls,selector);
+    if (!method || method_getNumberOfArguments(method) != (argument ? 3 : 2)) return;
+    char type[8];
+    method_getReturnType(method,type,sizeof(type));
+    if (type[0] != (result ? @encode(BOOL)[0] : 'v')) return;
+    IMP original = method_getImplementation(method);
+    void (^emit)(const char *) = ^(const char *stage) {
+        fprintf(stderr,"drop-trace pid=%d t=%.9f cls=%s selector=%s phase=%s active=%d\n",
+            getpid(),NSProcessInfo.processInfo.systemUptime,class_getName(cls),name,stage,NSApp.isActive);
+        if (cls == NSApplication.class && !strcmp(stage,"enter") && !NSApp.isActive)
+            fprintf(stderr,"drop-activation-stack %s\n",
+                [NSThread.callStackSymbols componentsJoinedByString:@" <- "].UTF8String);
+    };
+    IMP replacement;
+    if (result && argument) {
+        replacement = imp_implementationWithBlock(^BOOL(id self,id sender) {
+            emit("enter");
+            BOOL accepted = reinterpret_cast<BOOL (*)(id,SEL,id)>(original)(self,selector,sender);
+            emit(accepted ? "accepted" : "rejected");
+            return accepted;
+        });
+    } else if (argument) {
+        replacement = imp_implementationWithBlock(^(id self,BOOL flag) {
+            emit("enter");
+            reinterpret_cast<void (*)(id,SEL,BOOL)>(original)(self,selector,flag);
+            emit("exit");
+        });
+    } else {
+        replacement = imp_implementationWithBlock(^(id self) {
+            emit("enter");
+            reinterpret_cast<void (*)(id,SEL)>(original)(self,selector);
+            emit("exit");
+        });
+    }
+    if (!class_addMethod(cls,selector,replacement,method_getTypeEncoding(method)))
+        method_setImplementation(method,replacement);
+    fprintf(stderr,"drop-trace hook %s %s\n",class_getName(cls),name);
+}
+
 __attribute__((constructor)) static void LoadDragTrace() {
     char executable[1024];
     uint32_t length = sizeof(executable);
@@ -273,6 +315,17 @@ __attribute__((constructor)) static void LoadDragTrace() {
         Watch(NSClassFromString(@"NativeWidgetMacNSWindow"),"sendEvent:");
         Watch(NSClassFromString(@"CommandDispatcher"),"preSendEvent:",true);
         Class view = NSClassFromString(@"RenderWidgetHostViewCocoa");
+        if (getenv("PARACHUTE_DROP_TRACE")) {
+            for (Class cls : @[NSApplication.class, NSClassFromString(@"BrowserCrApplication") ?: NSApplication.class]) {
+                WatchDrop(cls,"activate",false,false);
+                WatchDrop(cls,"activateIgnoringOtherApps:",true,false);
+            }
+            for (Class cls : @[NSWindow.class, NSView.class, view ?: NSView.class,
+                    NSClassFromString(@"BridgedContentView") ?: NSView.class,
+                    NSClassFromString(@"WebContentsViewCocoa") ?: NSView.class,
+                    NSClassFromString(@"NativeWidgetMacNSWindow") ?: NSWindow.class])
+                WatchDrop(cls,"performDragOperation:",true,true);
+        }
         Watch(view,"mouseDown:");
         Watch(view,"acceptsFirstMouse:",true);
         Watch(view,"mouseDragged:");
