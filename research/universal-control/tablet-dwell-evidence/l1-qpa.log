@@ -1,0 +1,8 @@
+qt.qpa.input.tablet: proximity change on tablet 59041: current tool 2 type 1 unique ID 88250074267649
+qt.qpa.input.tablet: event on tablet 59041 with tool 2 type 1 unique ID 88250074267649 pos  270.0,  292.6 root pos -920.0,  372.6 buttons 0x1 pressure 0.50 tilt 0, 0 rotation   0.00
+qt.qpa.input.tablet: event on tablet 59041 with tool 2 type 1 unique ID 88250074267649 pos  285.0,  327.6 root pos -905.0,  407.6 buttons 0x1 pressure 0.50 tilt 0, 0 rotation   0.00
+qt.qpa.input.tablet: event on tablet 59041 with tool 2 type 1 unique ID 88250074267649 pos  310.0,  310.6 root pos -880.0,  390.6 buttons 0x1 pressure 0.50 tilt 0, 0 rotation   0.00
+qt.qpa.input.tablet: event on tablet 59041 with tool 2 type 1 unique ID 88250074267649 pos  325.0,  332.6 root pos -865.0,  412.6 buttons 0x1 pressure 0.50 tilt 0, 0 rotation   0.00
+qt.qpa.input.tablet: event on tablet 59041 with tool 2 type 1 unique ID 88250074267649 pos  475.0,  332.6 root pos -715.0,  412.6 buttons 0x1 pressure 0.50 tilt 0, 0 rotation   0.00
+qt.qpa.input.tablet: event on tablet 59041 with tool 2 type 1 unique ID 88250074267649 pos  475.0,  332.6 root pos -715.0,  412.6 buttons 0x0 pressure 0.00 tilt 0, 0 rotation   0.00
+qt.qpa.input.tablet: proximity change on tablet 59041: current tool 2 type 1 unique ID 88250074267649

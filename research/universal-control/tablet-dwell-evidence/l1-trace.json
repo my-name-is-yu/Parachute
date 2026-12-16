@@ -1,0 +1,464 @@
+{
+  "relay": [
+    {
+      "event": "relay-ready",
+      "fps": 15,
+      "front": 7871,
+      "height": 292.6829268292683,
+      "physicalIntersection": false,
+      "prime": "both",
+      "screens": [
+        {
+          "height": 1200,
+          "id": 1,
+          "overlapHeight": 0,
+          "overlapWidth": 0,
+          "scale": 1,
+          "width": 1600,
+          "x": 0,
+          "y": 0
+        },
+        {
+          "height": 720,
+          "id": 2,
+          "overlapHeight": 650,
+          "overlapWidth": 1066,
+          "scale": 1,
+          "width": 1280,
+          "x": -1280,
+          "y": 0
+        }
+      ],
+      "targetHeight": 650,
+      "targetWidth": 1066,
+      "time": 1968.9946794583334,
+      "width": 480,
+      "window": 897
+    },
+    {
+      "cursorX": -865,
+      "cursorY": 256,
+      "event": "relay-post",
+      "kind": 5,
+      "pointerOverB": false,
+      "sharedLeft": false,
+      "time": 1969.9627320833335,
+      "x": 240,
+      "y": 344.6266544576709
+    },
+    {
+      "enter": true,
+      "event": "relay-proximity-post",
+      "id": 59041,
+      "time": 1970.3966923750002
+    },
+    {
+      "cursorX": -865,
+      "cursorY": 256,
+      "event": "relay-post",
+      "kind": 1,
+      "pointerOverB": false,
+      "sharedLeft": false,
+      "time": 1970.8399093750002,
+      "x": 270,
+      "y": 324.64829767751604
+    },
+    {
+      "cursorX": -865,
+      "cursorY": 256,
+      "event": "relay-post",
+      "kind": 6,
+      "pointerOverB": false,
+      "sharedLeft": false,
+      "time": 1971.2884928333335,
+      "x": 285,
+      "y": 359.61042204278698
+    },
+    {
+      "cursorX": -865,
+      "cursorY": 256,
+      "event": "relay-post",
+      "kind": 6,
+      "pointerOverB": false,
+      "sharedLeft": false,
+      "time": 1971.7268677916668,
+      "x": 310,
+      "y": 342.62881877965538
+    },
+    {
+      "cursorX": -865,
+      "cursorY": 256,
+      "event": "relay-post",
+      "kind": 6,
+      "pointerOverB": false,
+      "sharedLeft": false,
+      "time": 1972.1715204166667,
+      "x": 325,
+      "y": 364.60501123782569
+    },
+    {
+      "cursorX": -865,
+      "cursorY": 256,
+      "event": "relay-post",
+      "kind": 6,
+      "pointerOverB": false,
+      "sharedLeft": false,
+      "time": 1972.6230877916669,
+      "x": 475,
+      "y": 364.60501123782569
+    },
+    {
+      "cursorX": -865,
+      "cursorY": 256,
+      "event": "relay-post",
+      "kind": 2,
+      "pointerOverB": false,
+      "sharedLeft": false,
+      "time": 1973.52374525,
+      "x": 475,
+      "y": 364.60501123782569
+    },
+    {
+      "enter": false,
+      "event": "relay-proximity-post",
+      "id": 59041,
+      "time": 1973.9647862083334
+    }
+  ],
+  "human": [
+    {
+      "cover": 888,
+      "coverRow": {
+        "kCGWindowAlpha": 1,
+        "kCGWindowBounds": {
+          "Height": 650,
+          "Width": 1065,
+          "X": -1190,
+          "Y": 48
+        },
+        "kCGWindowIsOnscreen": true,
+        "kCGWindowLayer": 3,
+        "kCGWindowMemoryUsage": 2368,
+        "kCGWindowName": "",
+        "kCGWindowNumber": 888,
+        "kCGWindowOwnerName": "coordinate-relay",
+        "kCGWindowOwnerPID": 7871,
+        "kCGWindowSharingState": 1,
+        "kCGWindowStoreType": 1
+      },
+      "event": "human-ready",
+      "height": 460,
+      "level": 3,
+      "pid": 7871,
+      "time": 1968.3661920000002,
+      "width": 540,
+      "window": 887,
+      "x": 36,
+      "y": 80
+    },
+    {
+      "event": "human-receipt",
+      "held": false,
+      "phase": "hover",
+      "time": 1969.7189316250001,
+      "x": 85,
+      "y": 155
+    },
+    {
+      "event": "human-receipt",
+      "held": false,
+      "phase": "down",
+      "time": 1969.7231586666667,
+      "x": 85,
+      "y": 155
+    },
+    {
+      "event": "human-receipt",
+      "held": false,
+      "phase": "move",
+      "time": 1969.9581231666668,
+      "x": 110,
+      "y": 170
+    },
+    {
+      "event": "human-receipt",
+      "held": false,
+      "phase": "move",
+      "time": 1970.3937631250001,
+      "x": 122,
+      "y": 178
+    },
+    {
+      "event": "human-receipt",
+      "held": false,
+      "phase": "move",
+      "time": 1970.835061125,
+      "x": 134,
+      "y": 186
+    },
+    {
+      "event": "human-receipt",
+      "held": false,
+      "phase": "move",
+      "time": 1971.2816293750002,
+      "x": 146,
+      "y": 194
+    },
+    {
+      "event": "human-receipt",
+      "held": false,
+      "phase": "move",
+      "time": 1971.7150449583335,
+      "x": 158,
+      "y": 202
+    },
+    {
+      "event": "human-receipt",
+      "held": false,
+      "phase": "move",
+      "time": 1972.1549083750001,
+      "x": 170,
+      "y": 210
+    },
+    {
+      "event": "human-receipt",
+      "held": false,
+      "phase": "move",
+      "time": 1972.5977063750001,
+      "x": 182,
+      "y": 218
+    },
+    {
+      "event": "human-receipt",
+      "held": false,
+      "phase": "move",
+      "time": 1973.5060292916669,
+      "x": 194,
+      "y": 226
+    },
+    {
+      "event": "human-receipt",
+      "held": false,
+      "phase": "move",
+      "time": 1973.9486872083335,
+      "x": 206,
+      "y": 234
+    },
+    {
+      "event": "human-receipt",
+      "held": false,
+      "phase": "up",
+      "time": 1974.3894401250002,
+      "x": 310,
+      "y": 290
+    },
+    {
+      "event": "human-receipt",
+      "held": false,
+      "phase": "hover",
+      "time": 1974.5945210416669,
+      "x": 320,
+      "y": 300
+    },
+    {
+      "event": "human-receipt",
+      "held": false,
+      "phase": "down",
+      "time": 1974.8019552916669,
+      "x": 320,
+      "y": 300
+    },
+    {
+      "event": "human-receipt",
+      "held": false,
+      "phase": "up",
+      "time": 1975.0053032083335,
+      "x": 320,
+      "y": 300
+    }
+  ],
+  "ingress": [
+    {
+      "fields": {
+        "0": 17,
+        "1": 1,
+        "2": 0,
+        "3": 0,
+        "4": 0,
+        "5": 0,
+        "7": 0,
+        "40": 7669,
+        "41": 7872,
+        "42": 0,
+        "45": 1315634022,
+        "51": 879,
+        "52": 879,
+        "91": 879,
+        "92": 879,
+        "101": 1346589214
+      },
+      "flags": 0,
+      "pressure": 0,
+      "timestamp": 1969962511750,
+      "type": 5,
+      "x": -950,
+      "y": 392.62664794921875
+    },
+    {
+      "fields": {
+        "0": 17,
+        "1": 1,
+        "2": 127,
+        "3": 0,
+        "4": 0,
+        "5": 0,
+        "7": 1,
+        "40": 7669,
+        "41": 7872,
+        "42": 0,
+        "45": 1315634022,
+        "51": 879,
+        "52": 879,
+        "91": 879,
+        "92": 879,
+        "101": 1346589214
+      },
+      "flags": 0,
+      "pressure": 0.49803921568627452,
+      "timestamp": 1970839928750,
+      "type": 1,
+      "x": -920,
+      "y": 372.64828491210938
+    },
+    {
+      "fields": {
+        "0": 17,
+        "1": 1,
+        "2": 127,
+        "3": 0,
+        "4": 15,
+        "5": 35,
+        "7": 1,
+        "40": 7669,
+        "41": 7872,
+        "42": 0,
+        "45": 1315634022,
+        "51": 879,
+        "52": 879,
+        "91": 879,
+        "92": 879,
+        "101": 1346589214
+      },
+      "flags": 0,
+      "pressure": 0.49803921568627452,
+      "timestamp": 1971288513125,
+      "type": 6,
+      "x": -905,
+      "y": 407.61041259765625
+    },
+    {
+      "fields": {
+        "0": 17,
+        "1": 1,
+        "2": 127,
+        "3": 0,
+        "4": 25,
+        "5": -17,
+        "7": 1,
+        "40": 7669,
+        "41": 7872,
+        "42": 0,
+        "45": 1315634022,
+        "51": 879,
+        "52": 879,
+        "91": 879,
+        "92": 879,
+        "101": 1346589214
+      },
+      "flags": 0,
+      "pressure": 0.49803921568627452,
+      "timestamp": 1971726912083,
+      "type": 6,
+      "x": -880,
+      "y": 390.62881469726562
+    },
+    {
+      "fields": {
+        "0": 17,
+        "1": 1,
+        "2": 127,
+        "3": 0,
+        "4": 15,
+        "5": 22,
+        "7": 1,
+        "40": 7669,
+        "41": 7872,
+        "42": 0,
+        "45": 1315634022,
+        "51": 879,
+        "52": 879,
+        "91": 879,
+        "92": 879,
+        "101": 1346589214
+      },
+      "flags": 0,
+      "pressure": 0.49803921568627452,
+      "timestamp": 1972171528000,
+      "type": 6,
+      "x": -865,
+      "y": 412.60501098632812
+    },
+    {
+      "fields": {
+        "0": 17,
+        "1": 1,
+        "2": 127,
+        "3": 0,
+        "4": 150,
+        "5": 0,
+        "7": 1,
+        "40": 7669,
+        "41": 7872,
+        "42": 0,
+        "45": 1315634022,
+        "51": 879,
+        "52": 879,
+        "91": 879,
+        "92": 879,
+        "101": 1346589214
+      },
+      "flags": 0,
+      "pressure": 0.49803921568627452,
+      "timestamp": 1972623115583,
+      "type": 6,
+      "x": -715,
+      "y": 412.60501098632812
+    },
+    {
+      "fields": {
+        "0": 17,
+        "1": 1,
+        "2": 0,
+        "3": 0,
+        "4": 0,
+        "5": 0,
+        "7": 1,
+        "40": 7669,
+        "41": 7872,
+        "42": 0,
+        "45": 1315634022,
+        "51": 879,
+        "52": 879,
+        "91": 879,
+        "92": 879,
+        "101": 1346589214
+      },
+      "flags": 0,
+      "pressure": 0,
+      "timestamp": 1973523771291,
+      "type": 2,
+      "x": -715,
+      "y": 412.60501098632812
+    }
+  ]
+}

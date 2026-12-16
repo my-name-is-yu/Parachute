@@ -28,11 +28,23 @@ def main():
     parser.add_argument("--identity", type=int, nargs=3, metavar=("PID", "WINDOW", "DISPLAY"))
     parser.add_argument("--feedback", type=Path,
                         help="JSON: held phase index, region, minimum changed pixels, continuation")
+    parser.add_argument("--held-dwell", nargs=2, metavar=("INDEX", "SECONDS"),
+                        help="override the pre-capture wait at one move in a fixed tablet plan")
     args = parser.parse_args()
     if args.tablet_trial and (not args.identity or not args.tablet_log or not args.tablet_log.is_file()):
         parser.error("tablet trials require a verified PID, window, display and receiver log")
     tablet_log_offset = args.tablet_log.stat().st_size if args.tablet_trial else 0
     plan = json.loads(args.plan.read_text())
+    dwell_index = None
+    if args.held_dwell is not None:
+        try:
+            dwell_index, dwell_seconds = int(args.held_dwell[0]), float(args.held_dwell[1])
+        except ValueError:
+            parser.error("--held-dwell expects an integer index and numeric seconds")
+        if (args.tablet_trial != "enter" or args.feedback is not None
+                or not 0 <= dwell_index < len(plan) or plan[dwell_index][0] != "move"
+                or not 0 < dwell_seconds <= 1):
+            parser.error("--held-dwell requires a registered fixed plan, a move index and 0 < seconds <= 1")
     feedback = json.loads(args.feedback.read_text()) if args.feedback else None
     alternate = None
     if feedback is not None:
@@ -114,7 +126,8 @@ def main():
             if args.overlap:
                 send(a, "move", (110 + index * 12, 170 + index * 8))
             send(b, phase, (x * proxy["width"] / box["Width"], y * proxy["height"] / box["Height"]))
-            time.sleep(.75 if feedback is not None and index == feedback["index"] else .28)
+            wait = .75 if feedback is not None and index == feedback["index"] else .28
+            time.sleep(dwell_seconds if index == dwell_index else wait)
             capture(index)
             if args.tablet_trial == "enter" and phase == "tablet-enter":
                 check_proximity(1)

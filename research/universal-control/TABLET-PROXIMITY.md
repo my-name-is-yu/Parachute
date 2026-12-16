@@ -55,3 +55,63 @@ python3 relay_phase_trials.py Krita "$title" "$out" qt-tablet-evidence/plan.json
 For the separate matched replay, restore and verify a blank starting state, then use `matched.json` without `--feedback`. The harness verifies the proximity bracket before sending a new click; if the held feature is missing, it releases and leaves without guessing. Save the verified disposable document with its ordinary UI Save after collecting the screenshots, then copy the PPM before further input.
 
 [Evidence](qt-tablet-evidence/): Qt witness and Krita QPA logs, dispatch/ingress/A receipts, held proxy/direct frames and three saved PPMs compressed losslessly.
+
+## Follow-up: held dwell on fresh documents
+
+The first comparison did not isolate dwell from document history and the
+continuation. For the follow-up, each arm starts in a fresh Krita process and
+disposable profile with a new blank 900×650 PPM and no Undo. Keep the registered
+synthetic device, pressure, brush, virtual 1 pt edge, A fixture and
+[fixed plan](tablet-dwell-evidence/plan.json) the same. Stop at the last
+move's position; do not add a feedback branch, extra move or next B click.
+Change only the programmed wait after move index 6 (zero-based, B position
+`475,365`) before capturing that phase and sending release. All other phase
+waits stay at 0.28 s. The two window captures occur before release, so the
+measured event gap is longer than the programmed wait.
+
+```sh
+python3 relay_phase_trials.py "$owner" "$title" "$out" tablet-dwell-evidence/plan.json \
+  --overlap --tablet-trial enter --tablet-log "$receiver_log" \
+  --identity "$pid" "$wid" "$display" --held-dwell 6 "$seconds"
+```
+
+Use one fresh verified profile and document per run, in short–long–long–short
+order. Wait for the matching accessibility window to settle before placement
+and confirm the exact PID/window/display again after placement. Save through
+the verified process's normal File → Save command after leaving proximity and
+collecting the frames.
+
+| Programmed wait | Measured last move → release (PID tap) | Receiver | Saved result |
+|---|---|---|---|
+| 0.28 s (`s1`, `s2`) | 445.9, 441.8 ms | Each: 7/7 coordinate carriers; Cocoa logged 1 tablet down, 4 moves and 1 up between the two proximity lines | Starting dab only, 372 pixels with red <250 |
+| 0.75 s (`l1`, `l2`) | 900.7, 910.6 ms | Same coordinates, pressure, phase sequence and Cocoa route | Starting dab only, 372 pixels with red <250 |
+
+No dwell-dependent difference was detected at the sampled phases. In both
+conditions the first move (index 3) already had a moving brush outline but no
+trailing mark; the dab stayed in place through release. The direct capture's
+thresholded canvas crop (x=250, y=304, 245×92; grayscale <220) matched across
+all four runs at each phase from down through up. The proxy showed the same
+held dab/outline; the whole-window images are not asserted to match. All four
+saved PPMs were byte-identical, including the pixel payload of the previous
+adaptive dab-only run. The former matched replay's gray line therefore
+cannot be attributed to the shorter wait alone in this fixed-plan setup.
+The first missing effect is stroke extension after Cocoa's logged tablet
+dispatch, not a missing coordinate carrier or a proxy-only failure. Krita
+brush handling and internal focus were not instrumented.
+
+In all four runs, the cover was 1065×650 pt over the 1066×650 pt target on
+display 2 (1×), with no physical-display intersection. The cursor stayed
+outside B and the shared left button stayed released at relay posts. A's 15
+local receipt tuples matched across runs, including release and next click;
+this is not an OS-key-window or a physical input continuity test.
+
+The optional same-Krita, two-window `FocusOut` test with pre-press pen moves
+at 470/870 ms was not run. The dwell here follows a **pressed** move and
+precedes release, not a second pre-press move. These results do not test
+CanvasSwitcher's threshold or establish whether internal focus changed,
+whether an OS key window changed, or whether a Krita A window's selection
+and next action were preserved.
+
+[Follow-up evidence](tablet-dwell-evidence/) contains the phase plan,
+direct first-move and held captures, held proxy captures, timing and identity
+traces, QPA logs and losslessly compressed saved PPMs.
