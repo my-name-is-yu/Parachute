@@ -17,6 +17,15 @@ const log = (event, data = {}) => {
 };
 const keyProbe = new URLSearchParams(location.search).get('keyProbe');
 const semanticProbe = new URLSearchParams(location.search).get('semanticProbe');
+if (new URLSearchParams(location.search).has('popupProbe')) {
+  const label = document.createElement('label');
+  label.textContent = 'Probe choice ';
+  const select = document.createElement('select');
+  for (const choice of ['Alpha', 'Beta']) select.add(new Option(choice));
+  label.append(select);
+  document.body.append(label);
+  select.addEventListener('change', () => log('popup-change', {selected: select.value}));
+}
 if (semanticProbe && /^[a-f0-9]+$/.test(semanticProbe)) {
   document.title = `Universal Semantic ${semanticProbe}`;
   document.querySelector('#count').innerHTML = '<span>Count</span>';

@@ -219,3 +219,30 @@ Accuracy: **3/3 scorable trials across 2 apps**. All three predicted continuity;
 | VS Code, `open -g` local file | 0 | 70/70 | No foreground change |
 
 Both Chrome launcher arms showed the unique page title in an existing window; neither VS Code arm showed a matching document title. IDs were measured after the typing interval, not a census of off-screen windows. No Dock or Services trigger was run. Evidence: `.work/capture-presentation-final*`.
+
+## Two-direction prediction and capture avoidance
+
+| Previously untouched app | Prediction | Independent effect | Foreground typing | Score |
+|---|---|---|---:|---|
+| Grapher | Geometry preserves routing | Exact AXPosition readback | 70/70 | TN |
+| Font Book | Geometry preserves routing | Exact AXPosition readback | 70/70 | TN |
+| Grapher | Opening its Dock menu captures typing | 9 AX menu children; no selected command | 51/70 | TP |
+| Font Book | Opening its Dock menu captures typing | 9 AX menu children; no selected command | 52/70 | TP |
+
+Interference precision **2/2**, recall **2/2** (TP 2, TN 2, FP 0, FN 0), with two unscorable in-app `AXShowMenu` arms: both returned 0 but neither produced an independently verified menu. Both committed 70/70; the Grapher attempt did record a human key resignation. The scorable positive arms share the same Dock implementation, so this is not a generalization to unrelated popup implementations. In both Dock-only arms the missing serials were addressed to DockHelper at annotated session, with no foreground PID change. Raw traces: `.work/prediction2-final*`; the bounded repeat reproduced the scores (`.work/prediction2-bounded*`).
+
+Closed-popup probes tested Safari's HTML select and Grapher's menu button. Neither exposed writable `AXValue`/`AXSelectedChildren` or a reachable, pressable closed option. All six capability-gated requests sent no mutation and preserved 70/70 commits; Safari stayed at Alpha and emitted no change event. Grapher's separate closed application-menu New Equation command did add a row (1 → 2), with 70/70 commits, no human key loss and no target activation. The Safari direct New Window repeat refused on ambiguous window geometry; the prior successful direct-menu run is separate. No closed-popup type-ahead was sent because it would borrow key routing. Raw traces: `.work/popup2*`.
+
+### Dock and Services window creation
+
+| Receiver | Dock menu → New Window | Original | Missing while posted | Gated after foreground change |
+|---|---|---:|---:|---:|
+| Chrome | One new normal window; took foreground | 16 | 11 | 43 |
+| VS Code | One new normal window; took foreground | 14 | 2 | 54 |
+| Safari | One new normal window; took foreground | 17 | 2 | 51 |
+
+All 15 missing posted serials were addressed to DockHelper at annotated session. AX access to a Dock command is not menu-free and does not force an inactive receiver presentation path. Services was an eligibility test, not a dispatch: Chrome and VS Code declared no `NSServices` in their bundles; Safari declared search and Reading List, neither a New Window service. No matching creation command appeared in the inspected Services lists (Chrome's AX Services subtree was not resolved), so no unrelated service was invoked. Raw traces: `.work/dock2*`.
+
+### Stock TextMate launch boundary (SIP enabled)
+
+An ad-hoc non-hardened owned control loaded the inert dylib and emitted its constructor marker. Two fresh direct launches of the unmodified installed TextMate executable (baseline and `DYLD_INSERT_LIBRARIES` set only for the child) both stayed alive for two seconds and exited 0 on termination; neither emitted the marker. The target has hardened runtime, `disable-library-validation=true`, `get-task-allow=false`, and no `allow-dyld-environment-variables` entitlement. Thus the tested launch route did not load the module despite the library-validation exception. This is a stock-app contrast to Devin ③'s owned loader controls, not evidence of exactly where dyld filtered the request. No getter interposition, attach, re-signing, input-source change, or system-policy change was performed. A launch-time route requires a new process and a receiver that permits the environment and library; an explicit plugin would instead need a host contract granting access to the consuming layer.
