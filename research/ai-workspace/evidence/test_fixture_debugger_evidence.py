@@ -4,6 +4,21 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_installed_relaunch_layout_and_idle_heartbeats(self):
+        layout, *idle = (json.loads(line) for line in Path(__file__).with_name(
+            "chrome-engine-relaunch.jsonl").read_text().splitlines())
+        self.assertNotEqual(layout["pidBefore"], layout["pidAfter"])
+        self.assertTrue(layout["restoreLastSession"] and layout["silentDebuggerExtensionAPI"])
+        self.assertTrue(layout["appReportedRestored"])
+        self.assertEqual(layout["after"], layout["before"])
+        self.assertEqual(layout["fixtureTabsAfter"], layout["fixtureTabsBefore"])
+        self.assertEqual(len(idle), 2)
+        for trial in idle:
+            self.assertGreater(trial["seconds"], 300)
+            self.assertEqual(trial["successfulPollReadbacks"], 32)
+            self.assertEqual(trial["registeredDuringIdle"], 0)
+            self.assertEqual(trial["postIdleTitle"], "Parachute Debugger B")
+
     def test_installed_relay_download_race_and_timing(self):
         relay, race, timing = (json.loads(line) for line in Path(__file__).with_name(
             "chrome-engine-installed.jsonl").read_text().splitlines())

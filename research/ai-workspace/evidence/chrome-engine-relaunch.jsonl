@@ -1,0 +1,3 @@
+{"trial":"layout","before":{"A":[96,110,736,650],"B":[808,111,1448,651]},"after":{"A":[96,110,736,650],"B":[808,111,1448,651]},"fixtureTabsBefore":["A","B"],"fixtureTabsAfter":["A","B"],"pidBefore":2091,"pidAfter":2317,"restoreLastSession":true,"silentDebuggerExtensionAPI":true,"appReportedRestored":true}
+{"trial":"idle-1","seconds":310.19,"successfulPollReadbacks":32,"registeredDuringIdle":0,"postIdleWindow":616,"postIdleTitle":"Parachute Debugger B"}
+{"trial":"idle-2","seconds":310.38,"successfulPollReadbacks":32,"registeredDuringIdle":0,"postIdleWindow":616,"postIdleTitle":"Parachute Debugger B"}

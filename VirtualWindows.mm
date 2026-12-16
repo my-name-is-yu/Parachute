@@ -14,6 +14,41 @@ static NSString *scriptString(NSString *value) {
     return [NSString stringWithFormat:@"\"%@\"", [value stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""]];
 }
 
+static NSAppleEventDescriptor *chromeScript(NSString *body) {
+    NSString *source = [NSString stringWithFormat:
+        @"with timeout of 2 seconds\ntell application id \"%@\"\n%@\nend tell\nend timeout", ChromeBundle, body];
+    return [[[NSAppleScript alloc] initWithSource:source] executeAndReturnError:nil];
+}
+
+static NSDictionary<NSArray *, NSArray *> *chromeLayout(void) {
+    NSAppleEventDescriptor *layout = chromeScript(
+        @"set rows to {}\nrepeat with w in windows\n"
+         "if mode of w is not \"normal\" then error \"Private windows cannot be restored.\"\n"
+         "set end of rows to {id of w, given name of w, URL of every tab of w, bounds of w as list}\n"
+         "end repeat\nreturn rows");
+    if (!layout) return nil;
+    NSMutableDictionary *windows = [NSMutableDictionary dictionary];
+    for (NSInteger i = 1; i <= layout.numberOfItems; ++i) {
+        NSAppleEventDescriptor *row = [layout descriptorAtIndex:i];
+        NSString *identifier = [row descriptorAtIndex:1].stringValue;
+        NSAppleEventDescriptor *urls = [row descriptorAtIndex:3];
+        NSAppleEventDescriptor *bounds = [row descriptorAtIndex:4];
+        if (!identifier.length || !urls.numberOfItems || bounds.numberOfItems != 4) return nil;
+        NSMutableArray *key = [NSMutableArray arrayWithObject:[row descriptorAtIndex:2].stringValue ?: @""];
+        for (NSInteger j = 1; j <= urls.numberOfItems; ++j)
+            [key addObject:[urls descriptorAtIndex:j].stringValue ?: @""];
+        if (windows[key]) return nil;
+        NSMutableArray *frame = [NSMutableArray array];
+        for (NSInteger j = 1; j <= 4; ++j) {
+            NSAppleEventDescriptor *coordinate = [[bounds descriptorAtIndex:j] coerceToDescriptorType:typeSInt32];
+            if (!coordinate) return nil;
+            [frame addObject:@(coordinate.int32Value)];
+        }
+        windows[[key copy]] = @[identifier, frame];
+    }
+    return windows;
+}
+
 static void displayReconfigured(CGDirectDisplayID display, CGDisplayChangeSummaryFlags flags, void *) {
     if (flags & kCGDisplayBeginConfigurationFlag) return;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -174,6 +209,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     BOOL _observingDisplays;
     ChromeRelay *_chromeRelay;
     NSMutableSet<ParkedWindow *> *_chromeTargets;
+    BOOL _chromeRelaunching;
 }
 
 - (instancetype)initWithDisplayFactory:(NSObject *(^)(CGDirectDisplayID *))factory
@@ -446,33 +482,84 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     _status = nil;
 }
 
-- (void)launchChromeForRelay:(NSURL *)chrome attempts:(NSUInteger)attempts {
-    if (!_chromeRelay) return;
+- (void)restoreChromeLayout:(NSDictionary<NSArray *, NSArray *> *)saved
+                        pid:(pid_t)pid attempts:(NSUInteger)attempts applied:(BOOL)applied {
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    NSDictionary *current = [app.bundleIdentifier isEqualToString:ChromeBundle] && !app.terminated
+        ? chromeLayout() : nil;
+    if (current && current.count == saved.count) {
+        NSMutableString *changes = [NSMutableString string];
+        BOOL matched = YES;
+        for (NSArray *key in saved) {
+            NSArray *match = current[key];
+            if (!match) { matched = NO; break; }
+            NSArray *frame = saved[key][1];
+            if (![frame isEqual:match[1]])
+                [changes appendFormat:@"set bounds of window id %@ to {%@, %@, %@, %@}\n",
+                    scriptString(match[0]), frame[0], frame[1], frame[2], frame[3]];
+        }
+        if (matched && !changes.length) {
+            _chromeRelaunching = NO;
+            _status = @"Chrome window layout restored";
+            return;
+        }
+        if (matched && !applied && attempts) {
+            chromeScript(changes);
+            applied = YES;
+            attempts = MIN(attempts, 4);
+        }
+    }
+    if (!attempts || !app || app.terminated) {
+        _chromeRelaunching = NO;
+        _status = @"Could not verify the restored Chrome window layout";
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        [self restoreChromeLayout:saved pid:pid attempts:attempts-1 applied:applied];
+    });
+}
+
+- (void)launchChromeForRelay:(NSURL *)chrome layout:(NSDictionary *)layout attempts:(NSUInteger)attempts {
+    if (!_chromeRelay) {
+        _chromeRelaunching = NO;
+        return;
+    }
     if ([NSRunningApplication runningApplicationsWithBundleIdentifier:ChromeBundle].count) {
         if (!attempts) {
+            _chromeRelaunching = NO;
             _status = @"Chrome did not quit; no relaunch performed";
             return;
         }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-            [self launchChromeForRelay:chrome attempts:attempts-1];
+            [self launchChromeForRelay:chrome layout:layout attempts:attempts-1];
         });
         return;
     }
     NSWorkspaceOpenConfiguration *configuration = NSWorkspaceOpenConfiguration.configuration;
-    configuration.arguments = @[@"--restore-last-session", @"--silent-debugger-extension-api", @"chrome://extensions/"];
+    configuration.arguments = @[@"--restore-last-session", @"--silent-debugger-extension-api"];
     [NSWorkspace.sharedWorkspace openApplicationAtURL:chrome configuration:configuration
-        completionHandler:^(NSRunningApplication *, NSError *error) {
-            if (error) dispatch_async(dispatch_get_main_queue(), ^{ self->_status = @"Chrome relaunch failed"; });
+        completionHandler:^(NSRunningApplication *app, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (error || !app) {
+                    self->_chromeRelaunching = NO;
+                    self->_status = @"Chrome relaunch failed";
+                } else if (layout.count) {
+                    [self restoreChromeLayout:layout pid:app.processIdentifier attempts:30 applied:NO];
+                } else {
+                    self->_chromeRelaunching = NO;
+                }
+            });
         }];
 }
 
 - (void)setUpChromeRelay:(id)sender {
+    if (_chromeRelaunching) return;
     NSURL *extension = [NSBundle.mainBundle URLForResource:@"ChromeEngine" withExtension:nil];
     NSURL *chrome = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:ChromeBundle];
     if (!extension || !chrome) { _status = @"Chrome or the bundled extension was not found"; return; }
     NSAlert *alert = [NSAlert new];
     alert.messageText = @"Enable experimental Chrome Relay?";
-    alert.informativeText = @"Use a test profile with no sensitive tabs. Relaunch quits Chrome normally, restores the previous session, and disables debugger warnings for extensions in that Chrome process. Finder reveals the bundled ChromeEngine folder. In chrome://extensions, enable Developer mode and Load unpacked; select that folder. Then copy the pairing from Parachute, paste it in the extension options, and register a parked Chrome window from its submenu.";
+    alert.informativeText = @"Use a test profile with no sensitive tabs. Relaunch quits Chrome normally, restores the previous session, and disables debugger warnings for extensions in that Chrome process. Allow Automation access to Chrome to save and restore window frames. Finder reveals the bundled ChromeEngine folder. Open chrome://extensions, enable Developer mode and Load unpacked; select that folder. Then copy the pairing from Parachute, paste it in the extension options, and register a parked Chrome window from its submenu.";
     [alert addButtonWithTitle:@"Enable & Relaunch Chrome"];
     [alert addButtonWithTitle:@"Enable (Chrome Already Configured)"];
     [alert addButtonWithTitle:@"Cancel"];
@@ -483,14 +570,23 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
         _status = @"Restore parked windows before relaunching Chrome";
         return;
     }
+    NSArray<NSRunningApplication *> *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:ChromeBundle];
+    NSDictionary *layout = nil;
+    if (response == NSAlertFirstButtonReturn && apps.count) {
+        if (apps.count == 1) layout = chromeLayout();
+        if (!layout) {
+            _status = @"Could not save a unique Chrome window layout; no relaunch performed";
+            return;
+        }
+    }
     __weak VirtualWindows *weakSelf = self;
     _chromeRelay = [[ChromeRelay alloc] initWithTargets:^NSArray *{ return [weakSelf chromeTargets] ?: @[]; }];
     if (!_chromeRelay) { _status = @"Could not start Chrome Relay"; return; }
     [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[extension]];
     if (response == NSAlertFirstButtonReturn) {
-        for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:ChromeBundle])
-            [app terminate];
-        [self launchChromeForRelay:chrome attempts:60];
+        _chromeRelaunching = YES;
+        [apps.firstObject terminate];
+        [self launchChromeForRelay:chrome layout:layout attempts:60];
     }
 }
 
@@ -588,7 +684,8 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 
 - (void)showPicker:(id)sender {
     (void)sender;
-    if (![NSApp setActivationPolicy:NSApplicationActivationPolicyRegular]) return;
+    if (NSApp.activationPolicy != NSApplicationActivationPolicyRegular &&
+        ![NSApp setActivationPolicy:NSApplicationActivationPolicyRegular]) return;
     NSApp.delegate = self;
     if (!_picker) {
         _picker = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 460, 124)
