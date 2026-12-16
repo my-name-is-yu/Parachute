@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Parachute Human Input Fixture</title>
+<style>
+  body { margin: 0; background: #fafafa; color: #161616; }
+  #marker { position: absolute; left: 40px; top: 50px; width: 28px; height: 28px; background: #174fff; }
+  #text { position: absolute; left: 80px; top: 130px; font: 32px sans-serif; white-space: nowrap; cursor: text; }
+  #text:hover { color: #243c70; }
+  #recover { position: absolute; left: 80px; top: 245px; width: 120px; height: 34px; }
+</style>
+<div id="marker" aria-hidden="true"></div>
+<div id="text">前置き｜青い空に白い雲が流れる｜後書き</div>
+<button id="recover">Recovery check</button>
+<script>
+  const line = document.querySelector("#text");
+  const marker = document.querySelector("#marker");
+  const button = document.querySelector("#recover");
+  let serial = 0;
+  const selection = () => {
+    const s = getSelection();
+    return {text: String(s), anchor: s.anchorOffset, focus: s.focusOffset,
+      inLine: s.anchorNode === line.firstChild && s.focusNode === line.firstChild};
+  };
+  function report(kind, data = {}) {
+    fetch("/observe", {method:"POST", body:JSON.stringify({kind, serial: ++serial,
+      browserMs: performance.now(), focused: document.hasFocus(), hovered: line.matches(":hover"), ...data}),
+      keepalive:true}).catch(() => {});
+  }
+  function edge(offset, end) {
+    const range = document.createRange();
+    range.setStart(line.firstChild, offset);
+    range.setEnd(line.firstChild, offset + 1);
+    const box = range.getBoundingClientRect();
+    return [end ? box.right - 2 : box.left + 2, (box.top + box.bottom) / 2];
+  }
+  function center(element) {
+    const box = element.getBoundingClientRect();
+    return [box.left + box.width / 2, box.top + box.height / 2];
+  }
+  [
+    "mousedown", "mouseup", "mousemove", "mouseover", "mouseout", "mouseleave",
+    "pointerdown", "pointerup", "pointercancel", "lostpointercapture"
+  ].forEach(kind => document.addEventListener(kind, e => report(kind, {
+    point:[e.clientX,e.clientY], buttons:e.buttons, target:e.target.id || e.target.nodeName, trusted:e.isTrusted,
+    ...selection()
+  }), true));
+  for (const kind of ["focus", "blur"]) window.addEventListener(kind, () => report(kind, selection()));
+  button.addEventListener("click", () => report("recovery-click"));
+  document.addEventListener("selectionchange", () => {
+    const value = selection();
+    if (value.inLine && value.text && !marker.dataset.changed) {
+      marker.dataset.changed = "1";
+      marker.style.background = "#ff24b0";
+      requestAnimationFrame(() => report("selection-raf", value));
+    }
+    report("selection", value);
+  });
+  window.addEventListener("load", () => {
+    report("ready", {start:edge(4,false), end:edge(14,true), marker:center(marker), recovery:center(button),
+      viewport:[innerWidth,innerHeight], outer:[outerWidth,outerHeight], scale:devicePixelRatio});
+  });
+  setInterval(() => report("sample", selection()), 100);
+</script>

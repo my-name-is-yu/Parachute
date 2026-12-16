@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+import argparse
+import collections
+import functools
+import http.server
+import json
+import math
+import os
+from pathlib import Path
+import queue
+import signal
+import statistics
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.request
+
+HERE = Path(__file__).resolve().parent
+WORK = HERE / ".work"
+CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+EXPECTED = "青い空に白い雲が流れる"
+MODES = ("native", "pid", "sky", "rewrite", "alternative", "cdp")
+
+
+def build_binary(source, output, frameworks):
+    command = ["xcrun", "clang++", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Wno-unused-parameter",
+               str(source)]
+    for framework in frameworks:
+        command.extend(("-framework", framework))
+    subprocess.run([*command, "-o", str(output)], check=True)
+
+
+class Page(http.server.BaseHTTPRequestHandler):
+    def __init__(self, *args, rows, **kwargs):
+        self.rows = rows
+        super().__init__(*args, **kwargs)
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path != "/":
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+        self.wfile.write((HERE / "fixture.html").read_bytes())
+
+    def do_POST(self):
+        if self.path != "/observe":
+            self.send_error(404)
+            return
+        size = int(self.headers.get("Content-Length", "0"))
+        if not 0 < size < 8192:
+            self.send_error(400)
+            return
+        row = json.loads(self.rfile.read(size))
+        self.rows.append({"stage": "dom", "receiveNs": time.clock_gettime_ns(time.CLOCK_UPTIME_RAW), **row})
+        self.send_response(204)
+        self.end_headers()
+
+
+def start_reading(proc):
+    rows = queue.Queue()
+
+    def read():
+        try:
+            for line in proc.stdout:
+                rows.put(json.loads(line))
+        finally:
+            rows.put(None)
+
+    threading.Thread(target=read, daemon=True).start()
+    return rows
+
+
+def stop(proc, tree=False):
+    if proc is not None and proc.poll() is None:
+        if tree:
+            os.killpg(proc.pid, signal.SIGTERM)
+        else:
+            proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            if tree:
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+            proc.wait(timeout=2)
+
+
+def only(rows, stage, kind):
+    return [row for row in rows if row["stage"] == stage and row["kind"] == kind]
+
+
+def summarize(mode, rows, status):
+    before = only(rows, "probe", "setup")
+    events = only(rows, "probe", "human")
+    sent = {"moved": [], "dragged": [], "mousedown": [], "mouseup": []}
+    for entry in events:
+        sent[{5: "moved", 6: "dragged", 1: "mousedown", 2: "mouseup"}[entry["type"]]].append(entry)
+    dom = sorted((row for row in rows if row["stage"] == "dom"), key=lambda row: row["serial"])
+    restores = only(rows, "probe", "restored")
+    if restores:
+        dom = [row for row in dom if row["receiveNs"] < restores[0]["ns"]]
+    final_drag = [row for row in dom if row["kind"] == "sample" and "text" in row]
+    final = final_drag[-1] if final_drag else {}
+    counts = collections.Counter(row["kind"] for row in dom if row["kind"] not in ("sample", "ready"))
+    motions = [x for x in dom if x["kind"] == "mousemove"]
+    active = {"moved": motions, "dragged": motions, "mousedown": [x for x in dom if x["kind"] == "mousedown"],
+              "mouseup": [x for x in dom if x["kind"] == "mouseup"]}
+    errors = []
+    missing = 0
+    extras = 0
+    dragButtonsWrong = 0
+    for kind, wanted in sent.items():
+        received = active[kind]
+        for event in wanted:
+            if not received:
+                missing += 1
+                continue
+            distance, index = min((math.dist(event["client"], value["point"]), i)
+                                  for i, value in enumerate(received))
+            if kind in ("moved", "dragged") and distance > 6:
+                missing += 1
+            else:
+                errors.append(distance)
+                if kind == "dragged" and received[index]["buttons"] != 1:
+                    dragButtonsWrong += 1
+                received.pop(index)
+        if kind != "moved":
+            extras += len(received)
+    overlaps = only(rows, "probe", "overlap")
+    clicks = only(rows, "probe", "ai-click")
+    leaks = 0
+    for event in events:
+        if mode not in ("pid", "sky", "rewrite", "cdp") or not before:
+            continue
+        prior = [row for row in overlaps if row["ns"] < event["ns"]]
+        expected = prior[-1]["target"] if prior else before[0]["ai"]
+        leaks += math.dist(expected, event["system"]) > 1
+    overlay_errors = [math.dist(row["overlay"], row["point"]) for row in events if row["overlay"] is not None]
+    focus = all(row["front"] for row in events + overlaps) and final.get("focused") is True and not counts["blur"]
+    exact = (final.get("text"), final.get("anchor"), final.get("focus"), final.get("inLine")) == (EXPECTED, 4, 15, True)
+    calibrated = bool(before and before[0]["markerCalibrated"])
+    frames = only(rows, "probe", "frame-changed")
+    latency = ((frames[0]["ns"] - sent["dragged"][0]["sendNs"]) / 1e6
+               if calibrated and frames and sent["dragged"] else None)
+    resource = only(rows, "runner", "resources")
+    recovery = only(rows, "probe", "recovery")
+    acquired = [row for row in dom if row["kind"] == "selection" and row["inLine"] and row["text"]]
+    releases = [row for row in dom if row["kind"] == "mouseup"]
+    actual_overlap = sum(bool(acquired and acquired[0]["receiveNs"] < click["ns"] and
+                              not any(up["receiveNs"] < click["ns"] for up in releases)) for click in clicks)
+    return {"stage": "runner", "kind": "summary", "status": status, "mode": mode, "exactSelection": exact,
+            "selection": {k: final.get(k) for k in ("text", "anchor", "focus", "inLine", "hovered")},
+            "focusPreserved": focus, "humanPosted": len(events), "humanMissing": missing,
+            "extraMouseCallbacks": extras, "dragButtonsWrong": dragButtonsWrong,
+            "maxPointErrorPt": max(errors, default=None), "domCounts": dict(counts),
+            "aiClicks": len(clicks), "aiWhileHumanHeld": len([r for r in overlaps if r["humanHeld"]]),
+            "aiDuringObservedSelection": actual_overlap,
+            "aiAimMaxPt": max((math.dist(x["system"], x["target"]) for x in overlaps if mode != "alternative"),
+                             default=None),
+            "nativeCursorMaxPt": max((math.dist(x["system"], x["point"]) for x in events
+                                      if mode in ("native", "hold", "alternative")), default=None),
+            "humanGlobalHeldSamples": sum(row["globalHeld"] for row in events),
+            "systemLeaks": leaks, "overlayMaxPointErrorPt": max(overlay_errors, default=None),
+            "markerCalibrated": calibrated, "firstSelectionCaptureMs": latency,
+            "probeCpuPct": statistics.median([r["cpuPct"] for r in resource]) if resource else None,
+            "probeRssKiB": max((r["rssKiB"] for r in resource), default=None),
+            "normalRestore": bool(restores and restores[0]["status"] == 0 and
+                                  math.dist(restores[0]["system"], restores[0]["initial"]) <= 1),
+            "forcedRecoveryVerified": bool(recovery and recovery[0]["cleared"] and recovery[0]["afterClickReleased"]
+                                           and recovery[0]["restoreStatus"] == 0
+                                           and math.dist(recovery[0]["actual"], recovery[0]["expected"]) <= 1
+                                           and counts["recovery-click"] == 1)}
+
+
+def resource(pid):
+    sample = subprocess.run(["ps", "-p", str(pid), "-o", "%cpu=,rss="],
+                            capture_output=True, text=True, timeout=1)
+    if sample.returncode == 0 and sample.stdout.strip():
+        cpu, rss = sample.stdout.split()
+        return {"stage": "runner", "kind": "resources", "cpuPct": float(cpu), "rssKiB": int(rss)}
+    return None
+
+
+def open_cdp(profile, page_url):
+    port_file = Path(profile) / "DevToolsActivePort"
+    if not port_file.is_file():
+        raise RuntimeError("Disposable Chrome did not expose its CDP port")
+    port = int(port_file.read_text().splitlines()[0])
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as response:
+        targets = [row for row in json.load(response) if row.get("url") == page_url]
+    if len(targets) != 1:
+        raise RuntimeError("Could not identify the sole disposable fixture tab")
+    driver = subprocess.Popen(["node", str(HERE / "cdp.mjs"), targets[0]["webSocketDebuggerUrl"]],
+                              text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    messages = start_reading(driver)
+    try:
+        if messages.get(timeout=3) != {"ready": True}:
+            raise RuntimeError("Chrome rejected the CDP connection")
+    except BaseException:
+        stop(driver)
+        raise
+    return driver, messages
+
+
+def trial(mode, display, ordinal, output, snapshot):
+    dom = []
+    probe_rows = []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Page, rows=dom))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    proc = None
+    driver = None
+    status = None
+    setup = None
+    chrome = None
+    with tempfile.TemporaryDirectory(prefix="chrome-", dir=WORK) as profile, output.open("a") as log:
+        def record(row):
+            probe_rows.append(row)
+            log.write(json.dumps({"trial": ordinal, "mode": mode, **row}, ensure_ascii=False) + "\n")
+            log.flush()
+
+        def recover():
+            if not setup:
+                return
+            record({"stage": "runner", "kind": "watchdog-recover"})
+            config.update(mode="recover", window=setup["chromeWindow"], initial=setup["initial"])
+            settings.write_text(json.dumps(config))
+            recovery = subprocess.run([str(WORK / "probe"), str(settings)], stdout=subprocess.PIPE,
+                                      text=True, timeout=8)
+            for line in recovery.stdout.splitlines():
+                record({"stage": "probe", **json.loads(line)})
+            record({"stage": "runner", "kind": "recovery-exit", "code": recovery.returncode})
+            time.sleep(.30)
+
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/"
+            extra = ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"] if mode == "cdp" else []
+            with (WORK / "chrome.log").open("ab") as diagnostic:
+                chrome = subprocess.Popen([str(CHROME), f"--user-data-dir={profile}", "--no-first-run",
+                    "--no-default-browser-check", "--disable-sync", "--disable-background-networking",
+                    "--disable-extensions", "--window-size=920,520", "--window-position=210,220", *extra, f"--app={url}"],
+                    stdout=diagnostic, stderr=diagnostic, start_new_session=True)
+            ready = None
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline and chrome.poll() is None:
+                ready = next((row for row in dom if row["kind"] == "ready"), None)
+                if ready:
+                    break
+                time.sleep(.1)
+            if not ready:
+                raise RuntimeError("Chrome fixture did not load")
+            if mode == "cdp":
+                driver, messages = open_cdp(profile, url)
+            config = {"mode": mode, "pid": chrome.pid, "display": display, "page": ready}
+            if snapshot:
+                config["snapshot"] = str(snapshot.resolve())
+            settings = Path(profile) / "probe.json"
+            settings.write_text(json.dumps(config))
+            proc = subprocess.Popen([str(WORK / "probe"), str(settings)], text=True, stdout=subprocess.PIPE,
+                                    stdin=subprocess.PIPE if driver else subprocess.DEVNULL)
+            reader = start_reading(proc)
+            deadline = time.monotonic() + 16
+            while True:
+                row = reader.get(timeout=max(.001, deadline - time.monotonic()))
+                if row is None:
+                    status = proc.wait(timeout=1)
+                    if status != 0 and setup and not only(probe_rows, "probe", "restored"):
+                        recover()
+                    break
+                record({"stage": "probe", **row})
+                if row["kind"] == "cdp-command":
+                    driver.stdin.write(json.dumps(row) + "\n")
+                    driver.stdin.flush()
+                    reply = messages.get(timeout=1)
+                    record({"stage": "runner", "kind": "cdp-reply", "reply": reply})
+                    proc.stdin.write("+" if reply and "result" in reply else "-")
+                    proc.stdin.flush()
+                if row["kind"] == "setup":
+                    setup = row
+                if (row["kind"] == "human" and row["seq"] in (3, 7, 10)) or row["kind"] == "overlap":
+                    point = resource(proc.pid)
+                    if point:
+                        record(point)
+                if row["kind"] == "held-barrier":
+                    proc.kill()
+                    status = proc.wait(timeout=2)
+                    recover()
+                    break
+            time.sleep(.28)
+        except (KeyboardInterrupt, queue.Empty, subprocess.TimeoutExpired):
+            stop(proc)
+            if proc and setup and not only(probe_rows, "probe", "restored"):
+                recover()
+            raise
+        finally:
+            stop(proc)
+            stop(driver)
+            stop(chrome, tree=True)
+            server.shutdown()
+            server.server_close()
+            for row in sorted(dom, key=lambda row: row["serial"]):
+                record(row)
+            result = summarize(mode, probe_rows, status)
+            record(result)
+            print(json.dumps({"trial": ordinal, **result}, ensure_ascii=False), flush=True)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run only in an isolated, unlocked research VM; keep physical input idle.")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--modes", nargs="+", choices=(*MODES, "hold"), default=[*MODES, "hold"])
+    parser.add_argument("--snapshot", type=Path)
+    args = parser.parse_args()
+    if args.output.exists() or not args.output.parent.is_dir() or not 1 <= args.runs <= 5:
+        parser.error("use a fresh output path in an existing directory and 1–5 repetitions")
+    if not CHROME.is_file():
+        parser.error(f"Chrome is not installed at {CHROME}")
+    if args.snapshot and (args.snapshot.exists() or not args.snapshot.parent.is_dir() or
+                          args.runs != 1 or args.modes != ["cdp"]):
+        parser.error("--snapshot requires a fresh path and --runs 1 --modes cdp")
+    if "cdp" in args.modes:
+        subprocess.run(["node", "-e", "if (typeof WebSocket !== 'function') process.exit(1)"], check=True)
+    WORK.mkdir(exist_ok=True)
+    build_binary(HERE / "Probe.mm", WORK / "probe", ["AppKit", "ScreenCaptureKit", "CoreMedia", "CoreVideo"])
+    build_binary(HERE.parent / "concurrent-window-control" / "VirtualDisplay.mm", WORK / "display", ["AppKit"])
+    display = subprocess.Popen([str(WORK / "display"), "--persistent"], text=True, stdout=subprocess.PIPE)
+    summaries = []
+    try:
+        info = start_reading(display).get(timeout=6)
+        if not info or info.get("kind") != "virtual":
+            raise RuntimeError("Virtual display was not created")
+        for round_index in range(args.runs):
+            for mode in args.modes:
+                if mode != "hold":
+                    summaries.append(trial(mode, info["did"], round_index + 1, args.output, args.snapshot))
+        if "hold" in args.modes:
+            summaries.append(trial("hold", info["did"], 1, args.output, None))
+    finally:
+        stop(display)
+    def expected(row):
+        mode = row["mode"]
+        if mode == "hold":
+            return row["forcedRecoveryVerified"]
+        if row["status"] != 0 or not row["normalRestore"]:
+            return False
+        if mode in ("native", "cdp") and not (row["exactSelection"] and row["focusPreserved"]
+                                             and not row["humanMissing"] and not row["dragButtonsWrong"]):
+            return False
+        return mode != "cdp" or (row["aiDuringObservedSelection"] == row["aiClicks"] == 3
+                                 and not row["systemLeaks"] and row["selection"]["hovered"])
+    if not all(map(expected, summaries)) or (args.snapshot and not args.snapshot.is_file()):
+        raise SystemExit("A setup, native-baseline, or recovery gate failed; inspect JSONL")
+
+
+if __name__ == "__main__":
+    main()

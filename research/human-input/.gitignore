@@ -1,0 +1,5 @@
+.work/*
+!.work/*.png
+!.work/*.jsonl
+!.work/*.log
+.work/chrome.log
