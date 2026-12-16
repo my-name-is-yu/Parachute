@@ -1,4 +1,5 @@
 importScripts("workspace-router.js");
+importScripts("transplant.js");
 
 let session;
 
@@ -102,7 +103,7 @@ async function poll(current) {
     const signal = AbortSignal.timeout(1000);
     const response = await fetch(current.url + "/poll", {
       method:"POST", headers:{Authorization:"Bearer " + current.token},
-      body:JSON.stringify({generation:current.generation, results:current.results}),
+      body:JSON.stringify({generation:current.generation, results:current.results, placementResult:current.placementResult}),
       signal, redirect:"error", cache:"no-store"
     }).catch(error => {
       if (error !== signal.reason || current !== session || !current.generation || current.pollTimedOut)
@@ -112,7 +113,7 @@ async function poll(current) {
     });
     if (!response) return;
     if (!response.ok) throw new Error("Pairing rejected");
-    const {targets, generation, commands} = await response.json();
+    const {targets, generation, commands, placement} = await response.json();
     if (current !== session) return;
     current.pollTimedOut = false;
     let windows = [];
@@ -137,7 +138,8 @@ async function poll(current) {
     if (current !== session) return;
     const claimed = new Set([...current.windows.values()].map(state => state.windowId));
     const pending = targets.filter(box => box.registration && box.canBind && box.bounds && !current.windows.has(box.window));
-    const matchesByTarget = pending.map(box => windows.filter(window => matches(window, box.bounds)));
+    const matchesByTarget = pending.map(box => windows.filter(window =>
+      (box.chromeWindow === undefined || window.id === box.chromeWindow) && matches(window, box.bounds)));
     for (const [i, box] of pending.entries()) {
       const [window] = matchesByTarget[i];
       if (matchesByTarget[i].length !== 1 || claimed.has(window.id) ||
@@ -160,6 +162,12 @@ async function poll(current) {
         return {id, ok:false, error:String(error).slice(0, 1024)};
       }
     }));
+    current.placementResult = undefined;
+    if (placement && current === session) {
+      const source = [...current.windows.values()].find(state => state.windowId === placement.chromeWindow);
+      if (source) await release(source);
+      current.placementResult = await transplantTabs(placement, () => current === session);
+    }
     if (current === session) current.timer = setTimeout(() => runPoll(current), targets.length ? 120 : 500);
   } catch (error) {
     if (current === session) session = undefined;

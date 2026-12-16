@@ -42,6 +42,9 @@ static BOOL validEvent(NSDictionary *event) {
     NSMutableDictionary<NSString *, NSDictionary *> *_results;
     NSMutableArray<NSString *> *_resultOrder;
     NSTimeInterval _lastPoll;
+    NSDictionary *_placement;
+    void (^_placementCompletion)(NSDictionary *);
+    BOOL _placementSent;
 }
 
 - (instancetype)initWithTargets:(NSArray<NSDictionary *> *(^)(void))targets {
@@ -81,12 +84,36 @@ static BOOL validEvent(NSDictionary *event) {
     [_events removeObjectsAtIndexes:removed];
 }
 
+- (void)finishPlacement:(NSDictionary *)result {
+    auto completion = _placementCompletion;
+    _placementCompletion = nil;
+    _placement = nil;
+    _placementSent = NO;
+    if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(result); });
+}
+
+- (BOOL)transplant:(NSDictionary *)placement completion:(void (^)(NSDictionary *))completion {
+    if (_placement || !_listener || !_lastPoll || NSProcessInfo.processInfo.systemUptime - _lastPoll >= 2) return NO;
+    NSString *identifier = NSUUID.UUID.UUIDString;
+    NSMutableDictionary *job = [placement mutableCopy];
+    job[@"id"] = identifier;
+    _placement = job;
+    _placementCompletion = [completion copy];
+    __weak ChromeRelay *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        ChromeRelay *relay = weakSelf;
+        if (relay && [relay->_placement[@"id"] isEqual:identifier]) [relay finishPlacement:nil];
+    });
+    return YES;
+}
+
 - (void)stop {
     if (_listener) nw_listener_cancel(_listener);
     _listener = nil;
     for (id connection in _connections) nw_connection_cancel(connection);
     [_connections removeAllObjects];
     [_events removeAllObjects];
+    [self finishPlacement:nil];
 }
 
 - (void)dealloc { [self stop]; }
@@ -204,6 +231,10 @@ static BOOL validEvent(NSDictionary *event) {
     NSSet *windows = [NSSet setWithArray:[targets valueForKey:@"window"]];
     if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/poll"]) {
         _lastPoll = NSProcessInfo.processInfo.systemUptime;
+        id placementResult = body[@"placementResult"];
+        if (_placementSent && [body[@"generation"] isEqual:_generation] &&
+            [placementResult isKindOfClass:NSDictionary.class] &&
+            [placementResult[@"id"] isEqual:_placement[@"id"]]) [self finishPlacement:placementResult];
         NSArray *results = body[@"results"];
         if ([body[@"generation"] isEqual:_generation] && [results isKindOfClass:NSArray.class]) {
             for (id result in results) {
@@ -229,8 +260,13 @@ static BOOL validEvent(NSDictionary *event) {
             return YES;
         }];
         [_events removeObjectsAtIndexes:sent];
-        [self respond:connection status:200 body:@{@"generation":_generation,
-            @"targets":registrations, @"commands":commands}];
+        NSMutableDictionary *response = [@{@"generation":_generation,
+            @"targets":registrations, @"commands":commands} mutableCopy];
+        if (_placement && !_placementSent && [body[@"generation"] isEqual:_generation]) {
+            response[@"placement"] = _placement;
+            _placementSent = YES;
+        }
+        [self respond:connection status:200 body:response];
     } else if ([method isEqualToString:@"GET"] && [path isEqualToString:@"/state"]) {
         BOOL connected = _lastPoll > 0 && NSProcessInfo.processInfo.systemUptime - _lastPoll < 2;
         [self respond:connection status:200 body:@{@"connected":@(connected),

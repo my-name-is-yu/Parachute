@@ -5,6 +5,59 @@ const {test} = require("node:test");
 const vm = require("node:vm");
 
 const worker = fs.readFileSync(path.resolve(__dirname, "../../../ChromeEngine/worker.js"), "utf8");
+const transplant = fs.readFileSync(path.resolve(__dirname, "../../../ChromeEngine/transplant.js"), "utf8");
+
+test("transplants the selected window's tabs in order and repairs every tab's scroll", async () => {
+  const makeTab = (id, active) => ({id, active, status:"complete", url:"https://example.test/" + id});
+  const tabs = [makeTab(10, false), makeTab(11, true), makeTab(12, false)];
+  const source = {id:1, type:"normal", state:"normal", left:50, top:60, width:640, height:540, tabs};
+  const destination = {...source, id:2, left:-1268, top:44, focused:false, tabs:[{id:99}]};
+  const offsets = new Map([[10,[2,165]], [11,[0,243]], [12,[0,380]]]);
+  const calls = [];
+  const state = new Map(offsets);
+  const chrome = {
+    windows:{
+      getAll:async () => [source],
+      get:async id => { assert.equal(id, 1); return source; },
+      create:async options => { calls.push(["create", options.focused, options.url]); return destination; }
+    },
+    tabs:{
+      move:async (ids, options) => {
+        calls.push(["move", [...ids], options.windowId, options.index]);
+        for (const id of ids) state.set(id, [0,0]);
+      },
+      remove:async id => calls.push(["remove", id]),
+      get:async () => ({active:false}),
+      update:async id => calls.push(["active", id])
+    },
+    debugger:{
+      attach:async () => {},
+      detach:async ({tabId}) => calls.push(["detach", tabId]),
+      sendCommand:async ({tabId}, method, {expression}) => {
+        assert.equal(method, "Runtime.evaluate");
+        if (expression !== "[scrollX, scrollY]") {
+          const [, x, y] = expression.match(/left:(\d+),top:(\d+)/);
+          state.set(tabId, [Number(x), Number(y)]);
+        }
+        return {result:{value:state.get(tabId)}};
+      }
+    }
+  };
+  const run = vm.runInNewContext(transplant + "\ntransplantTabs", {
+    chrome, usableWindow:() => true, webURL:() => true
+  });
+  const job = {id:"job", source:[50,60,640,540], destination:[-1268,44,640,540]};
+  assert.equal((await run({...job, chromeWindow:7}, () => true)).safe, true);
+  assert.deepEqual(calls, []);
+  const result = await run({...job, chromeWindow:1}, () => true);
+  assert.equal(result.chromeWindow, 2);
+  assert.equal(result.repaired, true);
+  assert.deepEqual(state, offsets);
+  assert.deepEqual(calls, [
+    ["create",false,"about:blank"], ["move",[10,11,12],2,-1], ["remove",99],
+    ["active",11], ["detach",10], ["detach",11], ["detach",12]
+  ]);
+});
 
 test("dispatches separately to parked windows and detaches only the removed target", async () => {
   const targets = [1, 2, 3].map(window => ({

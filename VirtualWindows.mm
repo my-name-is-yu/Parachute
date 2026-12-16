@@ -94,6 +94,17 @@ static CGRect serverFrame(NSDictionary *info) {
         ? frame : CGRectNull;
 }
 
+static NSArray<NSNumber *> *frameValues(CGRect frame) {
+    return @[@(frame.origin.x), @(frame.origin.y), @(frame.size.width), @(frame.size.height)];
+}
+
+static NSArray<NSDictionary *> *chromeWindowInfos(pid_t pid) {
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID));
+    return [windows filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *info, NSDictionary *) {
+        return [info[(id)kCGWindowOwnerPID] intValue] == pid && ![info[(id)kCGWindowLayer] intValue];
+    }]];
+}
+
 static NSDictionary *windowInfo(CGWindowID identifier) {
     NSArray *items = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, identifier));
     for (NSDictionary *info in items)
@@ -172,6 +183,7 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
 @property(nonatomic) NSNumber *hiddenAlpha;
 @property(nonatomic) NSString *spareTabReference;
 @property(nonatomic) NSString *relayRegistration;
+@property(nonatomic) NSNumber *chromeWindow;
 @property(nonatomic) CGRect relayAXFrame;
 @property(nonatomic) NSTimeInterval relayAXReadAt;
 @end
@@ -213,6 +225,8 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     ChromeRelay *_chromeRelay;
     NSMutableSet<ParkedWindow *> *_chromeTargets;
     BOOL _chromeRelaunching;
+    ParkedWindow *_chromePlacement;
+    BOOL _chromePlacementRunning;
 }
 
 - (instancetype)initWithDisplayFactory:(NSObject *(^)(CGDirectDisplayID *))factory
@@ -278,7 +292,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     pid_t pid = 0;
     if (AXUIElementGetPid(window, &pid) != kAXErrorSuccess ||
         _windowObservers[@(pid)] != observer ||
-        _creation.app.processIdentifier == pid ||
+        _creation.app.processIdentifier == pid || _chromePlacement.pid == pid ||
         ![attribute(window, kAXSubroleAttribute) isEqual:(__bridge NSString *)kAXStandardWindowSubrole] ||
         [attribute(window, kAXModalAttribute) boolValue]) return;
     BOOL hasSession = NO;
@@ -405,6 +419,13 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     if (!AXIsProcessTrusted()) [self add:@"Allow Accessibility Access…" action:@selector(requestAccessibility:) to:menu object:nil];
     else {
         [self add:@"Park a Window" action:@selector(showPicker:) to:menu object:nil];
+        if (_chromeRelay && !_chromePlacement) {
+            NSMenu *chrome = [NSMenu new];
+            for (ParkedWindow *candidate in [self candidates])
+                if ([self supportsBrowserTabs:candidate])
+                    [self add:candidate.title action:@selector(parkChrome:) to:chrome object:candidate];
+            if (chrome.numberOfItems) [self add:@"Park Chrome Window (5s delay)" action:NULL to:menu object:nil].submenu = chrome;
+        }
         NSMenu *creator = [NSMenu new];
         NSArray<NSRunningApplication *> *apps = [NSWorkspace.sharedWorkspace.runningApplications
             sortedArrayUsingComparator:^NSComparisonResult(NSRunningApplication *a, NSRunningApplication *b) {
@@ -427,12 +448,18 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
         if (_chromeRelay && record.contained && [self supportsBrowserTabs:record])
             [self add:[_chromeTargets containsObject:record] ? @"Disconnect Chrome Relay" : @"Register for Chrome Relay"
                 action:@selector(selectChromeTarget:) to:controls object:record];
-        [self add:@"Restore Window" action:@selector(restore:) to:controls object:record];
+        if (record.chromeWindow && _chromeRelay)
+            [self add:@"Restore Chrome Window (5s delay)" action:_chromePlacement ? NULL : @selector(restoreChrome:)
+                to:controls object:record];
+        [self add:record.chromeWindow ? @"Restore Window (Native)" : @"Restore Window"
+            action:_chromePlacement == record ? NULL : @selector(restore:) to:controls object:record];
         NSString *title = record.contained ? record.title : [record.title stringByAppendingString:@" — placement changed"];
         [self add:title action:NULL to:menu object:nil].submenu = controls;
     }
     [menu addItem:NSMenuItem.separatorItem];
     if (_chromeRelay) {
+        if (_chromePlacement && !_chromePlacementRunning)
+            [self add:@"Cancel Chrome Placement" action:@selector(cancelChromePlacement:) to:menu object:nil];
         [self add:@"Copy Chrome Relay Pairing" action:@selector(copyChromePairing:) to:menu object:nil];
         [self add:@"Stop Chrome Relay" action:@selector(stopChromeRelay:) to:menu object:nil];
     } else {
@@ -463,9 +490,10 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     NSMutableArray<NSDictionary *> *targets = [NSMutableArray array];
     for (ParkedWindow *record in _chromeTargets) {
-        if (_parked[@(record.identifier)] != record) continue;
+        if (_parked[@(record.identifier)] != record || _chromePlacement == record) continue;
         NSMutableDictionary *target = [@{@"window":@(record.identifier),
             @"registration":record.relayRegistration} mutableCopy];
+        if (record.chromeWindow) target[@"chromeWindow"] = record.chromeWindow;
         NSDictionary *info = windowInfo(record.identifier);
         CGRect frame = serverFrame(info);
         if (record.contained && [info[(id)kCGWindowOwnerPID] intValue] == record.pid &&
@@ -488,10 +516,142 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 }
 
 - (void)stopChromeRelay:(id)sender {
+    [self cancelChromePlacement:nil];
     [_chromeRelay stop];
     _chromeRelay = nil;
     [_chromeTargets removeAllObjects];
     _status = nil;
+}
+
+- (void)cancelChromePlacement:(id)sender {
+    if (!_chromePlacement || _chromePlacementRunning) return;
+    _chromePlacement = nil;
+    _status = @"Chrome placement canceled";
+}
+
+- (void)parkChrome:(NSMenuItem *)sender {
+    [self scheduleChromePlacement:sender.representedObject restoring:NO];
+}
+
+- (void)restoreChrome:(NSMenuItem *)sender {
+    [self scheduleChromePlacement:sender.representedObject restoring:YES];
+}
+
+- (void)scheduleChromePlacement:(ParkedWindow *)record restoring:(BOOL)restoring {
+    if (!_chromeRelay || _chromePlacement || !record || _pending) return;
+    if (!_display && _observingDisplays) _display = _factory(&_displayID);
+    _chromePlacement = record;
+    _status = @"Chrome placement in 5 seconds — return to Chrome";
+    __weak VirtualWindows *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        [weakSelf beginChromePlacement:record restoring:restoring];
+    });
+}
+
+- (void)beginChromePlacement:(ParkedWindow *)record restoring:(BOOL)restoring {
+    if (_chromePlacement != record) return;
+    NSDictionary *info = windowInfo(record.identifier);
+    CGRect source = serverFrame(info);
+    CGRect actual;
+    NSArray *spaces = windowSpaces(record.identifier);
+    if (!_chromeRelay || ![self isolated:NO] || ![self supportsBrowserTabs:record] ||
+        [info[(id)kCGWindowOwnerPID] intValue] != record.pid || ![info[(id)kCGWindowIsOnscreen] boolValue] ||
+        !windowFrame((__bridge AXUIElementRef)record.element, actual) || !CGRectEqualToRect(actual, source) ||
+        spaces.count != 1 || (restoring && (_parked[@(record.identifier)] != record || !record.contained)) ||
+        (!restoring && (_parked[@(record.identifier)] || _chromeTargets.count >= 3))) {
+        _chromePlacement = nil;
+        _status = @"Chrome window unavailable — use the native park or restore action";
+        return;
+    }
+    NSArray<NSDictionary *> *windows = chromeWindowInfos(record.pid);
+    CGRect destination = record.original;
+    if (!restoring) {
+        record.original = source;
+        record.spaces = spaces;
+        CGRect area = CGDisplayBounds(_displayID);
+        destination = (CGRect){CGPointMake(CGRectGetMinX(area) + 12, CGRectGetMinY(area) + 44), source.size};
+        for (NSDictionary *window in windows) {
+            if (!CGRectEqualToRect(serverFrame(window), destination)) continue;
+            destination.origin.x += 32;
+            destination.origin.y += 24;
+        }
+        if (!CGRectContainsRect(CGRectInset(area, 12, 12), destination)) {
+            _chromePlacement = nil;
+            _status = @"Window does not fit on the virtual display — use native parking";
+            return;
+        }
+    }
+    NSSet *known = [NSSet setWithArray:[windows valueForKey:(id)kCGWindowNumber]];
+    NSMutableDictionary *job = [@{@"source":frameValues(source), @"destination":frameValues(destination)} mutableCopy];
+    if (restoring) job[@"chromeWindow"] = record.chromeWindow;
+    [_chromeRelay removeTarget:@(record.identifier)];
+    __weak VirtualWindows *weakSelf = self;
+    if ([_chromeRelay transplant:job completion:^(NSDictionary *result) {
+        [weakSelf finishChromePlacement:record restoring:restoring destination:destination known:known result:result attempts:12];
+    }]) {
+        _chromePlacementRunning = YES;
+        _status = @"Chrome placement in progress…";
+    }
+    else {
+        _chromePlacement = nil;
+        _status = @"Chrome Relay unavailable — use the native park or restore action";
+    }
+}
+
+- (void)finishChromePlacement:(ParkedWindow *)record restoring:(BOOL)restoring destination:(CGRect)destination
+                        known:(NSSet *)known result:(NSDictionary *)result attempts:(NSUInteger)attempts {
+    if (_chromePlacement != record) return;
+    NSNumber *chromeWindow = result[@"chromeWindow"];
+    NSDictionary *match = nil;
+    id element = nil;
+    if ([chromeWindow isKindOfClass:NSNumber.class]) {
+        for (NSDictionary *info in chromeWindowInfos(record.pid)) {
+            if ([known containsObject:info[(id)kCGWindowNumber]] ||
+                ![info[(id)kCGWindowIsOnscreen] boolValue] || !CGRectEqualToRect(serverFrame(info), destination)) continue;
+            if (match) { match = nil; break; }
+            match = info;
+        }
+        if (match) {
+            CGWindowID identifier = [match[(id)kCGWindowNumber] unsignedIntValue];
+            AXUIElementRef app = AXUIElementCreateApplication(record.pid);
+            AXUIElementSetMessagingTimeout(app, .1);
+            for (id candidate in attribute(app, kAXWindowsAttribute))
+                if (windowIdentifier((__bridge AXUIElementRef)candidate) == identifier) { element = candidate; break; }
+            CFRelease(app);
+        }
+        if (!element && attempts) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 75 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                [self finishChromePlacement:record restoring:restoring destination:destination known:known result:result attempts:attempts - 1];
+            });
+            return;
+        }
+    }
+    _chromePlacement = nil;
+    _chromePlacementRunning = NO;
+    if (!element) {
+        _status = [result[@"safe"] isEqual:@YES] ? @"Chrome could not transplant this window — use the native action" :
+            @"Chrome placement not confirmed — inspect Chrome before retrying";
+        return;
+    }
+    if (restoring) [self removeParkedWindow:record];
+    record.identifier = [match[(id)kCGWindowNumber] unsignedIntValue];
+    record.element = element;
+    record.chromeWindow = chromeWindow;
+    record.spareTabReference = nil;
+    record.title = [self titleForWindow:(__bridge AXUIElementRef)element info:match];
+    _parked[@(record.identifier)] = record;
+    if (restoring) {
+        _status = [self restoreWindow:record] ? nil : @"Chrome tabs moved but the original Space was not restored";
+    } else {
+        [self check:record];
+        if (record.contained && _chromeRelay) {
+            record.relayRegistration = NSUUID.UUID.UUIDString;
+            record.relayAXReadAt = 0;
+            [_chromeTargets addObject:record];
+        }
+        _status = record.contained ? nil : @"Chrome replacement is not contained — restore from the menu";
+    }
+    if (!_status && ![result[@"repaired"] isEqual:@YES]) _status = @"Chrome tabs moved; scroll repair not confirmed";
 }
 
 - (void)restoreChromeLayout:(NSDictionary<NSArray *, NSArray *> *)saved
@@ -894,7 +1054,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 
 - (BOOL)parkWindow:(ParkedWindow *)record afterDisplaySetup:(BOOL)afterDisplaySetup {
     _status = nil;
-    if (!record || _pending || _parked[@(record.identifier)]) return NO;
+    if (!record || _pending || _chromePlacement || _parked[@(record.identifier)]) return NO;
     BOOL fromPicker = !record.automatic && !record.requested;
     if (fromPicker && ![self pickerHasForeground]) {
         _status = @"Click the Park a Window window and try again";
@@ -1055,6 +1215,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 }
 
 - (BOOL)restoreAll {
+    if (_chromePlacement) return NO;
     BOOL ok = YES;
     for (ParkedWindow *record in _parked.allValues) if (![self restoreWindow:record]) ok = NO;
     return ok;
@@ -1153,6 +1314,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 
 - (void)refresh {
     for (ParkedWindow *record in _parked.allValues) {
+        if (_chromePlacement == record) continue;
         CGRect actual;
         BOOL haveAXFrame = windowFrame((__bridge AXUIElementRef)record.element, actual);
         if (!haveAXFrame && !windowInfo(record.identifier)) {
