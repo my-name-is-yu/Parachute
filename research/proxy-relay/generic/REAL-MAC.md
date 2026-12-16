@@ -54,3 +54,21 @@ make run WID=12345 FLAGS=--reuse-display=71
 This reuses a live Parachute workspace display instead of adding another display on each launch. It rejects an unavailable, mirrored, or main display and does not move the panel to a physical screen as a fallback. If the holder quits, the display is removed and existing windows may react to that topology change. Do not quit or restart it while preserving the human layout matters. Starting the holder after laying out the windows does **not** prevent the initial display-add resize.
 
 `--restore-cursor` is a separate opt-in experiment for native clicks on the virtual proxy. It returns the cursor to a recent position sampled outside the workspace, after the proxy finishes handling mouse-up. It neither hides the initial cursor move nor promises that window ordering is unchanged. Use PID coordinate input when the client can send it without moving the physical pointer.
+
+## Codex typing: pixel-only versus text accessibility
+
+1. Keep the same workspace display and Chrome B page for both runs. Pick a visible, non-password field in B and reset its value before each run. In Chrome A, establish marked Japanese text and leave A frontmost.
+2. First use `make run WID=12345 FLAGS="--reuse-display=71 --key-diagnostics"`. Then repeat with `--ax-text-proxy` appended. If using `--chrome-ax-enhanced` to expose Chrome's WebArea, use it for both runs and wait for WebArea before starting.
+3. In unmodified Codex Computer Use, ask **“Type X into the field on the proxy window”** in both runs. Do not prescribe a coordinate or ask it to use AX. On each run, also ask it to click a nearby button using the video and check that the live image updates.
+4. Record B's resulting value, A's marked-text/focus state before pressing Return, and whether the helper became frontmost or the panel became key. Capture `app-will-active`, `app-did-active`, `window-key`, `lab-app-input` and `generic-key-gate` (key-event window number; `0` is app-level), and `generic-ax-text-write` (attribute, route, acceptance; no text payload). A successful non-activating AX path has a B value change and an accepted write without A's composition ending or key/focus changing. Note whether Codex tried AX, sent keys, or could not find the field.
+
+The flag exposes editable text leaves at their mapped positions, not buttons or a copy of Chrome's tree. Secure text fields are excluded. Discovery runs on demand; it uses the generic bounded AX scan and exposes up to 48 fields, so a complex page may not expose all its fields. `AXFocused` is tracked on the proxy only, not forwarded to Chrome. Neither text AX writes nor the existing click path are allowed to target the human's currently focused window. An AX surface available to a test process does not imply Codex will choose it for typing.
+
+To reproduce the external AX write and separate pixel regression in the VM, run from `research/proxy-relay` with fresh output directories:
+
+```sh
+make -C generic
+python3 generic/session_probe.py .work/ax-text ax-text
+python3 generic/session_probe.py .work/ax-text-off ax-text-off --reps 1
+python3 run.py .work/ax-text-pixels pixels --mixed --variants regular-generic-ax-text-proxy --routes pid --reps 1
+```

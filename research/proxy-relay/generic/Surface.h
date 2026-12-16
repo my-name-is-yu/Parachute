@@ -191,12 +191,157 @@ static BOOL TextIndex(id item, NSPoint point, CFIndex *index) {
 @property(nonatomic) BOOL chromeGestures;
 @property(nonatomic) BOOL zeroHeightScroll;
 @property(nonatomic) BOOL selectionDrag;
+@property(nonatomic) BOOL axTextProxy;
+@property(nonatomic, copy) NSArray<Node *> *axTextNodes;
+@property(nonatomic, weak) Node *axTextFocus;
+@property(nonatomic) NSTimeInterval axTextChecked;
+- (BOOL)ready;
+@end
+
+static NSRect EditableTextFrame(Mirror *mirror, id item) {
+    NSString *role = Read(Ref(item), @"AXRole") ?: @"";
+    if (![@[@"AXTextField", @"AXTextArea"] containsObject:role] ||
+        [Read(Ref(item), @"AXSubrole") isEqual:@"AXSecureTextField"] || [Read(Ref(item), @"AXEnabled") isEqual:@NO])
+        return NSZeroRect;
+    NSArray *path = TargetPath(mirror, item);
+    if (!path.count) return NSZeroRect;
+    NSRect frame = NSIntersectionRect(Bounds(Ref(item)), Bounds(Ref(mirror.origin)));
+    for (id ancestor in path) {
+        if ([@[@"AXWebArea", @"AXScrollArea"] containsObject:Read(Ref(ancestor), @"AXRole") ?: @""])
+            frame = NSIntersectionRect(frame, Bounds(Ref(ancestor)));
+    }
+    if (NSWidth(frame) <= 1 || NSHeight(frame) <= 1 ||
+        (!CanSet(item, @"AXValue") && !CanSet(item, @"AXSelectedText"))) return NSZeroRect;
+    return frame;
+}
+
+@interface TextProxyNode : Node
+@end
+
+@implementation TextProxyNode
+- (GenericSurface *)textSurface { return (GenericSurface *)self.mirror.surface; }
+- (BOOL)isAccessibilityElement {
+    return !self.detached && self.textSurface.axTextProxy && [self.mirror valid] &&
+        !NSIsEmptyRect(EditableTextFrame(self.mirror, self.origin));
+}
+- (NSArray *)accessibilityChildren { return @[]; }
+- (NSArray<NSString *> *)actions { return @[]; }
+- (NSRect)accessibilityFrame {
+    return [self isAccessibilityElement] ?
+        [self.mirror map:EditableTextFrame(self.mirror, self.origin) inWindow:Bounds(Ref(self.mirror.origin))] : NSZeroRect;
+}
+- (id)accessibilityValue { return [self isAccessibilityElement] ? [super accessibilityValue] : nil; }
+- (NSRange)accessibilitySelectedTextRange {
+    return [self isAccessibilityElement] ? [super accessibilitySelectedTextRange] : NSMakeRange(NSNotFound, 0);
+}
+- (NSString *)accessibilitySelectedText {
+    NSString *text = self.accessibilityValue;
+    NSRange range = self.accessibilitySelectedTextRange;
+    if (![text isKindOfClass:NSString.class] || range.location > text.length ||
+        range.length > text.length - range.location) return nil;
+    return [text substringWithRange:range];
+}
+- (BOOL)isAccessibilityFocused {
+    return [self isAccessibilityElement] && self.textSurface.axTextFocus == self;
+}
+- (BOOL)isAccessibilitySelectorAllowed:(SEL)selector {
+    NSString *operation = Selectors()[NSStringFromSelector(selector)];
+    if (!operation && selector != @selector(setAccessibilityFocused:))
+        return [super isAccessibilitySelectorAllowed:selector];
+    if (![self.textSurface ready] || ![self isAccessibilityElement]) return NO;
+    if (selector == @selector(setAccessibilityFocused:)) return YES;
+    if (selector == @selector(setAccessibilitySelectedText:))
+        return CanSet(self.origin, operation) ||
+            (CanSet(self.origin, @"AXValue") && self.accessibilitySelectedTextRange.location != NSNotFound);
+    return (selector == @selector(setAccessibilityValue:) || selector == @selector(setAccessibilitySelectedTextRange:)) &&
+        CanSet(self.origin, operation);
+}
+- (void)setAccessibilityFocused:(BOOL)focused {
+    GenericSurface *surface = self.textSurface;
+    BOOL accepted = [surface ready] && [self isAccessibilityElement] &&
+        Allowed(self.mirror, self.origin, Front(), Read(Ref(self.mirror.app), @"AXFocusedWindow"));
+    if (accepted) {
+        if (focused) surface.axTextFocus = self;
+        else if (surface.axTextFocus == self) surface.axTextFocus = nil;
+    }
+    Log(@"generic-ax-text-write", @{@"attribute": @"AXFocused", @"path": @"proxy-only", @"accepted": @(accepted)});
+}
+- (BOOL)relay:(NSString *)name value:(id)value path:(NSString *)path {
+    Mirror *mirror = self.mirror;
+    id item = self.origin;
+    BOOL accepted = NO;
+    NSString *route = @"direct";
+    if ([self.textSurface ready] && [self isAccessibilityElement]) {
+        if ([name isEqual:@"AXValue"] && [value isKindOfClass:NSString.class]) {
+            accepted = Apply(mirror, item, name, value);
+        } else if ([name isEqual:@"AXSelectedTextRange"] && value) {
+            CFRange range;
+            NSString *text = self.accessibilityValue;
+            if ([text isKindOfClass:NSString.class] &&
+                AXValueGetValue((__bridge AXValueRef)value, kAXValueCFRangeType, &range) &&
+                range.location >= 0 && range.length >= 0 && (NSUInteger)range.location <= text.length &&
+                (NSUInteger)range.length <= text.length - (NSUInteger)range.location)
+                accepted = Apply(mirror, item, name, value);
+        } else if ([name isEqual:@"AXSelectedText"] && [value isKindOfClass:NSString.class]) {
+            NSString *text = self.accessibilityValue;
+            NSRange range = self.accessibilitySelectedTextRange;
+            if ([text isKindOfClass:NSString.class] && range.location <= text.length &&
+                range.length <= text.length - range.location && CanSet(item, @"AXValue")) {
+                route = @"value-replacement";
+                NSString *updated = [text stringByReplacingCharactersInRange:range withString:value];
+                accepted = Apply(mirror, item, @"AXValue", updated);
+                if (accepted && [self.accessibilityValue isEqual:updated] && CanSet(item, @"AXSelectedTextRange")) {
+                    CFRange caret = CFRangeMake(range.location + [(NSString *)value length], 0);
+                    id next = CFBridgingRelease(AXValueCreate(kAXValueCFRangeType, &caret));
+                    if (next) Apply(mirror, item, @"AXSelectedTextRange", next);
+                }
+            } else accepted = Apply(mirror, item, name, value);
+        }
+    }
+    Log(@"generic-ax-text-write", @{@"attribute": name, @"path": route, @"accepted": @(accepted)});
+    return accepted;
+}
 @end
 
 @implementation GenericSurface
-- (BOOL)isAccessibilityElement { return NO; }
-- (NSArray *)accessibilityChildren { return @[]; }
-- (id)accessibilityHitTest:(NSPoint)point { return self; }
+- (BOOL)isAccessibilityElement { return self.axTextProxy; }
+- (NSArray *)accessibilityChildren {
+    if (!self.axTextProxy || !self.window.isVisible || ![self.mirror valid]) return @[];
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (self.axTextNodes && now - self.axTextChecked < 0.35) return self.axTextNodes;
+    NSMapTable *previous = [NSMapTable strongToStrongObjectsMapTable];
+    for (Node *node in self.axTextNodes) [previous setObject:node forKey:node.origin];
+    NSMutableArray *nodes = [NSMutableArray array];
+    NSArray *items = GenericElements(self.mirror.origin, NO);
+    for (id item in items) {
+        if (nodes.count >= 48) break;
+        if (NSIsEmptyRect(EditableTextFrame(self.mirror, item))) continue;
+        Node *node = [previous objectForKey:item];
+        if (node) [previous removeObjectForKey:item];
+        else {
+            node = [TextProxyNode new];
+            node.mirror = self.mirror;
+            node.parent = self;
+            node.origin = item;
+            node.depth = 1;
+        }
+        [nodes addObject:node];
+    }
+    for (Node *node in previous.objectEnumerator) {
+        if (self.axTextFocus == node) self.axTextFocus = nil;
+        node.detached = YES;
+    }
+    self.axTextNodes = nodes;
+    self.axTextChecked = NSProcessInfo.processInfo.systemUptime;
+    Log(@"generic-ax-text-discovery", @{@"scanned": @(items.count), @"fields": @(nodes.count)});
+    return nodes;
+}
+- (id)accessibilityHitTest:(NSPoint)point {
+    for (Node *node in self.accessibilityChildren) {
+        if (NSPointInRect(point, node.accessibilityFrame)) return node;
+    }
+    return self;
+}
 - (BOOL)ready {
     return !self.readOnly && self.window.isVisible && !self.window.isKeyWindow &&
         !NSApp.isActive && NSEqualSizes(self.sourceSize, Bounds(Ref(self.mirror.origin)).size);

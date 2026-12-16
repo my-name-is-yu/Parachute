@@ -8,6 +8,8 @@ import time
 
 from coverage import BIN, lab, now, park_test_cursor
 
+DISCOVER = Path(__file__).resolve().parents[1] / ".work/discover"
+
 STANDALONE = Path(__file__).resolve().parents[1] / ".work/Parachute Live Relay.app/Contents/MacOS/RelayLab"
 ACTIVATION = ("key-only", "empty-self", "empty-regular", "empty-front-window", "empty-accessory", "virtual-front-window")
 
@@ -66,6 +68,18 @@ def trial(out, chrome, experiment, display=None):
             call("activate", BIN, "post", "session", "click", 0, x + 80, y + 120, pair["b"], chrome)
         elif experiment == "empty-self":
             os.kill(host.pid, signal.SIGUSR1)
+        elif experiment in ("ax-text", "ax-text-off"):
+            flags = ("--ax-text-proxy",) if experiment == "ax-text" else ()
+            host = child(stack, "host", "generic", pair["b"], f"--reuse-display={display}", *flags)
+            ready = wait("host", "lab-ready")
+            wait("host", "video-start")
+            methods = ("value", "selected") if experiment == "ax-text" else ("absent",)
+            for method in methods:
+                if call("ax-" + method, DISCOVER, "--ax-text", host.pid, "Parachute Video Proxy", method):
+                    raise RuntimeError(f"external AX {method} probe failed")
+                if method != "absent":
+                    expected = "172" if method == "value" else "182"
+                    lab.wait_for(page, lambda r: r["role"] == "B" and r["value"] == expected)
         elif activating:
             method = "front-window" if experiment.endswith("front-window") else "ignoring"
             call("activate", binary, "activate", host.pid, method)
@@ -106,13 +120,13 @@ def trial(out, chrome, experiment, display=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
-    parser.add_argument("experiment", choices=("display-late", "display-reuse", *ACTIVATION))
+    parser.add_argument("experiment", choices=("display-late", "display-reuse", "ax-text", "ax-text-off", *ACTIVATION))
     parser.add_argument("--reps", type=int, default=3)
     args = parser.parse_args()
     args.out.mkdir()
     with ExitStack() as stack:
         display = None
-        if args.experiment in ("display-reuse", "virtual-front-window"):
+        if args.experiment in ("display-reuse", "virtual-front-window", "ax-text", "ax-text-off"):
             log = args.out / "display.log"
             stack.enter_context(lab.child(log, BIN, "hold-display"))
             display = lab.wait_for(log, lambda r: r["kind"] == "display-ready")["display"]

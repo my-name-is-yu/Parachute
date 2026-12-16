@@ -442,7 +442,7 @@ int main(int argc, const char **argv) {
             }
             if (![@[@"--physical", @"--read-only", @"--extra", @"--native-input", @"--hit-only", @"--chrome-gestures", @"--selection-drag",
                     @"--chrome-ax-manual", @"--chrome-ax-enhanced", @"--chrome-zero-height-scroll",
-                    @"--key-diagnostics", @"--video-freshness", @"--restore-cursor"] containsObject:flag]) return 2;
+                    @"--key-diagnostics", @"--video-freshness", @"--restore-cursor", @"--ax-text-proxy"] containsObject:flag]) return 2;
         }
         if (reuseDisplay && [flags containsObject:@"--physical"]) return 2;
         if ([flags containsObject:@"--chrome-ax-manual"] && [flags containsObject:@"--chrome-ax-enhanced"]) return 2;
@@ -460,7 +460,9 @@ int main(int argc, const char **argv) {
         app.human = human;
         app.yieldBack = [policy isEqual:@"yield"];
         app.yieldBefore = [policy isEqual:@"pre-yield"];
-        app.keyDiagnostics = [flags containsObject:@"--key-diagnostics"] || [kind isEqual:@"generic-key-diagnostics"];
+        BOOL axTextProxy = [flags containsObject:@"--ax-text-proxy"] || [kind isEqual:@"pixels-generic-ax-text-proxy"];
+        if (axTextProxy && !generic) return 2;
+        app.keyDiagnostics = axTextProxy || [flags containsObject:@"--key-diagnostics"] || [kind isEqual:@"generic-key-diagnostics"];
         app.bridge = (generic && ![flags containsObject:@"--native-input"]) ||
             [@[@"bridge", @"pixels-bridge", @"extended"] containsObject:kind];
         if (virtual) [app finishLaunching];
@@ -501,6 +503,7 @@ int main(int argc, const char **argv) {
                 surface.readOnly = [flags containsObject:@"--read-only"];
                 surface.hitOnly = [flags containsObject:@"--hit-only"];
                 surface.selectionDrag = [flags containsObject:@"--selection-drag"];
+                surface.axTextProxy = axTextProxy;
                 surface.zeroHeightScroll = [flags containsObject:@"--chrome-zero-height-scroll"] ||
                     [kind isEqual:@"generic-chrome-zero-height"];
                 if ([flags containsObject:@"--chrome-ax-manual"] || [kind isEqual:@"generic-ax-manual"])

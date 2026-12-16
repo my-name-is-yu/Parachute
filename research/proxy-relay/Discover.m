@@ -45,6 +45,72 @@ static void Output(NSDictionary *row) {
     fflush(stdout);
 }
 
+static BOOL AwaitTextAttribute(id node, NSString *attribute, id expected) {
+    for (NSUInteger n = 0; n < 30; n++) {
+        if ([Read(node, attribute) isEqual:expected]) return YES;
+        [NSThread sleepForTimeInterval:0.05];
+    }
+    Output(@{@"stage": @"AX text readback timed out", @"attribute": attribute});
+    return NO;
+}
+
+static int ProbeText(pid_t pid, NSString *title, NSString *method) {
+    if (!AXIsProcessTrusted()) return 2;
+    id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
+    id window = nil;
+    for (id candidate in Read(app, @"AXWindows")) {
+        if (![Read(candidate, @"AXTitle") isEqual:title]) continue;
+        if (window) return 4;
+        window = candidate;
+    }
+    CGRect frame = Frame(window);
+    NSMutableArray *pending = [NSMutableArray array];
+    for (id child in Read(window, @"AXChildren")) {
+        if ([Read(child, @"AXRole") isEqual:@"AXGroup"]) [pending addObject:child];
+    }
+    id node = nil;
+    NSUInteger fields = 0;
+    NSMutableArray *roles = [NSMutableArray array];
+    BOOL unexpected = NO;
+    for (NSUInteger n = 0; pending.count && n < 128; n++) {
+        id item = pending.lastObject;
+        [pending removeLastObject];
+        NSString *role = Read(item, @"AXRole") ?: @"";
+        [roles addObject:role];
+        if ([@[@"AXTextField", @"AXTextArea"] containsObject:role]) {
+            CGRect bounds = Frame(item);
+            if (!CGRectIsNull(bounds) && !CGRectIsEmpty(bounds) && CGRectContainsRect(frame, bounds)) {
+                fields++;
+                CGRect previous = Frame(node);
+                if (!node || CGRectGetMinX(bounds) < CGRectGetMinX(previous) ||
+                    (CGRectGetMinX(bounds) == CGRectGetMinX(previous) && CGRectGetMinY(bounds) < CGRectGetMinY(previous)))
+                    node = item;
+            }
+        } else if (![role isEqual:@"AXGroup"]) unexpected = YES;
+        for (id child in Read(item, @"AXChildren")) [pending addObject:child];
+    }
+    Output(@{@"stage": @"AX text discovery", @"windowFound": @(window != nil), @"fields": @(fields), @"roles": roles});
+    if (unexpected) return 4;
+    if ([method isEqual:@"absent"]) return window && !node && !pending.count ? 0 : 4;
+    if (!node || pending.count) return 4;
+    NSArray *names = @[@"AXFocused", @"AXValue", @"AXSelectedText", @"AXSelectedTextRange"];
+    for (NSString *name in names) {
+        Boolean settable = false;
+        AXError status = AXUIElementIsAttributeSettable((__bridge AXUIElementRef)node, (__bridge CFStringRef)name, &settable);
+        Output(@{@"attribute": name, @"status": @(status), @"settable": @(settable), @"fields": @(fields)});
+        if (status || !settable) return 5;
+    }
+    if ([method isEqual:@"value"]) {
+        if (Write(node, @"AXFocused", @YES) || ![Read(node, @"AXFocused") isEqual:@YES]) return 5;
+        return Write(node, @"AXValue", @"172") || !AwaitTextAttribute(node, @"AXValue", @"172");
+    }
+    if (![method isEqual:@"selected"] || ![Read(node, @"AXValue") isEqual:@"172"]) return 5;
+    CFRange selection = CFRangeMake(1, 1);
+    id range = CFBridgingRelease(AXValueCreate(kAXValueCFRangeType, &selection));
+    if (Write(node, @"AXSelectedTextRange", range) || !AwaitTextAttribute(node, @"AXSelectedText", @"7")) return 6;
+    return Write(node, @"AXSelectedText", @"8") || !AwaitTextAttribute(node, @"AXValue", @"182");
+}
+
 static NSArray *PixelButton(CGImageRef image, NSUInteger stage) {
     size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
     CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
@@ -144,6 +210,8 @@ static void PixelStep(SCContentFilter *filter, SCStreamConfiguration *config, CG
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
+        if (argc == 5 && !strcmp(argv[1], "--ax-text"))
+            return ProbeText((pid_t)atoi(argv[2]), @(argv[3]), @(argv[4]));
         if ((argc != 3 && argc != 4 && argc != 5) || !CGPreflightScreenCaptureAccess()) return 2;
         NSString *appName = @(argv[1]), *windowName = @(argv[2]);
         NSString *element = argc == 4 ? @(argv[3]) : nil;
