@@ -167,6 +167,8 @@ Safari の製品候補は再インストールしてから 3 回試行した。1
 
 ## 純正クライアントの利用可否
 
+[Chrome 159 の Show／Activate ゲートと最小化対照](CHROME-159-WINDOW-STATES.md)。ここでの透過性は、クライアントが通常の観測・入力経路を使い、Parachute 側の操作代行なしに B が A を乱さないことを指す。
+
 VM は arm64、macOS 26.6.2。アプリ一覧・Spotlight に ChatGPT.app / Codex.app なし、PATH とグローバル npm に Codex CLI なし。公式デスクトップの DMG URL は HTTP 200（ダウンロード応答まで確認。未インストール）。[Skydive の提供条件](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac)は、Mac 版 ChatGPT に対象の Pro プランまたは Business Premium でサインインすること（地域条件あり）。[Codex のネイティブ Computer Use](https://openai.com/index/codex-for-almost-everything/) も ChatGPT ログインを案内しており、対象機能が有効なアカウント／ワークスペースと macOS の通常権限が必要。**Skydive、Codex Computer Use はどちらも操作試験未実施**。CLI で API キー認証が使えても、純正デスクトップのネイティブ配送経路を使える証拠はない。
 
 [Responses API の computer tool](https://developers.openai.com/api/docs/guides/tools-computer-use) は、対応モデルへのアクセスがある API プロジェクト鍵で画像を返し、モデルが返す構造化アクションを PoC ソケットへ変換する代替実験に使える。入力を送るのは依然 Parachute 側なので純正クライアントの互換性試験にはならない。ログイン、API 呼び出し、権限変更は行っていない。
@@ -177,6 +179,10 @@ VM は arm64、macOS 26.6.2。アプリ一覧・Spotlight に ChatGPT.app / Code
 | Codex Computer Use | [公式案内](https://developers.openai.com/codex/app/computer-use) は macOS の対象アプリ操作と Screen Recording／Accessibility を記載。[外部解析](https://github.com/hqhq1025/codex-computer-use-lab/tree/15effbd) はアプリ対象の取得、AX ツリー・窓画像、要素と座標入力を区別し、PID 宛て配送を報告する。由来・対象バージョンの限界があり、Skydive の証拠ではない。[公開 Codex リポジトリ上の報告](https://github.com/openai/codex/issues/20851) は署名済みの別ヘルパーを記載しており、CLI の公開ソースでネイティブ配送経路を確認したわけではない。 | 対象アプリの窓としてパーク済み B を発見できれば、既存の背景 AX が働く可能性はある。同一 PID の A/B で窓・Space を正しく限定できるか、座標フォールバックが前面化しないかは未検証。 |
 
 OS の公開イベントタップで観測できるのはそのタップを通るイベントであり、任意のプロセス間 AX `AXPress` やアプリ内部の `Show()` を置換する API ではない。座標の再配送だけではリンクの意味や新規タブの意図も分からない。Parachute の `Prch/OTab` や AX 代理パネルは明示的に呼ぶ場合の選択肢で、純正クライアントが元のタブやリンクを操作したときの透過的な置換ではない。次の実機対照は両クライアント別々に、B の発見、A の映像の除外、AX／座標時の focus と IME を独立に採点する。
+
+Codex の [外部バイナリ解析の呼出経路](https://github.com/hqhq1025/codex-computer-use-lab/blob/15effbd/docs/20-last-window-input-dispatch-and-event-backend.md) では、要素の単クリックは AX アクション対応・点の hit test 等を満たす場合に `AXPick` / `AXPress` → `AXUIElementPerformAction`、それ以外の一部の要素操作と座標クリック／ドラッグは合成イベントを対象 PID へ送る。解析は論理的な `postToPid` までで、実行 OS が `CGEventPostToPid` と互換バックエンドのどちらを解決するかは未確認。 [観測側の解析](https://github.com/hqhq1025/codex-computer-use-lab/blob/15effbd/docs/04-native-service-internals.md) は ScreenCaptureKit の画像と AX ツリーを別経路として記載する。いずれも特定ビルドの外部資料で、今回の VM でバイナリを実行・計測した結果ではない。同じ PID の A / B では PID 宛て配送だけで宛先窓は決まらない。
+
+Skydive では公式情報から映像・独自カーソルは分かるが、同じヘルパーや AX／PID 配送を使う根拠はない。実機では、クライアントの表示に A が含まれないことと B の表示が更新されることを先に確認し、次に要素指定と座標指定（選べるクライアントのみ）を別に試す。要素の指定方法を変えただけでは AX 経路が実行された証拠にはならない。
 
 ## 別 PID と日常の環境
 
