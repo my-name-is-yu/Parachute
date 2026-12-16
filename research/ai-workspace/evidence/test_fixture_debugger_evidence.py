@@ -4,6 +4,22 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_textedit_continuity_control_keeps_draft_and_routes_next_input_to_a(self):
+        row = json.loads(Path(__file__).with_name("textedit-continuity-control.jsonl").read_text())
+        self.assertEqual(row["original"]["frame"], row["restored"]["frame"])
+        self.assertEqual(row["original"]["space"], row["restored"]["space"])
+        self.assertNotEqual(row["original"]["draft"], row["restored"]["draft"])
+        self.assertEqual(row["edit"]["draft"], row["restored"]["draft"])
+        self.assertEqual(row["backgroundOpen"]["space"], row["parked"]["space"])
+        self.assertEqual(row["backgroundOpen"]["frame"], row["restored"]["backgroundFrame"])
+        self.assertIsNone(row["restored"]["focusedElement"])
+        timeline = [row[stage]["ns"] for stage in
+                    ("original", "parked", "edit", "backgroundOpen", "restored")]
+        timeline += [row["nextInputA"][field] for field in
+                     ("printableNs", "markedNs", "returnNs", "compositionEndNs", "clickNs")]
+        self.assertEqual(timeline, sorted(set(timeline)))
+        self.assertEqual(row["nextInputA"]["marked"], "か￥")
+
     def test_windowserver_birth_uses_readback_and_owner_controls(self):
         rows = {row["probe"]: row for row in map(json.loads, Path(__file__).with_name(
             "windowserver-birth-placement.jsonl").read_text().splitlines())}
