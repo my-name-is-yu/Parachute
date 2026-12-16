@@ -254,7 +254,8 @@ static int Run(NSDictionary *config) {
         Log(@"bad-viewport", @{@"window":@[@(box.size.width),@(box.size.height)], @"page":page});
         return 3;
     }
-    CGPoint origin = CGPointMake(box.origin.x + (outer.x - viewport.x) / 2, box.origin.y + outer.y - viewport.y);
+    CGPoint origin = CGPointMake(box.origin.x + (outer.x - viewport.x) / 2,
+        box.origin.y + outer.y - viewport.y + [config[@"shimScreenYOffset"] doubleValue]);
     CGPoint (^global)(NSArray *) = ^CGPoint(NSArray *p) {
         CGPoint q = ReadPoint(p);
         return CGPointMake(origin.x + q.x, origin.y + q.y);
@@ -263,8 +264,11 @@ static int Run(NSDictionary *config) {
     if (!CGRectContainsPoint(box, recovery) || !CGRectContainsPoint(box, start) || !CGRectContainsPoint(box, end)) return 3;
     Route sky;
     if (([mode hasPrefix:@"sky"] || [mode hasPrefix:@"alternative"]) && !sky.available()) return 4;
-    CGEventSourceRef source = CGEventSourceCreate([mode isEqual:@"hold"] || [mode isEqual:@"recover"]
-        ? kCGEventSourceStateHIDSystemState : kCGEventSourceStatePrivate);
+    NSNumber *requestedSource = config[@"sourceState"];
+    CGEventSourceStateID sourceState = [mode isEqual:@"hold"] || [mode isEqual:@"recover"]
+        ? kCGEventSourceStateHIDSystemState : requestedSource ? (CGEventSourceStateID)requestedSource.intValue
+        : kCGEventSourceStatePrivate;
+    CGEventSourceRef source = CGEventSourceCreate(sourceState);
     if (!source) return 4;
     CGPoint initial = Pointer();
     int64_t group = Now();
@@ -344,11 +348,21 @@ static int Run(NSDictionary *config) {
     BOOL inverse = [mode hasPrefix:@"alternative"];
     BOOL dual = [mode hasSuffix:@"-dual"];
     BOOL shim = [mode hasPrefix:@"shim-"];
-    BOOL hover = [mode hasPrefix:@"shim-hover"];
-    BOOL native = [mode isEqual:@"native"] || [mode isEqual:@"hold"] || inverse;
+    BOOL hover = [mode hasPrefix:@"shim-hover"] || [mode isEqual:@"sky-hover-dual"];
+    BOOL shimFault = [mode isEqual:@"shim-fault-view"];
+    BOOL wheel = [mode isEqual:@"shim-wheel-view"];
+    BOOL cursorFixture = [mode hasPrefix:@"shim-cursor-"];
+    BOOL nativeCursor = [mode isEqual:@"shim-cursor-native"];
+    BOOL tooltip = [mode hasPrefix:@"shim-tooltip-"];
+    BOOL menu = [mode isEqual:@"shim-menu-native"];
+    BOOL dnd = [mode hasPrefix:@"shim-dnd-"];
+    BOOL nativeDnD = [mode isEqual:@"shim-dnd-native"];
+    BOOL nativeTooltip = [mode isEqual:@"shim-tooltip-native"];
+    BOOL native = [mode isEqual:@"native"] || [mode isEqual:@"hold"] || inverse || nativeDnD;
     BOOL hasAI = ![mode isEqual:@"native"] && ![mode isEqual:@"hold"];
     BOOL cdp = [mode hasPrefix:@"cdp"];
     CGPoint ai = CGPointMake(CGRectGetMidX(virtualBox), CGRectGetMidY(virtualBox));
+    BOOL healthy = YES;
     CGPoint marker = global(page[@"marker"]);
     MarkerStream *capture = CGPreflightScreenCaptureAccess()
         ? Capture(wid, CGPointMake(marker.x - box.origin.x, marker.y - box.origin.y), box.size) : nil;
@@ -356,20 +370,61 @@ static int Run(NSDictionary *config) {
     if (panel.screen != virtualScreen || !panel.visible || Front() != pid) return 3;
     CGWindowID panelID = (CGWindowID)panel.windowNumber;
     CGRect panelBounds = CGRectMake(ai.x - 120, ai.y - 80, 240, 160);
-    Log(@"setup", @{@"mode":mode, @"chromeWindow":@(wid), @"initial":XY(initial),
+    Log(@"setup", @{@"mode":mode, @"sourceState":@(sourceState), @"chromeWindow":@(wid), @"initial":XY(initial),
         @"chromeOrigin":XY(origin), @"ai":XY(ai), @"panelWindow":@(panelID), @"markerCalibrated":@(capture.baseline)});
     if (!native) {
         Send(@"native", sky, source, getpid(), panelID, panelBounds, kCGEventMouseMoved, ai, ai, ai, group);
         Pump(0.13);
     }
+    if (menu) {
+        CGPoint target = start;
+        if (!CGRectContainsPoint(box, target) || CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft) ||
+            CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonRight)) return 3;
+        uint64_t began = Now();
+        Send(@"native", sky, source, pid, wid, box, kCGEventMouseMoved, target, target, target, group);
+        Pump(.06);
+        if (Front() != pid || WID(ChromeWindow(pid)) != wid) healthy = NO;
+        for (CGEventType kind : {kCGEventRightMouseDown, kCGEventRightMouseUp}) {
+            if (!healthy) break;
+            CGEventRef event = CGEventCreateMouseEvent(source, kind, target, kCGMouseButtonRight);
+            CGEventSetIntegerValueField(event, kCGMouseEventClickState, 1);
+            CGEventPost(kCGHIDEventTap, event);
+            CFRelease(event);
+        }
+        uint64_t appeared = 0;
+        for (int i = 0; healthy && i < 40 && !appeared; ++i) {
+            for (NSDictionary *window in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID))) {
+                if ([window[(__bridge NSString *)kCGWindowOwnerPID] intValue] == pid &&
+                    [window[(__bridge NSString *)kCGWindowLayer] intValue] >= NSMainMenuWindowLevel &&
+                    CGRectContainsPoint(CGRectInset(Bounds(window), -5, -5), target)) {
+                    appeared = Now();
+                    break;
+                }
+            }
+            if (!appeared) Pump(.02);
+        }
+        Log(@"menu-handover", @{@"appeared":@(appeared != 0), @"elapsedMs":@(appeared ? (appeared - began) / 1e6 : -1)});
+        if (appeared && Front() == pid) {
+            for (bool down : {true, false}) {
+                CGEventRef key = CGEventCreateKeyboardEvent(source, 53, down);
+                CGEventPost(kCGHIDEventTap, key);
+                CFRelease(key);
+            }
+            Pump(.15);
+        }
+        CGWarpMouseCursorPosition(ai);
+    }
+    if (dnd) {
+        start = global(page[@"drag"][0]);
+        end = global(page[@"drag"][1]);
+    }
     CGPoint last = start;
     CGPoint aiLast = ai;
     NSString *aiRoute = inverse ? @"sky" : @"native";
     BOOL aiHeld = NO;
-    BOOL healthy = YES;
     BOOL held = NO;
     int seq = 0;
-    for (int i = -1; i <= 9; i++) {
+    for (int i = wheel || cursorFixture ? 0 : -1; !menu && i <= (tooltip ? -1 : wheel ? 5 : cursorFixture ? 7 : 9); i++) {
         NSDictionary *current = ChromeWindow(pid);
         if (Front() != pid || WID(current) != wid || !CGRectEqualToRect(box, Bounds(current)) ||
             tapDisabled || !CGDisplayIsActive(did) || !CGRectEqualToRect(virtualBox, CGDisplayBounds(did))) {
@@ -380,19 +435,46 @@ static int Run(NSDictionary *config) {
         CGPoint p = CGPointMake(round(start.x + (end.x - start.x) * fraction), round(start.y + (end.y - start.y) * fraction));
         CGEventType type = i == -1 || hover ? kCGEventMouseMoved : i == 0 ? kCGEventLeftMouseDown :
             i == 9 ? kCGEventLeftMouseUp : kCGEventLeftMouseDragged;
-        if (!native) {
+        if (wheel) {
+            p = global(page[@"wheel"]);
+            type = kCGEventScrollWheel;
+        }
+        if (cursorFixture) {
+            p = global(page[@"cursors"][i / 2]);
+            p.x += i % 2;
+            type = kCGEventMouseMoved;
+        }
+        if (!native && !nativeCursor && !nativeTooltip) {
             [overlay setContentSize:shape.image.size];
             [overlay setFrameTopLeftPoint:NSMakePoint(p.x-shape.hotSpot.x, CGRectGetMaxY(main)-p.y+shape.hotSpot.y)];
             [overlay orderFrontRegardless];
         }
         uint64_t sendNs = Now();
         CGPoint client = CGPointMake(p.x-origin.x, p.y-origin.y);
-        if (cdp || shim) {
-            CGPoint delivered = CGPointMake(p.x, p.y + [config[@"shimScreenYOffset"] doubleValue]);
+        if ((cdp || shim) && !nativeDnD) {
+            if (nativeCursor || nativeTooltip) {
+                if (!CGRectContainsPoint(box, p)) { healthy = NO; break; }
+                Send(@"native", sky, source, pid, wid, box, type, p, p, p, group);
+                Pump(.16);
+            }
             struct pollfd input = {STDIN_FILENO, POLLIN, 0};
-            Log(cdp ? @"cdp-command" : @"shim-command", @{@"type":@(type), @"client":XY(client),
-                @"point":XY(delivered), @"window":@(wid)});
+            Log(cdp ? @"cdp-command" : @"shim-command", @{@"type":@(nativeCursor || nativeTooltip ? kCGEventNull : type), @"client":XY(client),
+                @"point":XY(p), @"window":@(wid),
+                @"wheel":wheel ? @[@((i % 3 == 2) ? 0 : -24), @(i < 3 ? 1 << i : 0),
+                    @(i < 3 ? 0 : i - 2)] : @[], @"cursorZone":@(cursorFixture ? i / 2 : -1)});
             if (poll(&input, 1, 1000) != 1 || getchar() != '+') { healthy = NO; break; }
+            if (cursorFixture) {
+                NSDictionary *asset = [NSDictionary dictionaryWithContentsOfFile:config[@"cursorAsset"]];
+                NSImage *bitmap = [[NSImage alloc] initWithData:asset[@"image"]];
+                if (bitmap && !nativeCursor) {
+                    bitmap.size = NSMakeSize([asset[@"size"][0] doubleValue], [asset[@"size"][1] doubleValue]);
+                    shape = [[NSCursor alloc] initWithImage:bitmap hotSpot:ReadPoint(asset[@"hotspot"])];
+                    image.image = shape.image;
+                    [image setFrameSize:shape.image.size];
+                    [overlay setContentSize:shape.image.size];
+                    [overlay setFrameTopLeftPoint:NSMakePoint(p.x-shape.hotSpot.x, CGRectGetMaxY(main)-p.y+shape.hotSpot.y)];
+                }
+            }
         } else {
             Send(native ? @"native" : mode, sky, source, pid, wid, box, type, p, last, ai, group);
         }
@@ -402,10 +484,33 @@ static int Run(NSDictionary *config) {
         NSRect overlayFrame = overlay.frame;
         CGPoint overlayHotspot = CGPointMake(NSMinX(overlayFrame) + shape.hotSpot.x,
             CGRectGetMaxY(main) - NSMaxY(overlayFrame) + shape.hotSpot.y);
-        Log(@"human", @{@"seq":@(++seq), @"type":@(type), @"held":@(held), @"sendNs":@(sendNs), @"point":XY(p),
+        Log(wheel ? @"wheel" : @"human", @{@"seq":@(++seq), @"type":@(type), @"held":@(held), @"sendNs":@(sendNs), @"point":XY(p),
             @"client":XY(client), @"system":XY(Pointer()),
             @"overlay":native ? (id)NSNull.null : XY(overlayHotspot), @"front":@(Front() == pid),
             @"globalHeld":@(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft))});
+        if (shimFault && i == 2) {
+            Log(@"shim-fault-barrier", @{@"globalHeld":@(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft))});
+            struct pollfd input = {STDIN_FILENO, POLLIN, 0};
+            if (poll(&input, 1, 3000) != 1 || getchar() != '+' || Front() != pid ||
+                WID(ChromeWindow(pid)) != wid || !CGRectEqualToRect(box, Bounds(ChromeWindow(pid)))) {
+                healthy = NO;
+                break;
+            }
+            for (CGEventType t : {kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseUp}) {
+                Send(@"native", sky, source, pid, wid, box, t, recovery, recovery, recovery, group);
+                Pump(.12);
+            }
+            Log(@"shim-native-after", @{@"globalHeld":@(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft)),
+                @"system":XY(Pointer()), @"expected":XY(recovery)});
+            break;
+        }
+        if (tooltip) {
+            Pump(1.5);
+            Log(@"tooltip-dwell", @{@"point":XY(p), @"system":XY(Pointer())});
+            struct pollfd input = {STDIN_FILENO, POLLIN, 0};
+            if (poll(&input, 1, 3000) != 1 || getchar() != '+') healthy = NO;
+        }
+        if (wheel || shimFault || cursorFixture || tooltip || dnd) continue;
         if ([mode isEqual:@"hold"] && i == 2) {
             Log(@"held-barrier", @{@"window":@(wid)});
             Pump(7);
@@ -439,7 +544,7 @@ static int Run(NSDictionary *config) {
     }
     if (aiHeld && panel.screen == virtualScreen && panel.visible)
         Send(aiRoute, sky, source, getpid(), panelID, panelBounds, kCGEventLeftMouseUp, aiLast, aiLast, aiLast, group + 100);
-    if (held && !cdp && !shim && Front() == pid && WID(ChromeWindow(pid)) == wid)
+    if (held && !cdp && (!shim || nativeDnD) && Front() == pid && WID(ChromeWindow(pid)) == wid)
         Send(native ? @"native" : ([mode isEqual:@"rewrite"] ? @"native" : mode), sky,
             source, pid, wid, box, kCGEventLeftMouseUp, last, last, ai, group);
     Pump(0.35);

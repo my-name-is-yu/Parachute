@@ -50,8 +50,9 @@ struct Sender {
     CGRect bounds;
     CGEventSourceRef source;
     int64_t group;
-    Sender(NSString *route, pid_t pid, CGWindowID window, CGRect bounds)
-        : route(route), pid(pid), window(window), bounds(bounds), source(CGEventSourceCreate(kCGEventSourceStatePrivate)),
+    Sender(NSString *route, pid_t pid, CGWindowID window, CGRect bounds,
+           CGEventSourceStateID state = kCGEventSourceStatePrivate)
+        : route(route), pid(pid), window(window), bounds(bounds), source(CGEventSourceCreate(state)),
           group(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) {}
     ~Sender() { if (source) CFRelease(source); }
     void send(CGEventRef event, CGPoint point) const {
@@ -109,6 +110,48 @@ struct Sender {
 - (void)mouseUp:(NSEvent *)event { [self record:@"up" event:event]; }
 - (void)scrollWheel:(NSEvent *)event { [self record:@"wheel" event:event]; }
 @end
+
+struct VirtualHold {
+    NSPanel *panel = nil;
+    Surface *view = nil;
+    CGPoint point;
+    bool held = false;
+    VirtualHold(CGPoint p) : point(p) {}
+    void post(CGEventType type) const {
+        CGEventRef event = CGEventCreateMouseEvent(NULL, type, point, kCGMouseButtonLeft);
+        CGEventSetIntegerValueField(event, kCGMouseEventClickState, 1);
+        CGEventPost(kCGHIDEventTap, event);
+        CFRelease(event);
+    }
+    bool start(pid_t foreground) {
+        panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(point.x - 50,
+            CGRectGetMaxY(Primary()) - point.y - 50, 100, 100)
+            styleMask:NSWindowStyleMaskNonactivatingPanel | NSWindowStyleMaskBorderless
+            backing:NSBackingStoreBuffered defer:NO];
+        panel.title = @"Parachute source-state counter";
+        view = [[Surface alloc] initWithFrame:panel.contentView.bounds];
+        view.seen = [NSMutableArray array];
+        panel.contentView = view;
+        [panel orderFrontRegardless];
+        Pump(.10);
+        CGRect bounds = Box(Window(getpid(), panel.title));
+        if (!panel.visible || Front() != foreground || !CGRectContainsPoint(bounds, point) ||
+            !CGPointEqualToPoint(Pointer(), point)) return false;
+        post(kCGEventLeftMouseDown);
+        held = true;
+        Pump(.12);
+        for (NSDictionary *event in view.seen)
+            if ([event[@"type"] isEqual:@"down"]) return true;
+        return false;
+    }
+    void release() {
+        if (!held) return;
+        post(kCGEventLeftMouseUp);
+        held = false;
+        Pump(.12);
+    }
+    ~VirtualHold() { release(); [panel orderOut:nil]; }
+};
 
 static CGPoint logicalPoint;
 static NSUInteger logicalButtons;
@@ -397,11 +440,18 @@ static int TextEdit(NSString *route, CGPoint virtualPoint, NSString *title) {
     if (resetStatus != kAXErrorSuccess || priorRange.location != reset.location || priorRange.length != reset.length) return 4;
     if (CGWarpMouseCursorPosition(virtualPoint) != kCGErrorSuccess) return 4;
     Pump(.1);
-    Sender sender(route,pid,wid,b);
+    NSArray *overlap = [route componentsSeparatedByString:@":"];
+    CGEventSourceStateID state = overlap.count == 3 ? (CGEventSourceStateID)[overlap[1] intValue] : kCGEventSourceStatePrivate;
+    BOOL realHeld = overlap.count == 3 && [overlap[2] isEqual:@"held"];
+    VirtualHold ai(virtualPoint);
+    if (realHeld && !ai.start(pid)) return 5;
+    Sender sender(overlap[0],pid,wid,b,state);
+    if (!sender.source) return 5;
     sender.mouse(kCGEventMouseMoved,start); Pump(.15);
     sender.mouse(kCGEventLeftMouseDown,start); Pump(.15);
     CGPoint maxErrorFromV = Pointer();
     double maxDelta = hypot(maxErrorFromV.x - virtualPoint.x, maxErrorFromV.y - virtualPoint.y);
+    int realHeldSamples = 0;
     for (int index = 1; index <= 8; index++) {
         if (Front() != pid || !CGRectEqualToRect(Box(Window(pid, title)),b)) {
             if ([route isEqual:@"native"]) {
@@ -413,16 +463,19 @@ static int TextEdit(NSString *route, CGPoint virtualPoint, NSString *title) {
         CGPoint point = CGPointMake(start.x + (end.x - start.x) * index / 8.0, end.y);
         sender.mouse(kCGEventLeftMouseDragged,point); Pump(.1);
         CGPoint sampled = Pointer();
+        realHeldSamples += CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonLeft);
         maxDelta = fmax(maxDelta, hypot(sampled.x - virtualPoint.x, sampled.y - virtualPoint.y));
     }
     sender.mouse(kCGEventLeftMouseUp,end); Pump(.2);
+    ai.release();
     CFRange selected = {};
     id rangeValue = AXRead(text,kAXSelectedTextRangeAttribute);
     if (rangeValue && CFGetTypeID((__bridge CFTypeRef)rangeValue) == AXValueGetTypeID())
         AXValueGetValue((__bridge AXValueRef)rangeValue,kAXValueTypeCFRange,&selected);
     NSString *selectedText = AXRead(text,kAXSelectedTextAttribute);
     Emit(@"textedit-selection", @{@"route":route, @"text":selectedText ?: @"", @"range":@[@(selected.location),@(selected.length)],
-        @"system":XY(Pointer()), @"virtual":XY(virtualPoint), @"maxHeldDistanceFromVirtual":@(maxDelta), @"front":@(Front() == pid)});
+        @"system":XY(Pointer()), @"virtual":XY(virtualPoint), @"maxHeldDistanceFromVirtual":@(maxDelta), @"front":@(Front() == pid),
+        @"realHeldSamples":@(realHeldSamples), @"aiEvents":ai.view.seen ?: @[]});
     return 0;
 }
 

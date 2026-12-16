@@ -188,3 +188,58 @@ python3 -B run.py --chromium-snapshot 1774315 --shim-screen-y-offset 56 --runs 3
 ```
 
 The watchdog has a separate shim recovery path for a browser that disappears. It only posts a release at the owned virtual waypoint, and never sends a recovery click when the browser is gone. The final matrix was not visually verified and does not exercise forced shim recovery.
+
+## Phase 7: Chromium lease loss, cursor, wheel and native UI
+
+Same Chromium snapshot and isolated VM. The runner kept the browser alive, terminated the process holding the controller socket with SIGKILL during a selected drag, and sent a separate native move/down/up to the recovery button. Chromium reported synthetic mouse-up followed by a trusted native button click in **3/3**. Browser stderr printed `chrome-lab: controller loss release=1 realButtons=0` in **3/3**. Each command renews the 1.5 s held-stroke receive lease; EOF also ends it. No forced browser-process crash or deliberately wedged main thread was tested. A shim that crashes its host cannot restore that browser's editing state.
+
+| Interaction | Observed | Boundary |
+|---|---|---|
+| Cursor artwork (I-beam, hand, E–W resize, arrow) | Hooked `NSCursor` set/push, sent TIFF and point-space hotspot to the overlay. Native vs injected image digest matched **12/12** second samples and **0/12** first samples on entering a zone. | Late updates are real: the first reply used the previous artwork. VM backing scale was 1×; Retina and output pixels were not compared. The original setters still run, so global shape isolation is not established. |
+| Browser title tooltip | An initial native screenshot visibly showed `Parachute title tooltip`; the paired direct-view screenshot showed CSS hover without a tooltip. | Neither screenshot in the repeat showed the tooltip; OS prompts overlapped the fixture. Native presentation was observed once, not reproduced reliably. See `.work/phase7/ui-shim-tooltip-{native,view}-1.png`. |
+| `scrollWheel:` | AppKit view received **18/18** requested deltas plus `phase` and `momentumPhase`: 1/4/8 in each sequence. Each page saw two trusted 24 px wheel deltas and scrolled 48 px. | This did not establish renderer/compositor momentum parity; the other phase/momentum events produced no extra DOM deltas in this fixture. |
+| Context menu, real-cursor handover | **3/3** trusted DOM `contextmenu` events and Chromium-owned menu-layer windows. Median **201.3 ms** from handover start to window readback (191.2–265.6 ms), including the programmed 60 ms pause and polling; Escape sent only while Chromium remained frontmost. | Not a two-pointer menu route, not input-to-paint. |
+| HTML5 DnD | `dragstart` **3/3** from direct view and **3/3** from native synthetic input; all six ended with `dropEffect=none`, no correct drop. | The native positive control did not complete, so this does not isolate the shim as the cause. `NSDraggingSession`, Finder and TextEdit destinations unmeasured. |
+
+The 21-trial matrix reported **21/21** normal cursor restores. Use fresh result paths:
+
+```sh
+mkdir -p .work/phase7
+python3 -B run.py --chromium-snapshot 1774315 --shim-screen-y-offset 56 --runs 3 \
+  --modes shim-fault-view shim-wheel-view shim-cursor-native shim-cursor-view \
+          shim-menu-native shim-dnd-native shim-dnd-view --output .work/phase7/final.jsonl
+python3 -B run.py --chromium-snapshot 1774315 --shim-screen-y-offset 56 --runs 1 \
+  --modes shim-tooltip-native shim-tooltip-view --output .work/phase7/tooltip-final.jsonl
+sh platform-signatures.sh
+```
+
+`platform-signatures.sh` inventories macOS security posture without changing it. TextEdit and Finder were platform-signed; Finder had library validation and SIP was enabled. None of those static checks proves a particular loader refusal. No SIP/AMFI change, loader bypass or system app injection was attempted. A separate Electron download was blocked by the release query's HTTP 403, and no Electron binary was installed locally.
+
+## Phase 8: What generalizes without changing the app bundle?
+
+Reviewed `d5c2f4d` without switching branches. Universal-control's `StateProbe.swift` used a local down/up latch to paint even when AppKit and CG held-button queries reported zero. `RoutingProbe.swift` showed that arrival at an app and window is not sufficient: first-mouse policy, key responder state, and tracking-loop delivery still matter. The untouched CotEditor holdout verified **2/8** semantic operations with **6/8** pre-dispatch refusals. Use observable, interaction-specific capabilities rather than treating a successful post or a correct selection as proof of independent state.
+
+| Route | Measured result | What the result does not establish |
+|---|---|---|
+| Unmodified TextEdit; stamped SkyLight with private, combined-session and HID-system event sources | Exact selection **18/18** from an AX-verified empty range; **0 pt** sampled real-cursor displacement from the virtual waypoint. AI panel held the real button for **72/72** drag samples across nine held trials; it was released for **72/72** samples across nine idle trials. | Selection succeeded under both conditions, but there was no in-process query of the state TextEdit actually read. Hover/native tracking and system drag-and-drop remain unmeasured here. |
+| Unmodified installed Chrome; same three source states | Exact selection **18/18**, no sampled system-cursor leaks, but pre-down move missing **18/18**. All **72/72** human drag callbacks carried `buttons=0` when the real button was released; all **72/72** carried `buttons=1` during the real hold. No source choice reversed that result. | The source ID on the event does not isolate the state Chromium consumes on this route. This does not rule out other WindowServer connections, event APIs or dispatch paths. The Chrome runner also uses the selected source ID for its AI posts; the real latch is measured, not inferred from that ID. |
+| Unmodified installed Chrome; targeted hover with private source | **0/33** trusted human moves reached the page; all **9/9** AI drag callbacks arrived. | This rules out this hover route, not a missing human button mask in a delivered hover. |
+| Unmodified Chromium snapshot; AppKit hit-test inside the opt-in shim | AppKit selected the Chromium content view without a class-name check. Exact selection **3/3**, human drag buttons=1 **24/24**, AI clicks **9/9** during observed selection; trusted CSS hover with human buttons=0 for **30/30** AI-held moves, AI drag callbacks **9/9**. No sampled cursor leak or coordinate error. | This is class-agnostic targeting, not a general tracking engine. It retains Chromium-only launch gating and fixture calibration, and only the Chromium renderer was tested. It pins direct callbacks to the hit view, not to a WindowServer capture. |
+| Direct Chromium class-lookup control, same run | Hover **30/30** during AI hold. Exact selection **2/3**; one trial showed a **56 pt** mismatch. | Both shim variants use the same fixed offset; the result is not evidence that hit-testing corrected geometry. |
+| Platform apps | TextEdit exercised without injection. Finder and Safari reported platform signatures and library validation; Notes reported a platform signature but not library-validation flags. | Static classification only for Finder, Safari and Notes. No runtime loader tests and no user data opened. |
+
+The smallest common mechanism that worked inside Chromium was **hit-test + captured view + dispatch-scoped state queries**. The smallest common mechanism without injection was **stamped delivery + independent effect readback**; it gives useful selection but not isolated hover or button state. Prototype the former next on an opt-in non-browser receiver with an AppKit tracking loop before claiming cross-app support. Do not infer per-app injection coverage from signatures or bypass a loader refusal to make a capability appear supported.
+
+Reproduce with fresh paths:
+
+```sh
+mkdir -p .work/phase8
+python3 -B native.py textedit --source-overlap --output .work/phase8/textedit.jsonl
+for state in -1 0 1; do
+  python3 -B run.py --source-state "$state" --runs 3 --modes sky sky-dual \
+    --output ".work/phase8/chrome-$state.jsonl"
+done
+python3 -B run.py --chromium-snapshot 1774315 --shim-screen-y-offset 56 --runs 3 \
+  --modes shim-click-hit shim-hover-hit shim-click-view shim-hover-view --output .work/phase8/hit.jsonl
+python3 -B run.py --runs 3 --modes sky-hover-dual --output .work/phase8/chrome-hover.jsonl
+```

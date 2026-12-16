@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 import argparse
+import base64
 import collections
 import functools
+import hashlib
 import http.server
 import json
 import math
 import os
 from pathlib import Path
+import plistlib
 import queue
 import signal
 import socket
 import statistics
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -23,8 +27,11 @@ CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 CHROME_LAB = Path.home() / "repos/ext/ChromeLab.app/Contents/MacOS/Google Chrome"
 EXPECTED = "青い空に白い雲が流れる"
 MODES = ("native", "pid", "sky", "rewrite", "alternative", "cdp")
-EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "cdp-dual", "alternative-dual",
-               "shim-click", "shim-hover", "shim-click-view", "shim-hover-view")
+EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "sky-hover-dual",
+               "cdp-dual", "alternative-dual",
+               "shim-click", "shim-hover", "shim-click-view", "shim-hover-view", "shim-fault-view", "shim-wheel-view",
+               "shim-cursor-view", "shim-cursor-native", "shim-tooltip-view", "shim-tooltip-native",
+               "shim-menu-native", "shim-dnd-view", "shim-dnd-native", "shim-click-hit", "shim-hover-hit")
 
 
 def build_binary(source, output, frameworks):
@@ -164,7 +171,17 @@ def summarize(mode, rows, status):
     hover_matches = [r for r in motions if r["target"] == "text" and r["hovered"] and r["buttons"] == 0 and r["trusted"]
                      and ai_downs and clicks and ai_downs[0]["ns"] <= r["receiveNs"] < clicks[-1]["ns"]
                      and any(x["globalHeld"] and math.dist(r["point"], x["client"]) <= 1 for x in events)]
+    fault = only(rows, "runner", "shim-controller-killed")
+    after_fault = only(rows, "probe", "shim-native-after")
+    post_fault = [r for r in dom if fault and r["receiveNs"] > fault[0]["ns"]]
     return {"stage": "runner", "kind": "summary", "status": status, "mode": mode, "exactSelection": exact,
+            "shimFaultRecovered": bool(after_fault and not after_fault[0]["globalHeld"]
+                                       and math.dist(after_fault[0]["system"], after_fault[0]["expected"]) <= 1
+                                       and any(r["kind"] == "recovery-click" for r in post_fault)
+                                       and any(r["kind"] == "mousedown" and r["target"] == "recover" and
+                                               r["trusted"] and r["buttons"] == 1 for r in post_fault)),
+            "wheelDeltas": [r["dy"] for r in dom if r["kind"] == "wheel" and r["trusted"]],
+            "scrollTop": max((r["top"] for r in dom if r["kind"] == "scroll"), default=0),
             "selection": {k: final.get(k) for k in ("text", "anchor", "focus", "inLine", "hovered")},
             "focusPreserved": focus, "humanPosted": len(events), "humanMissing": missing,
             "extraMouseCallbacks": extras, "dragButtonsWrong": dragButtonsWrong,
@@ -172,7 +189,7 @@ def summarize(mode, rows, status):
             "aiClicks": len(clicks), "aiWhileHumanHeld": len([r for r in overlaps if r["humanHeld"]]),
             "aiDuringObservedSelection": actual_overlap,
             "aiDragCallbacks": len(only(rows, "probe", "ai-drag")),
-            "hoverDuringRealHold": len(hover_matches) if mode.startswith("shim-hover") else None,
+            "hoverDuringRealHold": len(hover_matches) if mode.startswith("shim-hover") or mode == "sky-hover-dual" else None,
             "aiAimMaxPt": max((math.dist(x["system"], x["target"]) for x in overlaps if not mode.startswith("alternative")),
                              default=None),
             "nativeCursorMaxPt": max((math.dist(x["system"], x["point"]) for x in events
@@ -220,7 +237,8 @@ def open_cdp(profile, page_url):
     return driver, messages
 
 
-def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromium_snapshot=None, shim_screen_y_offset=0):
+def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromium_snapshot=None, shim_screen_y_offset=0,
+          source_state=None):
     dom = []
     probe_rows = []
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Page, rows=dom))
@@ -259,7 +277,7 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
             diagnostic_path = WORK / "chrome.log"
             if mode.startswith("shim-"):
                 executable = chromium_snapshot or CHROME_LAB
-                extra += ["--disable-breakpad", "--no-proxy-server",
+                extra += ["--disable-breakpad", "--no-proxy-server", "--use-mock-keychain",
                           "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"]
                 if lab_no_sandbox:
                     extra.append("--no-sandbox")
@@ -297,6 +315,11 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                 driver, messages = open_cdp(profile, url)
             config = {"mode": mode, "pid": chrome.pid, "display": display, "page": ready,
                       "chromiumSnapshot": bool(chromium_snapshot), "shimScreenYOffset": shim_screen_y_offset}
+            if source_state is not None:
+                config["sourceState"] = source_state
+            if mode.startswith("shim-cursor-"):
+                cursor_asset = Path(profile) / "cursor.plist"
+                config["cursorAsset"] = str(cursor_asset)
             if snapshot:
                 config["snapshot"] = str(snapshot.resolve())
             settings = Path(profile) / "probe.json"
@@ -321,11 +344,36 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                     proc.stdin.write("+" if reply and "result" in reply else "-")
                     proc.stdin.flush()
                 if row["kind"] == "shim-command":
-                    request = (row["window"], row["type"], *row["point"], int(mode.endswith("-view")))
+                    cursor_zone = row["cursorZone"]
+                    route = (4 if mode.endswith("-hit") else int(mode.endswith("-view"))) | (2 if cursor_zone >= 0 else 0)
+                    request = (row["window"], row["type"], *row["point"], route, *row["wheel"])
                     control.sendall((" ".join(map(str,request)) + "\n").encode())
                     reply = json.loads(shim_input.readline())
-                    record({"stage": "runner", "kind": "shim-reply", "type": row["type"], "reply": reply})
+                    cursor = reply.get("cursor", {})
+                    encoded = cursor.pop("image", "")
+                    if cursor_zone >= 0 and encoded:
+                        bitmap = base64.b64decode(encoded, validate=True)
+                        cursor_asset.write_bytes(plistlib.dumps({**cursor, "image": bitmap}))
+                        cursor["digest"] = hashlib.sha256(bitmap).hexdigest()
+                    record({"stage": "runner", "kind": "shim-reply", "type": row["type"], "cursorZone": cursor_zone, "reply": reply})
                     proc.stdin.write("+" if reply.get("delivered") else "-")
+                    proc.stdin.flush()
+                if row["kind"] == "shim-fault-barrier":
+                    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                                          pass_fds=(control.fileno(),)) as owner:
+                        shim_input.close()
+                        control.close()
+                        owner.kill()
+                        code = owner.wait(timeout=2)
+                    record({"stage": "runner", "kind": "shim-controller-killed", "code": code,
+                            "ns": time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)})
+                    time.sleep(.2)
+                    proc.stdin.write("+")
+                    proc.stdin.flush()
+                if row["kind"] == "tooltip-dwell":
+                    capture = output.with_name(f"{output.stem}-{mode}-{ordinal}.png")
+                    subprocess.run(["screencapture", "-x", "-m", str(capture)], check=True, timeout=2)
+                    proc.stdin.write("+")
                     proc.stdin.flush()
                 if row["kind"] == "setup":
                     setup = row
@@ -370,12 +418,15 @@ def main():
     parser.add_argument("--lab-no-sandbox", action="store_true", help="Disposable ChromeLab trials only")
     parser.add_argument("--chromium-snapshot", type=int, metavar="REVISION")
     parser.add_argument("--shim-screen-y-offset", type=int, default=0, metavar="POINTS")
+    parser.add_argument("--source-state", type=int, choices=(-1, 0, 1), help="CGEventSource state ID for SkyLight controls")
     args = parser.parse_args()
     if args.output.exists() or not args.output.parent.is_dir() or not 1 <= args.runs <= 5:
         parser.error("use a fresh output path in an existing directory and 1–5 repetitions")
     if (args.lab_no_sandbox or args.chromium_snapshot is not None or args.shim_screen_y_offset) and not all(
             mode.startswith("shim-") for mode in args.modes):
         parser.error("Disposable browser options are only for shim modes")
+    if args.source_state is not None and not all(mode in ("sky", "sky-dual", "sky-hover-dual") for mode in args.modes):
+        parser.error("--source-state requires SkyLight control modes")
     chromium_snapshot = None
     if args.chromium_snapshot is not None:
         chromium_snapshot = (Path.home() / "repos/ext" / f"chromium-{args.chromium_snapshot}" /
@@ -408,7 +459,8 @@ def main():
             for mode in args.modes:
                 if mode != "hold":
                     summaries.append(trial(mode, info["did"], round_index + 1, args.output, args.snapshot,
-                                           args.lab_no_sandbox, chromium_snapshot, args.shim_screen_y_offset))
+                                           args.lab_no_sandbox, chromium_snapshot, args.shim_screen_y_offset,
+                                           args.source_state))
         if "hold" in args.modes:
             summaries.append(trial("hold", info["did"], 1, args.output, None))
     finally:
@@ -419,6 +471,8 @@ def main():
             return row["forcedRecoveryVerified"]
         if row["status"] != 0 or not row["normalRestore"]:
             return False
+        if mode == "shim-fault-view":
+            return row["shimFaultRecovered"]
         if mode in ("native", "cdp") and not (row["exactSelection"] and row["focusPreserved"]
                                              and not row["humanMissing"] and not row["dragButtonsWrong"]):
             return False

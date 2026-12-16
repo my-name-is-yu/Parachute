@@ -2,6 +2,7 @@
 #import <objc/runtime.h>
 #include <mach-o/dyld.h>
 #include <dlfcn.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -12,7 +13,10 @@ static CGPoint location;
 static NSUInteger buttons;
 static unsigned reads[4];
 static IMP originalLocation, originalButtons, originalOutside;
+static IMP originalCursorSet, originalCursorPush;
 static bool (*realButtonState)(CGEventSourceStateID, CGMouseButton);
+static NSCursor *reportedCursor;
+static __weak NSView *hitCapture;
 
 static CGPoint MouseLocation(id self, SEL cmd) {
     if (!pthread_main_np() || !active) return ((CGPoint (*)(id, SEL))originalLocation)(self,cmd);
@@ -36,6 +40,25 @@ static bool ButtonState(CGEventSourceStateID state, CGMouseButton button) {
     }
     return realButtonState ? realButtonState(state, button) : false;
 }
+static void CursorSet(NSCursor *self, SEL cmd) {
+    if (pthread_main_np()) reportedCursor = self;
+    ((void (*)(id, SEL))originalCursorSet)(self, cmd);
+}
+static void CursorPush(NSCursor *self, SEL cmd) {
+    if (pthread_main_np()) reportedCursor = self;
+    ((void (*)(id, SEL))originalCursorPush)(self, cmd);
+}
+static NSDictionary *CursorInfo(bool includeImage) {
+    NSCursor *cursor = reportedCursor;
+    if (!cursor) return @{@"reported":@NO};
+    NSImage *image = cursor.image;
+    NSMutableArray *scales = [NSMutableArray array];
+    for (NSImageRep *rep in image.representations)
+        if (rep.pixelsWide > 0 && rep.size.width > 0) [scales addObject:@(rep.pixelsWide / rep.size.width)];
+    return @{@"reported":@YES, @"image":includeImage ? [image.TIFFRepresentation base64EncodedStringWithOptions:0] ?: @"" : @"",
+             @"size":@[@(image.size.width),@(image.size.height)],
+             @"hotspot":@[@(cursor.hotSpot.x),@(cursor.hotSpot.y)], @"scales":scales};
+}
 __attribute__((used, section("__DATA,__interpose")))
 static const struct { const void *replacement; const void *original; } interposeButton = {
     (const void *)ButtonState, (const void *)CGEventSourceButtonState
@@ -51,45 +74,69 @@ static NSView *WebView(NSView *root, NSPoint point) {
     return nil;
 }
 
-static NSDictionary *Deliver(unsigned int wid, unsigned int type, double x, double y, bool direct) {
+static NSDictionary *Deliver(unsigned int wid, unsigned int type, double x, double y, unsigned int route,
+                             int delta = 0, int phase = 0, int momentum = 0, bool cursorImage = false) {
     NSWindow *window = [NSApp windowWithWindowNumber:wid];
     if (!window || !window.keyWindow || !window.visible || !NSApp.active ||
         !CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()), CGPointMake(x,y))) return @{@"delivered":@NO, @"why":@"window gate"};
+    if (type == kCGEventNull) return @{@"delivered":@YES, @"cursor":CursorInfo(cursorImage)};
     NSEventType kind;
     switch (type) {
         case kCGEventMouseMoved: kind = NSEventTypeMouseMoved; break;
         case kCGEventLeftMouseDown: kind = NSEventTypeLeftMouseDown; break;
         case kCGEventLeftMouseDragged: kind = NSEventTypeLeftMouseDragged; break;
         case kCGEventLeftMouseUp: kind = NSEventTypeLeftMouseUp; break;
+        case kCGEventScrollWheel: kind = NSEventTypeScrollWheel; break;
         default: return @{@"delivered":@NO, @"why":@"event gate"};
     }
+    double screenHeight = CGRectGetMaxY(CGDisplayBounds(CGMainDisplayID()));
+    location = CGPointMake(x, screenHeight - y);
+    CGPoint local = [window convertPointFromScreen:location];
     CGPoint point = {x,y};
-    CGEventRef cg = CGEventCreateMouseEvent(NULL, (CGEventType)type, point, kCGMouseButtonLeft);
+    CGEventRef cg = type == kCGEventScrollWheel
+        ? CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, delta)
+        : CGEventCreateMouseEvent(NULL, (CGEventType)type, point, kCGMouseButtonLeft);
     if (!cg) return @{@"delivered":@NO, @"why":@"event allocation"};
-    CGEventSetIntegerValueField(cg, kCGMouseEventClickState, kind == NSEventTypeMouseMoved ? 0 : 1);
+    if (type == kCGEventScrollWheel) {
+        CGEventSetLocation(cg, CGPointMake(local.x, screenHeight - local.y));
+        CGEventSetIntegerValueField(cg, kCGScrollWheelEventScrollPhase, phase);
+        CGEventSetIntegerValueField(cg, kCGScrollWheelEventMomentumPhase, momentum);
+    } else {
+        CGEventSetIntegerValueField(cg, kCGMouseEventClickState, kind == NSEventTypeMouseMoved ? 0 : 1);
+    }
     CGEventSetIntegerValueField(cg, kCGMouseEventWindowUnderMousePointer, wid);
     CGEventSetIntegerValueField(cg, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, wid);
     NSEvent *event = [NSEvent eventWithCGEvent:cg];
     CFRelease(cg);
-    location = CGPointMake(x, CGRectGetMaxY(CGDisplayBounds(CGMainDisplayID())) - y);
-    CGPoint local = [window convertPointFromScreen:location];
     buttons = kind == NSEventTypeLeftMouseDragged || kind == NSEventTypeLeftMouseDown;
-    event = [NSEvent mouseEventWithType:kind location:local modifierFlags:event.modifierFlags
+    if (kind != NSEventTypeScrollWheel) event = [NSEvent mouseEventWithType:kind location:local modifierFlags:event.modifierFlags
         timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:wid context:nil eventNumber:719
         clickCount:kind == NSEventTypeMouseMoved ? 0 : 1 pressure:buttons ? 1 : 0];
     if (!event) return @{@"delivered":@NO, @"why":@"AppKit event allocation"};
-    NSView *view = direct ? WebView(window.contentView, local) : nil;
-    if (direct && !view) return @{@"delivered":@NO, @"why":@"renderer view not found"};
+    NSView *view = nil;
+    if (route == 4) {
+        NSView *root = window.contentView;
+        view = kind == NSEventTypeLeftMouseDragged || kind == NSEventTypeLeftMouseUp
+            ? hitCapture : [root hitTest:[root.superview convertPoint:local fromView:nil]];
+        if (!view || view.window != window || view.hiddenOrHasHiddenAncestor)
+            return @{@"delivered":@NO, @"why":@"hit-test target unavailable"};
+    } else if (route == 1) {
+        view = WebView(window.contentView, local);
+        if (!view) return @{@"delivered":@NO, @"why":@"renderer view not found"};
+    }
     bool real = CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
     memset(reads, 0, sizeof(reads));
     active = true;
     @try {
-        if (!direct) {
+        if (!route) {
             [window sendEvent:event];
+        } else if (kind == NSEventTypeScrollWheel) {
+            [view scrollWheel:event];
         } else if (kind == NSEventTypeMouseMoved) {
             [view mouseMoved:event];
         } else if (kind == NSEventTypeLeftMouseDown) {
             [view mouseDown:event];
+            if (route == 4) hitCapture = view;
         } else if (kind == NSEventTypeLeftMouseDragged) {
             [view mouseDragged:event];
         } else {
@@ -97,8 +144,12 @@ static NSDictionary *Deliver(unsigned int wid, unsigned int type, double x, doub
         }
     } @finally {
         active = false;
+        if (route == 4 && kind == NSEventTypeLeftMouseUp) hitCapture = nil;
     }
     return @{@"delivered":@YES, @"real":@(real), @"logical":@(buttons), @"reads":@[@(reads[0]),@(reads[1]),@(reads[2]),@(reads[3])],
+        @"cursor":CursorInfo(cursorImage),
+        @"wheel":kind == NSEventTypeScrollWheel ? @[@(event.scrollingDeltaY),@(event.phase),@(event.momentumPhase)] : @[],
+        @"eventLocation":@[@(event.locationInWindow.x),@(event.locationInWindow.y)],
         @"view":view ? NSStringFromClass(view.class) : @"window", @"local":@[@(local.x),@(local.y)]};
 }
 
@@ -114,23 +165,48 @@ static void Serve(const char *path) {
     if (connect(fd,(struct sockaddr *)&address,sizeof(address))) { close(fd); return; }
     FILE *stream = fdopen(fd,"r");
     if (!stream) { close(fd); return; }
+    setvbuf(stream, nullptr, _IONBF, 0);
     dprintf(fd,"{\"ready\":true,\"pid\":%d}\n",getpid());
     char line[160];
-    while (fgets(line,sizeof(line),stream)) {
+    bool held = false;
+    unsigned int capture = 0, route = 0;
+    double lastX = 0, lastY = 0;
+    struct pollfd input = {fd, POLLIN, 0};
+    while (poll(&input, 1, held ? 1500 : -1) > 0) {
+        struct timeval receiveTimeout = {1, 500000};
+        if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &receiveTimeout, sizeof(receiveTimeout)) ||
+            !fgets(line,sizeof(line),stream) || !strchr(line,'\n')) break;
         unsigned int wid, kind, direct;
         double x,y;
-        if (sscanf(line,"%u %u %lf %lf %u",&wid,&kind,&x,&y,&direct) != 5 || !isfinite(x) || !isfinite(y)) break;
+        int delta = 0, phase = 0, momentum = 0;
+        int fields = sscanf(line,"%u %u %lf %lf %u %d %d %d",&wid,&kind,&x,&y,&direct,&delta,&phase,&momentum);
+        if ((fields != 5 && fields != 8) || (direct != 0 && direct != 1 && direct != 2 && direct != 3 && direct != 4) ||
+            !isfinite(x) || !isfinite(y) ||
+            (held && (wid != capture || direct != route))) break;
         @autoreleasepool {
             __block NSDictionary *reply;
             dispatch_sync(dispatch_get_main_queue(), ^{
-                @try { reply = Deliver(wid,kind,x,y,direct); }
+                @try { reply = Deliver(wid,kind,x,y,direct & ~2U,delta,phase,momentum,direct & 2); }
                 @catch (NSException *exception) { reply = @{@"delivered":@NO,@"why":exception.reason ?: exception.name}; }
             });
+            if ([reply[@"delivered"] boolValue] &&
+                (kind == kCGEventLeftMouseDown || kind == kCGEventLeftMouseDragged || kind == kCGEventLeftMouseUp)) {
+                held = kind != kCGEventLeftMouseUp;
+                capture = wid; route = direct; lastX = x; lastY = y;
+            }
             NSData *data = [NSJSONSerialization dataWithJSONObject:reply options:0 error:nil];
             if (!data || dprintf(fd,"%.*s\n",(int)data.length,(const char *)data.bytes) < 0) break;
         }
     }
     fclose(stream);
+    if (held) dispatch_async(dispatch_get_main_queue(), ^{
+        bool released = false;
+        @try {
+            released = [Deliver(capture,kCGEventLeftMouseUp,lastX,lastY,route & ~2U)[@"delivered"] boolValue];
+        } @catch (NSException *exception) {}
+        fprintf(stderr, "chrome-lab: controller loss release=%d realButtons=%lu\n",
+                released, (unsigned long)NSEvent.pressedMouseButtons);
+    });
 }
 
 __attribute__((constructor)) static void LoadChromeLab() {
@@ -157,6 +233,8 @@ __attribute__((constructor)) static void LoadChromeLab() {
         originalLocation = method_setImplementation(class_getClassMethod(NSEvent.class,@selector(mouseLocation)),(IMP)MouseLocation);
         originalButtons = method_setImplementation(class_getClassMethod(NSEvent.class,@selector(pressedMouseButtons)),(IMP)Pressed);
         originalOutside = method_setImplementation(class_getInstanceMethod(NSWindow.class,@selector(mouseLocationOutsideOfEventStream)),(IMP)Outside);
+        originalCursorSet = method_setImplementation(class_getInstanceMethod(NSCursor.class,@selector(set)),(IMP)CursorSet);
+        originalCursorPush = method_setImplementation(class_getInstanceMethod(NSCursor.class,@selector(push)),(IMP)CursorPush);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{ Serve(controlPath); free(controlPath); });
     });
 }
