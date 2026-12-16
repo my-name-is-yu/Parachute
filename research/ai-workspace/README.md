@@ -1,5 +1,7 @@
 # AI Workspace PoC
 
+For current findings, the product implementation and reproducible evidence, start with [the research handoff](HANDOFF.md).
+
 macOS 14+ / Xcode Command Line Tools / Python 3. Run from this directory. Grant **Accessibility** and **Screen Recording** to the launching terminal or the app macOS names in System Settings; relaunch it if prompted. Do not disable SIP or TCC.
 
 This creates an extended display in the **same GUI session**, not a separate keyboard, mouse or WindowServer seat. App launch and window-creation commands may activate the AI app. Use a disposable profile, synthetic documents and a test account; some apps share data or refuse to open a second instance. The tool does not migrate an existing instance, route to every system dialog, or sandbox the launched app.
