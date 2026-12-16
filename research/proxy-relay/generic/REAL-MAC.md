@@ -18,3 +18,13 @@ Choose the numeric ID for the exact Chrome B title printed by `make windows` (no
 Use `make run WID=12345 FLAGS='--read-only'` to isolate discovery and capture; `--native-input` removes the inactive PID bridge without changing AX targeting; `--physical` isolates display placement; `--hit-only` disables the bounded geometry fallback; `--extra` enables experimental wheel/slider/text handling (off by default). The baseline isolates the renderer and coordinate relay as a pair, using its original single-button AX readback instead of ScreenCaptureKit. Unsupported hits do not forward raw events to Chrome.
 
 For a control page, run `python3 ../run.py ../.work/local-mixed manual --mixed` in a separate terminal and open the printed B URL. The three colored controls change position after each successful activation. The automated VM coverage harness is only for an isolated GUI session: it switches input sources, moves the cursor and posts diagnostic keys to its disposable Chrome instance.
+
+## Experimental Chrome gestures
+
+`make run WID=12345 FLAGS=--chrome-gestures` opts into Chrome wheel and range-input relay without enabling experimental text input. Wheel relay prefers scrollbar/page operations when advertised, then tries `AXScrollToVisible` on a directional offscreen control in the verified viewport. This can jump to that control rather than scrolling by the wheel's exact delta; pages without a reachable AX destination can still do nothing. Range drags can resolve a uniquely hit slider within B and perform one AX increment/decrement per gesture. This is not absolute thumb positioning or drag-to-select text. No raw events are posted to Chrome B.
+
+In the VM, run `python3 coverage.py ../.work/chrome-gestures --chrome-gestures` from this directory after building (use a new output directory). With a virtual proxy and two windows in the same Chrome instance, the DOM range changed from 50 to 51 and `document.scrollingElement.scrollTop` changed from 0 to 185, both 3/3. A retained marked Japanese `か` until deliberate Return in 3/3, with no sampled changes in focus, cursor, window geometry or order. This is a research-client trial, not stock Skydive or Codex verification.
+
+## VM permission limitation
+
+In this VM, System Settings required an administrator password to enable Accessibility for the bundle. `tccutil` only offered reset, and the scoped root SQLite transaction against the system TCC database failed with `attempt to write a readonly database (8)`. No permissions were changed. Use the System Settings grants above with an administrator on the real Mac; the CLI-hosted VM measurements do not verify standalone launch beyond the permission gate.

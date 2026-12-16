@@ -15,15 +15,19 @@ static NSArray *TargetPath(Mirror *mirror, id item) {
     return nil;
 }
 
-static NSArray *HitPath(Surface *surface, NSPoint local, BOOL hitOnly) {
-    Mirror *mirror = surface.mirror;
+static NSPoint SourcePoint(Surface *surface, NSPoint local) {
     NSRect bounds = surface.bounds;
-    if (![mirror valid] || !NSPointInRect(local, bounds)) return nil;
-    NSRect source = Bounds(Ref(mirror.origin));
+    NSRect source = Bounds(Ref(surface.mirror.origin));
     CGFloat x = (local.x - NSMinX(bounds)) / NSWidth(bounds);
     CGFloat y = (local.y - NSMinY(bounds)) / NSHeight(bounds);
-    NSPoint point = NSMakePoint(NSMinX(source) + x * NSWidth(source),
+    return NSMakePoint(NSMinX(source) + x * NSWidth(source),
         NSMinY(source) + (surface.isFlipped ? y : 1 - y) * NSHeight(source));
+}
+
+static NSArray *HitPath(Surface *surface, NSPoint local, BOOL hitOnly) {
+    Mirror *mirror = surface.mirror;
+    if (![mirror valid] || !NSPointInRect(local, surface.bounds)) return nil;
+    NSPoint point = SourcePoint(surface, local);
     NSArray *verified = nil;
     for (id root in @[mirror.origin, mirror.app]) {
         AXUIElementRef hit = NULL;
@@ -92,13 +96,79 @@ static void Unsupported(NSString *operation, NSArray *path) {
                                   @"reason": path.count ? @"no supported operation" : @"no verified window hit"});
 }
 
+static NSArray *GenericElements(id root, BOOL stopAtScrollAreas) {
+    NSMutableArray *pending = [NSMutableArray arrayWithObject:root];
+    NSMutableArray *items = [NSMutableArray array];
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 0.65;
+    while (pending.count) {
+        if (items.count + pending.count > 384 || NSProcessInfo.processInfo.systemUptime > deadline) return nil;
+        id item = pending.lastObject;
+        [pending removeLastObject];
+        [items addObject:item];
+        if (stopAtScrollAreas && ![item isEqual:root] &&
+            [@[@"AXWebArea", @"AXScrollArea"] containsObject:Read(Ref(item), @"AXRole") ?: @""]) continue;
+        NSArray *children = Children(Ref(item));
+        if (!children) return nil;
+        for (id child in children) if (AXElement(child)) [pending addObject:child];
+    }
+    return items;
+}
+
+static NSArray *RangePath(Mirror *mirror, NSPoint point) {
+    NSArray *winner = nil;
+    for (id item in GenericElements(mirror.origin, NO)) {
+        if (![Read(Ref(item), @"AXRole") isEqual:@"AXSlider"] || !NSPointInRect(point, Bounds(Ref(item)))) continue;
+        NSArray *path = TargetPath(mirror, item);
+        if (!path.count || winner) return nil;
+        for (id ancestor in path) {
+            NSString *role = Read(Ref(ancestor), @"AXRole") ?: @"";
+            if ([@[@"AXWebArea", @"AXScrollArea"] containsObject:role] &&
+                !NSPointInRect(point, Bounds(Ref(ancestor)))) return nil;
+        }
+        winner = path;
+    }
+    return winner;
+}
+
+static id ScrollDestination(Mirror *mirror, NSArray *path, NSPoint point, BOOL down) {
+    id area = nil;
+    for (id item in path) {
+        if ([@[@"AXWebArea", @"AXScrollArea"] containsObject:Read(Ref(item), @"AXRole") ?: @""]) {
+            area = item;
+            break;
+        }
+    }
+    if (!area) return nil;
+    NSRect viewport = NSIntersectionRect(Bounds(Ref(area)), Bounds(Ref(mirror.origin)));
+    if (!NSPointInRect(point, viewport)) return nil;
+    id best = nil;
+    CGFloat distance = CGFLOAT_MAX;
+    for (id item in GenericElements(area, YES)) {
+        NSString *role = Read(Ref(item), @"AXRole") ?: @"";
+        if (![@[@"AXButton", @"AXLink", @"AXHeading", @"AXStaticText", @"AXImage", @"AXTextField",
+                @"AXTextArea", @"AXCheckBox", @"AXSlider"] containsObject:role]) continue;
+        NSRect frame = Bounds(Ref(item));
+        if (NSIsEmptyRect(frame) || NSMaxX(frame) <= NSMinX(viewport) || NSMinX(frame) >= NSMaxX(viewport)) continue;
+        CGFloat gap = down ? NSMinY(frame) - NSMaxY(viewport) : NSMinY(viewport) - NSMaxY(frame);
+        // Chrome can report offscreen controls at the viewport edge as a one-point strip.
+        if ((gap < 0 && !(gap >= -1 && NSHeight(frame) <= 1)) || gap >= distance ||
+            ![ActionNames(item) containsObject:@"AXScrollToVisible"]) continue;
+        if (![TargetPath(mirror, item) containsObject:area]) continue;
+        best = item;
+        distance = gap;
+    }
+    return best;
+}
+
 @interface GenericSurface : RelaySurface
 @property(nonatomic, copy) NSArray *pressed;
+@property(nonatomic, copy) NSArray *rangePath;
 @property(nonatomic, strong) id textTarget;
 @property(nonatomic) NSSize sourceSize;
 @property(nonatomic) BOOL extra;
 @property(nonatomic) BOOL readOnly;
 @property(nonatomic) BOOL hitOnly;
+@property(nonatomic) BOOL chromeGestures;
 @end
 
 @implementation GenericSurface
@@ -116,9 +186,13 @@ static void Unsupported(NSString *operation, NSArray *path) {
     self.dragged = NO;
     self.dragStart = [self convertPoint:event.locationInWindow fromView:nil];
     self.pressed = [self ready] ? HitPath(self, self.dragStart, self.hitOnly) : nil;
+    self.rangePath = nil;
 }
 - (void)mouseDragged:(NSEvent *)event {
     [self receipt:event];
+    if (!self.dragged && self.chromeGestures && !self.hitOnly && [self ready] &&
+        NSPointInRect(self.dragStart, self.bounds))
+        self.rangePath = RangePath(self.mirror, SourcePoint(self, self.dragStart));
     self.dragged = YES;
 }
 - (void)mouseUp:(NSEvent *)event {
@@ -128,8 +202,10 @@ static void Unsupported(NSString *operation, NSArray *path) {
     if (![self ready]) return;
     NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
     if (self.dragged) {
-        if (!self.extra) return;
-        for (id item in pressed) {
+        if (!self.extra && !self.chromeGestures) return;
+        NSArray *range = self.rangePath ?: pressed;
+        self.rangePath = nil;
+        for (id item in range) {
             if (![Read(Ref(item), @"AXRole") isEqual:@"AXSlider"]) continue;
             NSRect frame = [self.mirror map:Bounds(Ref(item)) inWindow:Bounds(Ref(self.mirror.origin))];
             NSPoint point = [self.window convertPointToScreen:event.locationInWindow];
@@ -138,6 +214,15 @@ static void Unsupported(NSString *operation, NSArray *path) {
             CGFloat length = vertical ? NSHeight(frame) : NSWidth(frame);
             if (length <= 0 || ![min isKindOfClass:NSNumber.class] || ![max isKindOfClass:NSNumber.class]) break;
             double offset = vertical ? point.y - NSMinY(frame) : point.x - NSMinX(frame);
+            if (self.chromeGestures) {
+                CGFloat delta = vertical ? local.y - self.dragStart.y : local.x - self.dragStart.x;
+                NSString *action = delta > 0 ? @"AXIncrement" : @"AXDecrement";
+                if (fabs(delta) < 2) return;
+                if ([ActionNames(item) containsObject:action]) {
+                    Apply(self.mirror, item, action, nil);
+                    return;
+                }
+            }
             Apply(self.mirror, item, @"AXValue", @(min.doubleValue + fmax(0, fmin(1, offset / length)) *
                   (max.doubleValue - min.doubleValue)));
             return;
@@ -170,7 +255,7 @@ static void Unsupported(NSString *operation, NSArray *path) {
     Unsupported(@"click", released);
 }
 - (void)relayScroll:(NSEvent *)event delta:(CGFloat)delta {
-    if (!self.extra || !delta || ![self ready]) return;
+    if ((!self.extra && !self.chromeGestures) || !delta || ![self ready]) return;
     [self receipt:event];
     NSPoint inWindow = event.locationInWindow;
     if (event.window != self.window) {
@@ -178,7 +263,8 @@ static void Unsupported(NSString *operation, NSArray *path) {
         CGFloat top = CGRectGetMaxY(CGDisplayBounds(CGMainDisplayID()));
         inWindow = [self.window convertPointFromScreen:NSMakePoint(p.x, top - p.y)];
     }
-    NSArray *path = HitPath(self, [self convertPoint:inWindow fromView:nil], self.hitOnly);
+    NSPoint local = [self convertPoint:inWindow fromView:nil];
+    NSArray *path = HitPath(self, local, self.hitOnly);
     NSString *step = delta < 0 ? @"AXIncrement" : @"AXDecrement";
     NSString *page = delta < 0 ? @"AXScrollDownByPage" : @"AXScrollUpByPage";
     for (id item in path) {
@@ -198,6 +284,12 @@ static void Unsupported(NSString *operation, NSArray *path) {
             Apply(self.mirror, item, page, nil);
             return;
         }
+    }
+    if (self.chromeGestures) {
+        id destination = ScrollDestination(self.mirror, path, SourcePoint(self, local), delta < 0);
+        if (destination) Apply(self.mirror, destination, @"AXScrollToVisible", nil);
+        else Unsupported(@"scroll", path);
+        return;
     }
     for (id item in path) {
         if ([ActionNames(item) containsObject:@"AXScrollToVisible"]) {

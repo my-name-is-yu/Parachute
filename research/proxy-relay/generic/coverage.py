@@ -54,6 +54,7 @@ if (role === "B") {
     lab.HTML = lab.HTML.replace(b"</script>", js + b"</script>")
     lab.HTML = lab.HTML.replace(b"  human: valid(", b'  seat: element("seat")?.value, passenger: element("passenger")?.value, '
                                 b'notes: element("notes")?.value,\n  human: valid(')
+    lab.HTML = lab.HTML.replace(b"scroll: window.scrollY", b"scroll: document.scrollingElement.scrollTop")
 
 
 def effect(rows, app, label, kind, before):
@@ -70,7 +71,7 @@ def effect(rows, app, label, kind, before):
     return any(r["kind"] == kind and (kind != "scroll" or r.get("scroll", 0) > 0) for r in rows)
 
 
-def scenario(out, chrome):
+def scenario(out, chrome, gestures=False):
     def call(name, binary, *args):
         return lab.invoke(out / (name + ".log"), binary, *map(str, args))
 
@@ -93,7 +94,7 @@ def scenario(out, chrome):
         except RuntimeError:
             marked = False
 
-        for app in ("chrome", "native"):
+        for app in (("chrome",) if gestures else ("chrome", "native")):
             with ExitStack() as target:
                 native = out / "native.log"
                 wid = chrome_wid
@@ -101,7 +102,8 @@ def scenario(out, chrome):
                     target.enter_context(lab.child(native, BIN, "native-fixture"))
                     wid = lab.wait_for(native, lambda r: r["kind"] == "native-ready")["wid"]
                 host_log = out / (app + "-host.log")
-                host = target.enter_context(lab.child(host_log, BIN, "host", "regular", chrome, str(wid), "generic-extra"))
+                mode = "generic-chrome-gestures" if gestures else "generic-extra"
+                host = target.enter_context(lab.child(host_log, BIN, "host", "regular", chrome, str(wid), mode))
                 ready = lab.wait_for(host_log, lambda r: r["kind"] == "lab-ready")
                 watch_log = out / (app + "-watch.log")
                 park_test_cursor()
@@ -110,6 +112,8 @@ def scenario(out, chrome):
                 bx, by, bw, bh = ready["content"]
                 for target_app, operation, role, label, kind in CASES:
                     if target_app != app:
+                        continue
+                    if gestures and operation not in ("drag", "scroll"):
                         continue
                     key = f"{app}-{operation}-{label.replace(' ', '-')}"
                     before = next((r["values"] for r in reversed(lab.rows(native)) if r["kind"] == "native-state"), None)
@@ -131,6 +135,9 @@ def scenario(out, chrome):
                                   effect=effect(rows, app, label, kind, before), changed=changed,
                                   blur=any(r["kind"] == "blur" for r in human),
                                   relay=[r for r in events if r["kind"] in ("generic-relay", "generic-unsupported")])
+                    if gestures:
+                        field = "seat" if operation == "drag" else "scroll"
+                        result["dom"] = sorted({r[field] for r in rows if field in r})
                     results.append(result)
                     print(json.dumps(result), flush=True)
 
@@ -141,6 +148,8 @@ def scenario(out, chrome):
         commits = [r for r in page() if r["role"] == "A" and r["kind"] == "compositionend"]
         print(json.dumps(dict(imePrepared=marked, imePreserved=marked and len(commits) == 1 and
                               commits[0]["received"] >= confirm_time and commits[0].get("compositionData") == "か")), flush=True)
+        if gestures:
+            return
         point_status = call("fallback-point", BIN, "probe-point", chrome_wid, "AXImage", "Canvas target")
         if not point_status:
             x, y = lab.rows(out / "fallback-point.log")[-1]["point"]
@@ -162,6 +171,6 @@ if __name__ == "__main__":
     setup_fixture()
     for i in range(1, 4):
         try:
-            lab.trial(base / str(i), scenario, force=True)
+            lab.trial(base / str(i), lambda out, chrome: scenario(out, chrome, "--chrome-gestures" in sys.argv[2:]), force=True)
         except RuntimeError as error:
             print(json.dumps(dict(attempt=i, setupFailure=str(error))), flush=True)
