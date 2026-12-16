@@ -26,7 +26,7 @@ private func emit(_ row: [String: Any]) {
 }
 
 let args = CommandLine.arguments
-guard args.count == 3, let pid = Int32(args[1]), let wid = UInt32(args[2]), AXIsProcessTrusted(),
+guard (3...4).contains(args.count), let pid = Int32(args[1]), let wid = UInt32(args[2]), AXIsProcessTrusted(),
       let sky = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
       let connection = load(sky, "CGSMainConnectionID", Connection.self),
       let copy = load(sky, "SLSCopySpacesForWindows", CopySpaces.self),
@@ -40,7 +40,8 @@ guard let windows = ax(app, kAXWindowsAttribute) as? [AXUIElement],
           return getID(element, &id) == 0 && id == wid
       }),
       let title = ax(window, kAXTitleAttribute) as? String,
-      title.hasPrefix("Parachute Takeover B") || title.hasPrefix("Parachute Debugger ")
+      (args.count == 4 ? args[3] == title :
+       title.hasPrefix("Parachute Takeover B") || title.hasPrefix("Parachute Debugger "))
 else { exit(3) }
 let cid = connection()
 let ids = [NSNumber(value: wid)] as CFArray
@@ -130,7 +131,9 @@ while let line = readLine() {
         if let value = AXValueCreate(.cgPoint, &point) {
             result = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, value).rawValue
         }
-    } else if op == "minimize" || op == "restore" {
+    } else if op == "sample-ax" {
+        result = ax(window, kAXTitleAttribute) as? String ?? ""
+    } else if op == "minimize" || op == "restore" || op == "restore-blind" {
         result = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString,
                                              op == "minimize" ? kCFBooleanTrue : kCFBooleanFalse).rawValue
     } else if op == "move-space", fields.count == 2, let space = UInt64(fields[1]),
@@ -181,6 +184,10 @@ while let line = readLine() {
         result = "read"
     }
     let returned = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-    if op != "state" { Thread.sleep(forTimeInterval: 0.45) }
-    emit(["op": line, "started": started, "returned": returned, "result": result, "state": state()])
+    if op == "restore-blind" || op == "sample-ax" {
+        emit(["op": line, "started": started, "returned": returned, "result": result])
+    } else {
+        if op != "state" { Thread.sleep(forTimeInterval: 0.45) }
+        emit(["op": line, "started": started, "returned": returned, "result": result, "state": state()])
+    }
 }
