@@ -12,14 +12,22 @@ func record(_ values: [String: Any]) {
 }
 
 final class CommandView: NSView {
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        let accepts = !CommandLine.arguments.contains("--reject-first")
+        record(["kind": "first-mouse", "accepts": accepts])
+        return accepts
+    }
 
     override func mouseDown(with event: NSEvent) { report("down", event) }
     override func mouseUp(with event: NSEvent) { report("up", event) }
+    override func mouseMoved(with event: NSEvent) { report("move", event) }
+    override func mouseDragged(with event: NSEvent) { report("drag", event) }
 
     private func report(_ kind: String, _ event: NSEvent) {
         record(["kind": kind, "command": event.modifierFlags.contains(.command),
-                "clickCount": event.clickCount, "targetKey": window?.isKeyWindow ?? false])
+                "clickCount": kind == "move" ? 0 : event.clickCount,
+                "targetKey": window?.isKeyWindow ?? false, "window": event.windowNumber,
+                "point": [event.locationInWindow.x, event.locationInWindow.y]])
     }
 }
 
@@ -28,19 +36,38 @@ final class CommandPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+final class CommandWindow: NSWindow {
+    override func sendEvent(_ event: NSEvent) {
+        if [.leftMouseDown, .leftMouseUp, .mouseMoved, .leftMouseDragged].contains(event.type) {
+            record(["kind": "window-event", "type": event.type.rawValue, "window": event.windowNumber])
+        }
+        super.sendEvent(event)
+    }
+
+    override func becomeKey() {
+        record(["kind": "become-key", "stack": Array(Thread.callStackSymbols.prefix(12))])
+        super.becomeKey()
+    }
+}
+
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 app.finishLaunching()
-guard let physical = NSScreen.screens.first, let virtual = NSScreen.screens.dropFirst().first else { exit(2) }
-let cross = CommandLine.arguments.contains("--cross")
+let virtualScreen = CommandLine.arguments.contains("--workspace")
+    ? NSScreen.screens.first(where: { $0.localizedName == "Parachute Virtual Windows" })
+    : NSScreen.screens.dropFirst().first
+guard let physical = NSScreen.screens.first, let virtual = virtualScreen else { exit(2) }
+let panel = CommandLine.arguments.contains("--cross")
+let cross = panel || CommandLine.arguments.contains("--cross-regular")
 let frame = CGRect(x: 55, y: 100, width: 440, height: 260)
-let target: NSWindow = cross
+let target: NSWindow = panel
     ? CommandPanel(contentRect: frame, styleMask: [.titled, .nonactivatingPanel],
                    backing: .buffered, defer: false, screen: virtual)
-    : NSWindow(contentRect: frame, styleMask: [.titled, .closable],
+    : CommandWindow(contentRect: frame, styleMask: [.titled, .closable],
                backing: .buffered, defer: false, screen: virtual)
 target.title = "Parachute Command B"
 target.contentView = CommandView()
+target.acceptsMouseMovedEvents = true
 target.orderFrontRegardless()
 
 let human = NSWindow(contentRect: CGRect(x: 80, y: 160, width: 420, height: 200),

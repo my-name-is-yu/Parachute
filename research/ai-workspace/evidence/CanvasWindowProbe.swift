@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import CoreMedia
 import ScreenCaptureKit
 
@@ -63,7 +64,10 @@ private final class FrameOutput: NSObject, SCStreamOutput {
             try await Task.sleep(for: .seconds(20))
             try await stream.stopCapture()
         case "native":
-            guard args.count == 4, let inset = Double(args[3]), inset >= 0, inset <= 150,
+            let variant = args.count == 5 ? args[4] : "baseline"
+            guard (4...5).contains(args.count),
+                  ["baseline", "move-only", "drag-only", "down-only", "no-handler", "pid", "psn", "command-down"].contains(variant),
+                  let inset = Double(args[3]), inset >= 0, inset <= 150,
                   let library = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
                   let postSymbol = dlsym(library, "SLEventPostToPid"),
                   let locateSymbol = dlsym(library, "CGEventSetWindowLocation"),
@@ -75,6 +79,12 @@ private final class FrameOutput: NSObject, SCStreamOutput {
             let post = unsafeBitCast(postSymbol, to: Post.self)
             let locate = unsafeBitCast(locateSymbol, to: Locate.self)
             let stamp = unsafeBitCast(stampSymbol, to: Stamp.self)
+            var psn = ProcessSerialNumber()
+            if variant == "psn" {
+                typealias ProcessLookup = @convention(c) (pid_t, UnsafeMutablePointer<ProcessSerialNumber>) -> OSStatus
+                guard let lookup = dlsym(dlopen(nil, RTLD_LAZY), "GetProcessForPID"),
+                      unsafeBitCast(lookup, to: ProcessLookup.self)(pid, &psn) == noErr else { exit(4) }
+            }
             func pointer() -> [Double] {
                 guard let point = CGEvent(source: nil)?.location else { return [] }
                 return [point.x, point.y]
@@ -85,23 +95,31 @@ private final class FrameOutput: NSObject, SCStreamOutput {
             path.append((.leftMouseDown, 36, 165))
             path += (1...18).map { (.leftMouseDragged, 36 + 7 * $0, 165 + 2 * $0) }
             path.append((.leftMouseUp, 162, 201))
+            if variant == "move-only" { path = path.filter { $0.0 == .mouseMoved } }
+            if variant == "drag-only" { path = path.filter { $0.0 == .leftMouseDragged } }
+            if variant == "down-only" { path = path.filter { $0.0 == .leftMouseDown } }
             for (type, x, y) in path {
                 let local = CGPoint(x: Double(x), y: Double(y) + inset)
                 let global = CGPoint(x: frame.minX + local.x, y: frame.minY + local.y)
                 guard frame.contains(global), let event = CGEvent(mouseEventSource: source, mouseType: type,
                     mouseCursorPosition: global, mouseButton: .left) else { exit(5) }
-                event.flags = []
-                for field in [CGEventField.mouseEventWindowUnderMousePointer,
-                              .mouseEventWindowUnderMousePointerThatCanHandleThisEvent] {
-                    event.setIntegerValueField(field, value: Int64(id))
+                event.flags = variant == "command-down" && type == .leftMouseDown ? .maskCommand : []
+                event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(id))
+                if variant != "no-handler" {
+                    event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(id))
                 }
                 for (field, value) in [(UInt32(0), type == .leftMouseDown ? Int64(2) : 3), (1, 1), (3, 0),
                                        (7, 3), (40, Int64(pid)), (51, Int64(id)), (91, Int64(id)), (92, Int64(id))] {
+                    if variant == "no-handler" && field == 92 { continue }
                     stamp(event, field, value)
                 }
                 locate(event, local.x, local.y)
                 emit(["kind": "native-send", "type": type.rawValue, "x": x, "y": y])
-                post(pid, event)
+                switch variant {
+                case "pid": event.postToPid(pid)
+                case "psn": event.postToPSN(processSerialNumber: &psn)
+                default: post(pid, event)
+                }
                 for _ in 0..<6 {
                     try await Task.sleep(for: .milliseconds(5))
                     samples.append(pointer())

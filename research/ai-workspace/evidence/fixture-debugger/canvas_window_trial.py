@@ -114,6 +114,7 @@ def menu_item(folder, label, name):
 
 def main():
     folder, human, route = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+    native_variants = sys.argv[4:]
     if route not in ("cdp","native"):
         raise ValueError("Use cdp or native")
     folder.mkdir()
@@ -144,7 +145,7 @@ def main():
         return [r for r in human_events() if r["ns"] >= since and
                 r["kind"] in ("compositionupdate","compositionend","blur")]
 
-    def stage(name, wid):
+    def stage(name, wid, variant=None):
         with ExitStack() as stack:
             capture = folder / (name + ".frames")
             start(stack, capture, "./canvas-window-probe","capture",str(wid))
@@ -158,7 +159,8 @@ def main():
                     raise RuntimeError(result)
             else:
                 with (folder / (name+".native")).open("w") as output:
-                    sp.run(["./canvas-window-probe","native",str(wid),"87"],stdout=output,check=True,timeout=6)
+                    sp.run(["./canvas-window-probe","native",str(wid),"87", *([variant] if variant else [])],
+                           stdout=output,check=True,timeout=6)
             time.sleep(.25)
             log("trial",dict(kind="phase", phase=name, window=wid, begin=begin, end=clock()))
 
@@ -182,12 +184,17 @@ def main():
             gate = mark()
             log("trial",dict(kind="move-start", phase=name, mark=gate))
             target = virtual if name == "park" else physical
-            wid = wait(lambda: previous not in windows(pid) and find(target),10)
+            if name == "park" and native_variants:
+                wid = wait(lambda: previous not in windows(pid) and
+                           next((box["window"] for box in relay_state()
+                                 if box["window"] not in existing), None), 10)
+            else:
+                wid = wait(lambda: previous not in windows(pid) and find(target),10)
             if name == "park":
                 wait(lambda: any(target["window"] == wid for target in relay_state()),6)
             time.sleep(.45)
             assert not any(r["kind"] in ("compositionend","blur") for r in marks_since(gate)), marks_since(gate)
-            log("trial",dict(kind="move-end", phase=name, window=wid, frame=target, mark=gate))
+            log("trial",dict(kind="move-end", phase=name, window=wid, frame=windows(pid)[wid], mark=gate))
             return wid, gate
 
     def log(channel, row):
@@ -202,7 +209,8 @@ def main():
         server.commands = Queue()
         server.record = log
         Thread(target=server.serve_forever,daemon=True).start()
-        apple("Google Chrome",'repeat with w in (get every window)',
+        existing = set(windows(pid))
+        apple("Google Chrome",'activate','repeat with w in (get every window)',
             f'if title of w is "{TITLE}" or title of w is "Parachute Auth Fixture" then close w','end repeat',
             'make new window','set bounds of front window to {850,110,1490,650}',
             f'set URL of active tab of front window to "{URL}"')
@@ -210,6 +218,14 @@ def main():
         if route == "cdp":
             wait(lambda: any(r.get("kind") == "canvas-ready" for r in rows(events)),7)
         mouse("925,275,c",POINT)
+        if native_variants:
+            parked, _ = move("park",old)
+            for variant in native_variants:
+                gate = mark()
+                stage(variant,parked,variant)
+                log("trial",dict(kind="mark-readback", phase=variant, events=marks_since(gate)))
+            keys("key code 36")
+            return
         gate = mark()
         stage("before",old)
         log("trial",dict(kind="mark-readback", phase="before", events=marks_since(gate)))

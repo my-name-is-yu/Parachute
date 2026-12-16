@@ -4,6 +4,23 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_native_canvas_ablation(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "chrome-canvas-native-ablation.jsonl").read_text().splitlines()]
+        by_variant = {row["variant"]: row for row in rows}
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(len({row["window"] for row in rows}), 1)
+        self.assertTrue(all(row["cursorChanges"] == row["heldDrag"] == 0 for row in rows))
+        for variant in ("baseline", "down-only", "no-handler", "pid", "psn"):
+            self.assertEqual(by_variant[variant]["canvas"], [0, 0, 0])
+            self.assertTrue(by_variant[variant]["imeInterrupted"])
+            self.assertGreater(by_variant[variant]["blurAfterDownMs"], 0)
+        for variant in ("move-only", "drag-only"):
+            self.assertEqual(by_variant[variant]["canvas"], [0, 0, 0])
+            self.assertFalse(by_variant[variant]["imeInterrupted"])
+        self.assertEqual(by_variant["command-down"]["canvas"], [1, 18, 1])
+        self.assertFalse(by_variant["command-down"]["imeInterrupted"])
+
     def test_canvas_window_routes(self):
         rows = [json.loads(line) for line in Path(__file__).with_name(
             "chrome-canvas-window.jsonl").read_text().splitlines()]
