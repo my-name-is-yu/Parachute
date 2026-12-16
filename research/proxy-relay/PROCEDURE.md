@@ -1,0 +1,17 @@
+# Park, relay, peek, stop, resume
+
+VM research procedure; not a product integration.
+
+## Common to any app
+
+1. **Park and identify.** Record the original display, Space, window identity and geometry for recovery. Move the existing window without activating it. Verify its new bounds, physical-display intersection, A's focus and window order, and the identity of the source shown by the proxy. Refuse ambiguous matches.
+2. **Admit from pixels.** Bind each decision to the source identity, geometry, capture generation and observed pixels. Require both a recent sample and evidence that the relevant state can update; a callback, screenshot timestamp or unchanged hash alone is not evidence of freshness. Use a known changing marker in qualification and reject expired decisions. In ④'s Krita example, drawing yielded **0 delivered frames**: stop admitting new decisions until usable frames resume. Do not assume that being able to send input implies that video is live.
+3. **Map and verify.** Calibrate known points against the presented image, including title bars, cropping/letterboxing, scale and resize. Pin mapping for a gesture and retain sender ownership through outside release. Record pixel observation → decision → proxy arrival → dispatch → acknowledgement → app effect → reflected pixels separately. For an unknown non-idempotent outcome, inspect actual state before deciding on another action. Do not replay just because an acknowledgement timed out.
+4. **Peek without activating.** Show a read-only, mouse-ignoring preview; close it without changing the input target. Check A's focus and native capture continuity. Preview state is not permission to send.
+5. **Stop, then resume explicitly.** Invalidate the generation at the receiver and recheck at the executor immediately before dispatch. Drop queued/late decisions even after resume. A dispatched action cannot be recalled: quarantine its outcome until verified. If a button may be held, reconcile the same target and issue an explicit release or a verified app-specific cancel. A release can itself click, paint or commit; check capture/button state, app effects and a subsequent clean click. If cleanup is unknown, keep admission closed. Re-identify the target, recalibrate if needed and obtain fresh pixels before issuing a new generation. Restore the original window only after resolving outstanding work.
+
+## Chrome-specific adapter
+
+Approve the browser WebSocket manually, once while idle. Use flattened page sessions and correlate the Chrome window, tab, CDP target, native/AX window, and document. A direct move can preserve them; transplant can replace the native and Chrome window while preserving the tab; same-tab navigation can preserve target IDs while replacing the document. A separate window requires a new mapping. Do not resolve by title alone. Recheck viewport/automation-bar changes and rebind video and input together before dispatch. Use CDP pointer events with correct `buttons`, and verify cleanup in DOM and pixels; neither protocol success nor a native video callback proves delivery. See [RESULTS.md](RESULTS.md) for the prior approved adaptive loop, verified continuous drags and the new diagnostic limits.
+
+Physical Mac only (other owner): repeat permissions and reuse with deployed identities, stock Skydive wait/stop behavior, actual mouse/IME isolation, native display scale/Spaces, and preview/restore behavior. See [STOCK-SKYDIVE-CHECKS.md](STOCK-SKYDIVE-CHECKS.md).

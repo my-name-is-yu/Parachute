@@ -533,3 +533,37 @@ The physical preview opened and closed in all 15 trials without becoming key. In
 Reproduce with `python3 generic/adaptive_probe.py .work/adaptive-repro --reps 3` after building the relay and native probe. See `.work/adaptive-approved-final/` for shared-clock logs, per-trial scores, and `idle-1/{preview-open,proxy-008}.png`. The initial launch that failed at B readiness is excluded.
 
 **Stock Skydive (physical Mac): not tested.** `generic/realmac.sh stock-adaptive` uses the same fixture and scorer; see [STOCK-SKYDIVE-CHECKS.md](STOCK-SKYDIVE-CHECKS.md) for how to correlate client-side waiting or cancellation with host-stage logs.
+
+### Parking and stop boundaries (VM diagnostics, not integrated)
+
+①: `origin/devin/1797343259-virtual-windows` at `6e7e488` (`VirtualWindows.mm`, `ChromeEngine/transplant.js`, `research/ai-workspace/HANDOFF.md`). The diagnostic uses an AX move stand-in for direct parking and runs the branch's transplant routine with a disposable unpacked extension. Chrome for Testing 159 uses a launch-time loopback endpoint here, not the prior normal-Chrome manual approval. The browser socket stays open throughout the trial.
+
+| Test | Observed |
+|---|---|
+| WebSocket first / extension first | Three each. Both could read the same page; explicit detach left the other attachment able to read. Adding the extension reduced the CSS viewport from 610×357 to 610×300; it was still 610×300 after the detach observation. Do not infer bar dismissal or restored mapping. |
+| Direct AX move | 3/3 retained CGWindowID, Chrome window/tab, CDP target and document. |
+| Tab transplant | 3/3 changed CGWindowID and Chrome window ID, retained tab, CDP target, document and tested page session. |
+| Same-tab navigation | 3/3 kept window and target IDs, changed document time origin. |
+| Background new window | 3/3 yielded distinct CDP target and Chrome window IDs. Native/AX adoption and proxy retargeting of that new window were not tested. |
+
+Stop samples used native proxy screenshots and a separate, test-only epoch gate with direct CDP dispatch. The gate deliberately withheld frame updates in the stalled control; this did not induce a native capture stall. It also did not exercise the production receiver queue.
+
+| Boundary | Observed |
+|---|---|
+| No new frame / stop during decision | 3/3 each blocked the stale ticket, including after resume; B received no down, move, or up. |
+| Drag sent, acknowledgement outstanding | 3/3 sent the move before stop and received the wire reply after stop. B logged a held move, then cleanup up and capture loss; the cleanup sequence generated a Canvas click. No queued old down was admitted after resume. Release is not rollback. |
+| Press only, button expected held | Unresolved. The CDP API acknowledged down, but no independently observed DOM down arrived in the press-only control. A previous attempt sent cleanup and got acknowledgements without an observed DOM down or up. No clean-next-click claim. |
+
+Evidence: `.work/parking-press-control/` and `.work/parking-stop-two/` (browser/extension transitions, fixture receipt, wire acknowledgements and native proxy traces). Repro: `python3 generic/parking_probe.py .work/parking-repro --browser "$CHROME_FOR_TESTING"`. This diagnostic does not claim combined adaptive/parking success under production-equivalent permissions. See [PROCEDURE.md](PROCEDURE.md) for portable invariants and remaining physical-Mac work.
+
+### Three windows fully within one virtual display (VM native-video control)
+
+Normal Chrome 159, one process, three 500×375 windows fully contained on the same 1280×720, 1× virtual display; preview closed. The table is back-to-front. Each proxy used native window capture, with a separate color and changing-width interior marker on its source. Counts are queued frames vs distinct native-proxy screenshot marker readings over about three seconds per trial.
+
+| Placement | Trials | Queued frames per window | Distinct marker readings, back / middle / front |
+|---|---:|---:|---|
+| 0 px | 3 | 78–96 | 1–2 / 1–2 / 5–6; the two-value cases changed only at the beginning |
+| 1 px stagger | 3 | 88–97 | 6–7 / 5–6 / 5–6 |
+| Broad strips (365 px stagger) | 3 | 92–95 | 5–6 / 6 / 6 |
+
+One pixel was one point at this display scale. The narrow-strip trial refreshed interior pixels that were covered by the neighboring windows, with no overlap with the physical display. The broad-strip row is not a no-overlap control: the installed Chrome clamped these windows to at least 500×375 and three such rectangles cannot fit without overlap on this workspace. This extends `0a33d46`'s narrow-strip result (its windows intersected the physical screen behind A), but is a native-video-only comparison: no approved WebSocket, pixel-target click/drag, delivery/latency correlation, or human workload was scored. The foreground PID differed at two sampled checkpoints while a separate regression was running; the measured B placements and relative order matched the requested layouts. Evidence: `.work/stack-native-measured.log` and `.work/stack-native-measured/` (screenshots and per-proxy native queue logs). Repro: `python3 generic/stack_probe.py .work/stack-repro --browser "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`.
