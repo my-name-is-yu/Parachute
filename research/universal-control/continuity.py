@@ -10,9 +10,10 @@ from harness import WORK, emit, engine, find_node, page, read_log, wait_for, win
 
 
 @contextmanager
-def fixture(path, mode):
+def fixture(path, mode, *, mouse=False):
     with path.open("w") as log:
-        proc = subprocess.Popen([WORK / "fixture", "continuity-probe", f"continuity-{mode}"],
+        proc = subprocess.Popen([WORK / "fixture", "continuity-probe", f"continuity-{mode}",
+                                 *(["continuity-mouse"] if mouse else [])],
                                 stdin=subprocess.PIPE, stdout=log, stderr=log)
         try:
             ready = wait_for(lambda: next((r for r in read_log(path) if r["event"] == "windows"), None))
@@ -25,10 +26,10 @@ def fixture(path, mode):
             proc.wait(timeout=5)
 
 
-def run(output, journal, arm, mode, target, operation, args, *, tap=False, invoke=None):
+def run(output, journal, arm, mode, target, operation, args, *, tap=False, invoke=None, mouse=False):
     prefix = output / f"{arm}-{mode}"
     fixture_log, stream_log = prefix.with_suffix(".fixture"), prefix.with_suffix(".stream")
-    with fixture(fixture_log, mode) as (human, ready), stream_log.open("w") as trace:
+    with fixture(fixture_log, mode, mouse=mouse) as (human, ready), stream_log.open("w") as trace:
         stream = subprocess.Popen([WORK / "fixture", "continuity-stream", str(ready["pid"]),
                                    str(ready["human"]), mode, *(["tap"] if tap else [])],
                                   stdout=trace, stderr=trace)

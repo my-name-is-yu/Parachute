@@ -10,7 +10,7 @@ from presentation import windows
 from focus_gate_trials import FULL
 
 
-def trial(output, app, title, bundle, gesture, points):
+def trial(output, app, title, bundle, gesture, points, minimal=False, no_fields=False):
     target = window(app, title)
     if not target:
         return emit(f"{app}-refused", reason="target window unavailable")
@@ -24,19 +24,21 @@ def trial(output, app, title, bundle, gesture, points):
                                 capture_output=True, timeout=5)
         return result.returncode == 0 and images[name].is_file()
 
+    steps = ("focus", "key1") if minimal else FULL
+
     def invoke():
         for image in images.values():
             image.unlink(missing_ok=True)
         before = capture("before")
         records = subprocess.run([WORK / "fixture-tracking", "tracking-focus-stock", str(pid),
-                                  str(wid), bundle, *FULL],
+                                  str(wid), bundle, *steps],
                                  capture_output=True, text=True, timeout=3, check=True)
         trace = [json.loads(line) for line in records.stdout.splitlines()]
-        if len([r for r in trace if r["event"] == "skylight-focus" and r["status"] == 0]) != len(FULL):
+        if len([r for r in trace if r["event"] == "skylight-focus" and r["status"] == 0]) != len(steps):
             return dict(before=before, records=trace, probe=[], refused="focus sequence did not complete")
         primed = capture("primed")
         command = [WORK / "fixture-coordinate", "coordinate-probe", str(pid), str(wid), bundle,
-                   "focused", gesture, images["during"], *points]
+                   "focused-no-fields" if no_fields else "focused", gesture, images["during"], *points]
         probe = subprocess.run(command, capture_output=True, text=True, timeout=7)
         time.sleep(0.14)
         after = capture("after")
@@ -56,6 +58,8 @@ if __name__ == "__main__":
     parser.add_argument("bundle")
     parser.add_argument("gesture", choices=["hover", "drag"])
     parser.add_argument("points", nargs="+")
+    parser.add_argument("--minimal", action="store_true")
+    parser.add_argument("--no-fields", action="store_true")
     options = parser.parse_args()
     options.output.mkdir(exist_ok=True)
     trial(**vars(options))

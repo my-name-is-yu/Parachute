@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreServices
 import Darwin
+import ImageIO
 
 struct Target: Codable {
     let pid: pid_t
@@ -31,6 +32,11 @@ enum Operation: String, Codable {
     case increment, decrement, scrollToVisible, pressMenuItem, drag, shortcut, newWindow
     case doubleClick, rightClick, hover, composeText, dragAndDrop, copy, paste, newTab, dialog
     case scroll, moveWindow, resizeWindow, setControlValue
+    case coordinateHover, coordinateDrag
+
+    var coordinate: Bool {
+        self == .coordinateHover || self == .coordinateDrag
+    }
 
     var unservedState: StateRequirement? {
         switch self {
@@ -43,6 +49,7 @@ enum Operation: String, Codable {
         case .shortcut: .virtualized([.modifiers, .keyWindow, .responder])
         case .copy, .paste: .virtualized([.keyWindow, .responder, .transfer])
         case .newTab, .newWindow, .dialog: .unverifiedEquivalent
+        case .coordinateHover, .coordinateDrag: nil
         default: nil
         }
     }
@@ -75,6 +82,12 @@ struct Request: Codable {
     var step: Int? = nil
     var x: Double? = nil
     var y: Double? = nil
+    var points: [CoordinatePoint]? = nil
+}
+
+struct CoordinatePoint: Codable {
+    let x: Double
+    let y: Double
 }
 
 struct Node: Codable {
@@ -103,6 +116,9 @@ struct Result: Codable {
     var cursorChanged: Bool? = nil
     var targetActivated: Bool? = nil
     var effectObserved: Bool? = nil
+    var sharedButtonChanged: Bool? = nil
+    var focusRecordsSent: Int? = nil
+    var coordinateEventsSent: Int? = nil
     var requiredReceiverState: [ReceiverState]? = nil
     var virtualizedReceiverAvailable: Bool? = nil
     var ime: String = "not observed by engine"
@@ -317,7 +333,7 @@ func action(_ request: Request, for element: AXUIElement) -> Action? {
     switch request.operation {
     case .inspect, .replaceDocumentText, .renameFile, .drag, .shortcut, .newWindow, .pressMenuItem,
          .doubleClick, .hover, .composeText, .dragAndDrop, .copy, .paste, .newTab, .dialog,
-         .scroll, .moveWindow, .resizeWindow, .setControlValue: return nil
+         .scroll, .moveWindow, .resizeWindow, .setControlValue, .coordinateHover, .coordinateDrag: return nil
     case .click:
         guard role(element) != "AXMenuItem",
               let supported = ["AXPress", "AXPick", "AXConfirm", "AXShowMenu"].first(where: actions(element).contains)
@@ -536,6 +552,7 @@ struct Focus {
 
 final class FocusWatch {
     private(set) var changed = false
+    private(set) var available = false
     private var observer: AXObserver?
 
     init(pid: pid_t) {
@@ -545,10 +562,11 @@ final class FocusWatch {
             Unmanaged<FocusWatch>.fromOpaque(context).takeUnretainedValue().changed = true
         }, &observer)
         guard status == .success, let observer else { return }
-        for notification in ["AXFocusedWindowChanged", "AXFocusedUIElementChanged"] {
-            AXObserverAddNotification(observer, app, notification as CFString,
+        let statuses = ["AXFocusedWindowChanged", "AXFocusedUIElementChanged"].map {
+            AXObserverAddNotification(observer, app, $0 as CFString,
                                       Unmanaged.passUnretained(self).toOpaque())
         }
+        available = statuses.allSatisfy { $0 == .success }
         CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(observer), .defaultMode)
     }
 
@@ -557,6 +575,229 @@ final class FocusWatch {
             CFRunLoopRemoveSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(observer), .defaultMode)
         }
     }
+}
+
+typealias ControlSkyPost = @convention(c) (pid_t, UnsafeMutableRawPointer) -> Void
+typealias ControlSkyInteger = @convention(c) (UnsafeMutableRawPointer, UInt32, Int64) -> Void
+typealias ControlSkyLocation = @convention(c) (UnsafeMutableRawPointer, Double, Double) -> Void
+typealias ControlSkyRecord = @convention(c) (UnsafeRawPointer, UnsafePointer<UInt8>) -> Int32
+typealias ControlSkyMain = @convention(c) () -> UInt32
+typealias ControlSkyOwner = @convention(c) (UInt32, UInt32, UnsafeMutablePointer<UInt32>) -> Int32
+typealias ControlSkyPSN = @convention(c) (UInt32, UnsafeMutableRawPointer) -> Int32
+typealias ControlGetPSN = @convention(c) (pid_t, UnsafeMutableRawPointer) -> Int32
+
+func controlSky<T>(_ name: String, _ type: T.Type) -> T? {
+    guard let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",
+                              RTLD_LAZY | RTLD_LOCAL),
+          let symbol = dlsym(handle, name) else { return nil }
+    return unsafeBitCast(symbol, to: type)
+}
+
+func controlPSN(pid: pid_t, window: CGWindowID) -> [UInt8]? {
+    var psn = [UInt8](repeating: 0, count: 8)
+    if let main: ControlSkyMain = controlSky("CGSMainConnectionID", ControlSkyMain.self),
+       let owner: ControlSkyOwner = controlSky("SLSGetWindowOwner", ControlSkyOwner.self),
+       let connection: ControlSkyPSN = controlSky("SLSGetConnectionPSN", ControlSkyPSN.self) {
+        var ownerConnection: UInt32 = 0
+        if owner(main(), window, &ownerConnection) == 0,
+           ownerConnection != 0, connection(ownerConnection, &psn) == 0 { return psn }
+    }
+    guard let get: ControlGetPSN = controlSky("GetProcessForPID", ControlGetPSN.self),
+          get(pid, &psn) == 0 else { return nil }
+    return psn
+}
+
+func controlFocus(_ pid: pid_t, window: CGWindowID, kind: UInt8, subtype: UInt8) -> Bool {
+    guard let post: ControlSkyRecord = controlSky("SLPSPostEventRecordTo", ControlSkyRecord.self),
+          let psn = controlPSN(pid: pid, window: window) else { return false }
+    var record = [UInt8](repeating: 0, count: 0xF8)
+    record[0x04] = 0xF8
+    record[0x08] = kind
+    var little = UInt32(window).littleEndian
+    withUnsafeBytes(of: &little) { record.replaceSubrange(0x3C..<0x40, with: $0) }
+    if kind == 0x0D {
+        record[0x8A] = subtype
+    } else {
+        record[0x3A] = 0x10
+        record.replaceSubrange(0x20..<0x30, with: repeatElement(UInt8(0xFF), count: 16))
+    }
+    return psn.withUnsafeBytes { post($0.baseAddress!, record) == 0 }
+}
+
+func controlPixels(_ window: CGWindowID, sample: () -> Void) -> Data? {
+    let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    do { try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false,
+                                                  attributes: [.posixPermissions: 0o700]) }
+    catch { return nil }
+    defer { try? FileManager.default.removeItem(at: path) }
+    let file = path.appendingPathComponent("capture.png")
+    let capture = Process()
+    capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    capture.arguments = ["-x", "-o", "-l\(window)", file.path]
+    capture.standardError = FileHandle.nullDevice
+    do { try capture.run() } catch { return nil }
+    let deadline = ProcessInfo.processInfo.systemUptime + 0.5
+    while capture.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+        sample()
+    }
+    if capture.isRunning { capture.terminate(); return nil }
+    guard capture.terminationStatus == 0, let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+          let data = image.dataProvider?.data else { return nil }
+    return data as Data
+}
+
+func pointerOver(_ target: Target, at cursor: CGPoint) -> Bool {
+    let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, 0) as? [[String: Any]] ?? []
+    guard let row = rows.first(where: {
+        guard $0[kCGWindowLayer as String] as? Int == 0,
+              let raw = $0[kCGWindowBounds as String] as? NSDictionary,
+              let bounds = CGRect(dictionaryRepresentation: raw) else { return false }
+        return bounds.contains(cursor)
+    }) else { return false }
+    return row[kCGWindowNumber as String] as? CGWindowID == target.windowID &&
+        row[kCGWindowOwnerPID as String] as? pid_t == target.pid
+}
+
+func controlCoordinate(_ event: CGEvent, pid: pid_t, window: CGWindowID,
+                       location: CGPoint, post: ControlSkyPost,
+                       set: ControlSkyInteger, setLocation: ControlSkyLocation) {
+    let raw = Unmanaged.passUnretained(event).toOpaque()
+    setLocation(raw, location.x, location.y)
+    set(raw, 1, 1)
+    set(raw, 3, 0)
+    set(raw, 7, 0)
+    set(raw, 40, Int64(pid))
+    for field: UInt32 in [51, 52, 91, 92] { set(raw, field, Int64(window)) }
+    set(raw, 101, 0x5043520E)
+    post(pid, raw)
+}
+
+func runCoordinateRoute(_ request: Request, id: UUID, app: AXUIElement, window: AXUIElement,
+                        focus: Focus, journal: URL) -> Result {
+    func refuse(_ reason: String) -> Result {
+        Result(outcome: .refused, reason: reason, route: "coordinate")
+    }
+    guard let bounds = windowBounds(request.target),
+          let points = request.points, points.count >= 2, points.count <= 24,
+          points.allSatisfy({ $0.x.isFinite && $0.y.isFinite &&
+                              CGRect(origin: .zero, size: bounds.size).contains(CGPoint(x: $0.x, y: $0.y)) })
+    else { return refuse("coordinate points are missing or outside the target window") }
+    let target = request.target
+    guard inactiveApp(target.pid), focus.element != nil,
+          CGPreflightPostEventAccess(), CGPreflightScreenCaptureAccess(),
+          let cursor = CGEvent(source: nil)?.location, pointerOver(target, at: cursor),
+          !CGEventSource.buttonState(.combinedSessionState, button: .left),
+          let source = CGEventSource(stateID: .privateState),
+          let post: ControlSkyPost = controlSky("SLEventPostToPid", ControlSkyPost.self),
+          let set: ControlSkyInteger = controlSky("SLEventSetIntegerValueField", ControlSkyInteger.self),
+          let setLocation: ControlSkyLocation = controlSky("CGEventSetWindowLocation", ControlSkyLocation.self)
+    else { return refuse("requires inactive target, pointer over target, focus, no held button, and capture/posting access") }
+    let watch = FocusWatch(pid: focus.pid)
+    guard watch.available else { return refuse("human focus notifications unavailable") }
+    var focusChanged = false
+    var cursorChanged = false
+    var buttonChanged = false
+    var targetActivated = false
+    var records = 0
+    var events = 0
+    func sample() {
+        if !focus.matches(Focus.capture()) { focusChanged = true }
+        if CGEvent(source: nil)?.location != cursor { cursorChanged = true }
+        if CGEventSource.buttonState(.combinedSessionState, button: .left) { buttonChanged = true }
+        if !inactiveApp(target.pid) { targetActivated = true }
+    }
+    func wait(_ seconds: Double) {
+        let end = ProcessInfo.processInfo.systemUptime + seconds
+        repeat {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.012))
+            sample()
+        } while ProcessInfo.processInfo.systemUptime < end
+    }
+    func sameWindow() -> Bool {
+        guard windowBounds(target) == bounds, let current = uniqueWindow(target, in: app) else { return false }
+        return CFEqual(current, window)
+    }
+    func continuous() -> Bool {
+        sample()
+        return !focusChanged && !watch.changed && !cursorChanged && !buttonChanged && !targetActivated
+    }
+    func ready() -> Bool { continuous() && sameWindow() && pointerOver(target, at: cursor) && continuous() }
+    func result(_ outcome: Outcome, _ reason: String?, changed: Bool? = nil) -> Result {
+        let interrupted = !continuous()
+        return Result(outcome: interrupted && records > 0 ? .interference : outcome,
+                      reason: reason, route: "coordinate", frontPID: focus.pid,
+                      focusChanged: focusChanged, focusNotification: watch.changed,
+                      cursorChanged: cursorChanged, targetActivated: targetActivated,
+                      effectObserved: changed, sharedButtonChanged: buttonChanged,
+                      focusRecordsSent: records, coordinateEventsSent: events)
+    }
+    guard controlSky("SLPSPostEventRecordTo", ControlSkyRecord.self) != nil,
+          controlPSN(pid: target.pid, window: target.windowID) != nil,
+          controlPixels(target.windowID, sample: sample) != nil, ready() else {
+        return refuse("target identity, continuity, priming or pixel capture unavailable")
+    }
+    switch claim(id, in: journal) {
+    case .accepted: break
+    case .duplicate: return Result(outcome: .duplicate, reason: "request already claimed; reconcile by observing",
+                                    route: "coordinate")
+    case .failed: return refuse("journal unavailable; not dispatched")
+    }
+    for (kind, subtype): (UInt8, UInt8) in [(0x0D, 1), (1, 0)] {
+        guard ready() else {
+            return result(records == 0 ? .refused : .unknown, "identity or continuity changed before priming record")
+        }
+        records += 1
+        guard controlFocus(target.pid, window: target.windowID, kind: kind, subtype: subtype) else {
+            return result(.unknown, "receiver priming record failed")
+        }
+        wait(kind == 0x0D ? 0.12 : 0.05)
+    }
+    guard ready(), let before = controlPixels(target.windowID, sample: sample),
+          before == controlPixels(target.windowID, sample: sample), ready() else {
+        return result(.unknown, "no stable primed-only baseline or continuity changed; gesture not sent")
+    }
+    let drag = request.operation == .coordinateDrag
+    var previous = cursor
+    var last = points[0]
+    var complete = true
+    func send(_ type: CGEventType, _ point: CoordinatePoint) -> Bool {
+        let screen = CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y)
+        guard let event = CGEvent(mouseEventSource: source, mouseType: type,
+                                  mouseCursorPosition: screen, mouseButton: .left) else { return false }
+        event.flags = []
+        event.setIntegerValueField(.mouseEventClickState, value: 1)
+        event.setIntegerValueField(.mouseEventNumber, value: 17)
+        event.setDoubleValueField(.mouseEventPressure, value: [.leftMouseDown, .leftMouseDragged].contains(type) ? 1 : 0)
+        event.setIntegerValueField(.mouseEventDeltaX, value: Int64(screen.x - previous.x))
+        event.setIntegerValueField(.mouseEventDeltaY, value: Int64(screen.y - previous.y))
+        previous = screen
+        controlCoordinate(event, pid: request.target.pid, window: request.target.windowID,
+                          location: CGPoint(x: point.x, y: point.y), post: post, set: set,
+                          setLocation: setLocation)
+        events += 1
+        wait(0.034)
+        return true
+    }
+    complete = ready() && send(.mouseMoved, points[0])
+    let down = drag && complete && ready() && send(.leftMouseDown, points[0])
+    if drag && !down { complete = false }
+    for point in points.dropFirst() where complete {
+        if ready() && send(drag ? .leftMouseDragged : .mouseMoved, point) { last = point }
+        else { complete = false }
+    }
+    if down {
+        let clear = ready()
+        let released = sameWindow() && send(.leftMouseUp, last)
+        complete = complete && clear && released
+    }
+    wait(0.35)
+    guard sameWindow(), let after = controlPixels(target.windowID, sample: sample), sameWindow() else {
+        return result(.unknown, "effect capture unavailable or target changed")
+    }
+    return result(complete && after != before ? .observed : .unknown,
+                  complete ? nil : "coordinate dispatch incomplete", changed: after != before)
 }
 
 enum Claim {
@@ -596,6 +837,13 @@ func run(_ request: Request, journal: URL) -> Result {
         })
     }
     guard let id = request.id else { return refuse("mutation requires an id") }
+    if request.operation.coordinate {
+        guard let focus = Focus.capture(), focus.window != nil,
+              focus.pid != request.target.pid || !CFEqual(focus.window, window) else {
+            return refuse("human focus unavailable or owns target window")
+        }
+        return runCoordinateRoute(request, id: id, app: app, window: window, focus: focus, journal: journal)
+    }
     let appMenu = [.pressMenuItem, .newWindow, .shortcut].contains(request.operation)
     let direct = [.scroll, .setControlValue, .moveWindow, .resizeWindow].contains(request.operation)
     let contextMenu = request.operation == .rightClick

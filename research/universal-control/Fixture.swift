@@ -77,9 +77,18 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         let human = NSWindow(contentRect: CGRect(x: 60, y: 100, width: 450, height: 250),
                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
         human.title = "Universal Control Human"
+        if CommandLine.arguments.contains("continuity-mouse") {
+            human.acceptsMouseMovedEvents = true
+            human.level = .statusBar
+            human.setFrameOrigin(CGPoint(x: CGDisplayBounds(CGMainDisplayID()).maxX - 470, y: 90))
+        }
         human.delegate = self
         let editor = MarkedEditor(frame: human.contentView!.bounds)
         human.contentView = editor
+        if CommandLine.arguments.contains("continuity-mouse") {
+            editor.addSubview(ContinuityMousePad(frame: CGRect(x: 0, y: editor.bounds.height - 70,
+                                                              width: editor.bounds.width, height: 70)))
+        }
         self.human = human
         self.editor = editor
         human.makeKeyAndOrderFront(nil)
@@ -295,6 +304,12 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
     }
 }
 
+final class ContinuityMousePad: NSView {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {}
+}
+
 final class ModelField: NSTextField {
     override func setAccessibilityValue(_ accessibilityValue: Any?) {
         super.setAccessibilityValue(accessibilityValue)
@@ -490,6 +505,10 @@ struct FixtureMain {
         }
         if CommandLine.arguments.dropFirst().first == "tracking-human-click" {
             sendTrackingHumanClick(Array(CommandLine.arguments.dropFirst(2)))
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "tracking-hid" {
+            sendTrackingHID(Array(CommandLine.arguments.dropFirst(2)))
             return
         }
         #endif

@@ -105,7 +105,15 @@ python3 focus_gate_trials.py .work/focus-subsets --subsets
 python3 focus_stock_trials.py .work/focus-freeform Freeform Untitled com.apple.freeform drag 454,389 470,405 492,423 519,442 542,460
 ```
 
-The Freeform example assumes a disposable board with a rectangle centered at the first waypoint; adapt to your window. The owned setup parks the real pointer and the click arm can post a HID click to the owned foreground window. The stock arm changes receiver focus state experimentally, then captures the primed window before posting coordinates. Neither is a broker route or safe to run during real work. A post acknowledgment is not an effect; inspect the image and input traces separately.
+The Freeform example assumes a disposable board with a rectangle centered at the first waypoint; adapt to your window. The owned setup parks the real pointer and the click arm can post a HID click to the owned foreground window. The stock arm changes receiver focus state experimentally, then captures the primed window before posting coordinates. These probes are separate from the broker. A post acknowledgment is not an effect; inspect the image and input traces separately.
+
+```sh
+python3 focus_mouse_trials.py .work/focus-mouse inside outside no-fields owned-click overlap handoff
+python3 focus_mouse_trials.py .work/focus-mark overlap handoff --mode mark
+python3 coordinate_broker_trials.py .work/coordinate-holdout Blender Untitled 660,489 660,459 660,434 660,410 660,384 660,356
+```
+
+Run serially in an isolated VM. The HID experiment intentionally moves the physical cursor and its handoff arm intentionally changes foreground ownership between owned apps. The broker holdout helper parks the cursor during setup; adapt its global parking point and window-local gesture path to a disposable scene with the Move gizmo selected. The broker itself never parks the pointer.
 
 ## Proxy integration boundary
 
@@ -130,6 +138,8 @@ Selectors use exact AX identifier/title/description, AX role, or absolute Quartz
 | `setControlValue` | Window-local slider/splitter selector and bounded numeric `value`. |
 
 See [STATE-MODEL](STATE-MODEL.md) for gesture versus semantic requests. Unsupported gestures and literal input such as `hover`, `drag`, and `composeText` return `requiredReceiverState` and `virtualizedReceiverAvailable: false` without dispatching. `newTab` and `dialog` refuse for lack of a verified equivalent. Use an explicit semantic operation only when it is the desired result. Even an AX action can activate the app; `targetActivated` reports whether this was observed for an initially inactive target.
+
+Research-only `coordinateHover` and `coordinateDrag` accept `points: [{x,y}, ...]` (2–24 window-local top-left points including the title bar), with a mutation ID. The route requires an inactive target, the real pointer already over the window, a stable human focus observation, no held shared left button, and capture/post permissions. It primes the target with `focus → key1`. It reports `focusRecordsSent` and `coordinateEventsSent` separately; priming can occur even when no gesture is sent. For this route `observed` means a completed sequence with changed window pixels relative to a stable primed-only baseline and no sampled interference, not a semantic effect or guaranteed native-equivalent behavior. Do not use it unattended or during real work.
 
 For the generic route trials, run `python3 semantic.py .work/semantic-coteditor CotEditor` on an isolated desktop with the built broker and fixture. Supply `--source page` for a browser; use `Code --launcher /opt/homebrew/bin/code --new-window` as the arguments after the output path for VS Code.
 

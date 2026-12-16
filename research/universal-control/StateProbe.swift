@@ -3,6 +3,13 @@ import CoreGraphics
 import Darwin
 
 let probeMarker: Int64 = 0x50435200
+let trackingHIDMarker: Int64 = probeMarker + 17
+
+@MainActor
+func traceTrackingHID(_ event: NSEvent) {
+    guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) == trackingHIDMarker else { return }
+    emit("tracking-hid-receipt", ["kind": event.type.rawValue, "wid": event.windowNumber])
+}
 
 typealias SkyPostToPid = @convention(c) (pid_t, UnsafeMutableRawPointer) -> Void
 typealias SkySetInteger = @convention(c) (UnsafeMutableRawPointer, UInt32, Int64) -> Void
@@ -59,7 +66,8 @@ func chromeKeyProbe(_ args: [String]) {
 
 @MainActor
 func skyPost(_ event: CGEvent, pid: pid_t, target: Int32, arm: Int,
-             windowLocation: CGPoint? = nil, mouseSubtype: Int64? = nil) -> Bool {
+             windowLocation: CGPoint? = nil, mouseSubtype: Int64? = nil,
+             pointerWindow: Int32? = nil) -> Bool {
     guard let post: SkyPostToPid = skySymbol("SLEventPostToPid", as: SkyPostToPid.self) else {
         emit("pid-refused", ["reason": "SLEventPostToPid unresolved"])
         return false
@@ -85,8 +93,8 @@ func skyPost(_ event: CGEvent, pid: pid_t, target: Int32, arm: Int,
     set(raw, 40, Int64(pid))
     set(raw, 51, Int64(target))
     set(raw, 52, Int64(target))
-    set(raw, 91, Int64(target))
-    set(raw, 92, Int64(target))
+    set(raw, 91, Int64(pointerWindow ?? target))
+    set(raw, 92, Int64(pointerWindow ?? target))
     set(raw, 101, probeMarker + Int64(arm))
     post(pid, raw)
     return true
@@ -136,6 +144,7 @@ final class ProbeApplication: NSApplication {
 
     override func sendEvent(_ event: NSEvent) {
         traceStreamKey("app-send", event)
+        traceTrackingHID(event)
         if event.type == .leftMouseDown,
            event.cgEvent?.getIntegerValueField(.eventSourceUserData) == probeMarker + 16 {
             emit("tracking-human-click-received", ["wid": event.windowNumber, "active": isActive])

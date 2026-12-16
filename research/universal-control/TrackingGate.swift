@@ -28,7 +28,8 @@ func trackingGate(_ args: [String]) {
     application.target = window
     application.alternate = other
     application.synthesize = args[3] == "synth"
-    if args[3] == "focus" { application.observeFocus() }
+    if args[3] == "focus-hid" { window.level = .statusBar }
+    if ["focus", "focus-hid"].contains(args[3]) { application.observeFocus() }
     window.orderFrontRegardless()
     if args[0] != "inactive" {
         (args[0] == "key" ? window : other).makeKeyAndOrderFront(nil)
@@ -74,6 +75,7 @@ private final class GateApplication: NSApplication {
 
     override func sendEvent(_ event: NSEvent) {
         traceStreamKey("tracking-target", event)
+        traceTrackingHID(event)
         guard let target, let view = target.contentView as? GateView else {
             return super.sendEvent(event)
         }
@@ -147,7 +149,8 @@ private final class GateView: NSView {
 
 @MainActor
 func sendTrackingGate(_ args: [String]) {
-    guard args.count == 2, let pid = pid_t(args[0]), let wid = Int32(args[1]),
+    guard args.count == 2 || (args.count == 3 && ["overlap", "no-fields"].contains(args[2])),
+          let pid = pid_t(args[0]), let wid = Int32(args[1]),
           let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(wid)) as? [[String: Any]],
           let row = rows.first, row[kCGWindowOwnerPID as String] as? pid_t == pid,
           let raw = row[kCGWindowBounds as String] as? NSDictionary,
@@ -157,21 +160,100 @@ func sendTrackingGate(_ args: [String]) {
         emit("tracking-refused")
         return
     }
-    let sequence: [(CGEventType, CGFloat)] = [(.mouseMoved, gateStartX), (.leftMouseDown, gateStartX),
-                                             (.leftMouseDragged, 180), (.leftMouseUp, 180)]
+    let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    let overlap = args.last == "overlap"
+    let sequence: [(CGEventType, CGFloat)] = [(.mouseMoved, gateStartX), (.leftMouseDown, gateStartX)]
+        + (overlap ? [155, 170, 185, 200, 215, 230] : [180]).map { (.leftMouseDragged, $0) }
+        + [(.leftMouseUp, overlap ? 230 : 180)]
+    var last: CGPoint?
+    func send(_ type: CGEventType, _ point: CGPoint) -> Bool {
+        let screen = CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y)
+        guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: screen,
+                                  mouseButton: .left) else { return false }
+        return skyPost(event, pid: pid, target: wid, arm: gateArm, windowLocation: point, mouseSubtype: 0,
+                       pointerWindow: args.last == "no-fields" ? 0 : nil)
+    }
     for (kind, x) in sequence {
         let local = CGPoint(x: x, y: 140)
-        let screen = CGPoint(x: bounds.minX + x, y: bounds.minY + local.y)
-        guard let event = CGEvent(mouseEventSource: source, mouseType: kind, mouseCursorPosition: screen,
-                                  mouseButton: .left),
-              skyPost(event, pid: pid, target: wid, arm: gateArm, windowLocation: local, mouseSubtype: 0)
-        else {
+        guard (!overlap || NSWorkspace.shared.frontmostApplication?.processIdentifier == front),
+              send(kind, local) else {
+            if let last { _ = send(.leftMouseUp, last) }
             emit("tracking-incomplete", ["kind": kind.rawValue])
             return
         }
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.06))
+        if kind != .mouseMoved { last = local }
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: overlap ? 0.085 : 0.06))
     }
     emit("tracking-sent")
+}
+
+@MainActor
+func sendTrackingHID(_ args: [String]) {
+    guard args.count == 4, let front = pid_t(args[0]), let pid = pid_t(args[1]), let wid = CGWindowID(args[2]),
+          ["human", "receiver"].contains(args[3]), let app = NSRunningApplication(processIdentifier: pid),
+          let url = app.executableURL?.resolvingSymlinksInPath(),
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == front,
+          CGPreflightPostEventAccess(), !CGEventSource.buttonState(.combinedSessionState, button: .left),
+          let source = CGEventSource(stateID: .hidSystemState) else {
+        emit("tracking-hid-refused", ["reason": "identity, foreground or HID precondition"])
+        return
+    }
+    let receiver = args[3] == "receiver"
+    let sender = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+    let executable = receiver ? sender : sender.deletingLastPathComponent().appendingPathComponent("fixture")
+    let title = receiver ? "Owned tracking gate" : "Universal Control Human"
+    guard url == executable else {
+        emit("tracking-hid-refused", ["reason": "not an owned fixture"])
+        return
+    }
+    func point(_ offset: CGFloat) -> CGPoint? {
+        guard let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]],
+              let index = rows.firstIndex(where: { $0[kCGWindowNumber as String] as? CGWindowID == wid }),
+              rows[index][kCGWindowOwnerPID as String] as? pid_t == pid,
+              rows[index][kCGWindowName as String] as? String == title,
+              let raw = rows[index][kCGWindowBounds as String] as? NSDictionary,
+              let box = CGRect(dictionaryRepresentation: raw) else { return nil }
+        let point = CGPoint(x: box.midX + offset, y: box.minY + (receiver ? 100 : 50))
+        guard box.contains(point), CGDisplayBounds(CGMainDisplayID()).contains(point),
+              !rows.prefix(index).contains(where: { above in
+                  guard let layer = above[kCGWindowLayer as String] as? Int, layer >= 0,
+                        let raw = above[kCGWindowBounds as String] as? NSDictionary,
+                        let bounds = CGRect(dictionaryRepresentation: raw) else { return false }
+                  if above[kCGWindowOwnerName as String] as? String == "Window Server",
+                     layer == CGWindowLevelForKey(.cursorWindow) { return false }
+                  return bounds.contains(point)
+              }) else { return nil }
+        return point
+    }
+    let offsets: [CGFloat] = receiver ? [0] : [-36, -12, 12, 36]
+    for offset in offsets {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == front,
+              let location = point(offset),
+              let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: location,
+                                 mouseButton: .left) else {
+            emit("tracking-hid-refused", ["reason": "window point occluded or foreground changed"])
+            return
+        }
+        move.setIntegerValueField(.eventSourceUserData, value: trackingHIDMarker)
+        move.post(tap: .cghidEventTap)
+        emit("tracking-hid-post", ["kind": move.type.rawValue, "wid": wid])
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.025))
+    }
+    guard let offset = offsets.last, NSWorkspace.shared.frontmostApplication?.processIdentifier == front,
+          !CGEventSource.buttonState(.combinedSessionState, button: .left),
+          let location = point(offset),
+          let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: location, mouseButton: .left),
+          let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: location, mouseButton: .left) else {
+        emit("tracking-hid-refused", ["reason": "click precondition changed"])
+        return
+    }
+    for event in [down, up] {
+        event.setIntegerValueField(.eventSourceUserData, value: trackingHIDMarker)
+        event.setIntegerValueField(.mouseEventClickState, value: 1)
+        event.post(tap: .cghidEventTap)
+        emit("tracking-hid-post", ["kind": event.type.rawValue, "wid": wid])
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.055))
+    }
 }
 
 @MainActor
