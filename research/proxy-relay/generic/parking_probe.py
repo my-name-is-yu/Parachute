@@ -38,12 +38,16 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--browser", type=Path, required=True)
     parser.add_argument("--manual", action="store_true", help="Install extension and approve normal Chrome manually")
+    parser.add_argument("--press", action="store_true", help="Compare press cleanup methods instead of earlier stop cases")
+    parser.add_argument("--adaptive", action="store_true", help="Run pixel-selected strokes after each evacuation")
     args = parser.parse_args()
+    if args.adaptive and args.press:
+        parser.error("--adaptive and --press are mutually exclusive")
     out = args.out.resolve()
     out.mkdir()
     extension(out / "extension")
     with ExitStack() as stack, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        server.lock = threading.Lock()
+        server.lock, server.generation = threading.Lock(), 0
         server.log = out / "page.jsonl"
         threading.Thread(target=server.serve_forever, daemon=True).start()
         stack.callback(server.shutdown)
@@ -53,7 +57,7 @@ def main():
         display = next(s for s in held["screens"] if s["id"] == held["display"])
         dest = (display["bounds"][0]+58, display["bounds"][1]+88, 610, 500)
         base = f"http://127.0.0.1:{server.server_port}/"
-        a, b = base+"?role=A", base+"?role=B"
+        a, b = base+"?role=A", base+"?role=B"+("&adaptive" if args.adaptive else "")
         profile = out / "profile"
         flags = ["--no-first-run", "--no-default-browser-check", "--force-renderer-accessibility",
                  f"--user-data-dir={profile}"]
@@ -73,9 +77,13 @@ def main():
         wait_for(lambda: port.exists(), "DevToolsActivePort", 180)
         result = stack.enter_context(lab.child(out / "probe.jsonl", "node", HERE / "parking_probe.mjs",
                                                port, b, str(chrome.pid), NATIVE, *map(str, dest),
-                                               str(int(args.manual)), BIN, str(display["id"])))
+                                               str(int(args.manual)), BIN, str(display["id"]),
+                                               "adaptive" if args.adaptive else "press" if args.press else "stop"))
         print(f"Trace: {out / 'probe.jsonl'}; approve once if normal Chrome prompts.", flush=True)
-        status = result.wait(timeout=180)
+        if args.adaptive:
+            print(f"After \"dismiss-bar\" in trace, dismiss automation bar and touch '{out / 'operator-dismissed'}'.",
+                  flush=True)
+        status = result.wait(timeout=380 if args.adaptive else 180)
         if status:
             raise SystemExit(status)
 

@@ -382,6 +382,12 @@ int main(int argc, char **argv) {
                 NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithData:[NSData dataWithContentsOfFile:@(argv[i])]];
                 Image(@"cdp",bitmap.CGImage,0,nil);
             }
+        } else if ([mode isEqual:@"stack-pixels"] && argc == 3) {
+            NSBitmapImageRep *bitmap = [NSBitmapImageRep imageRepWithData:[NSData dataWithContentsOfFile:@(argv[2])]];
+            if (!bitmap || bitmap.bitsPerSample != 8) return 3;
+            Image(@"marker", bitmap.CGImage, 0, nil);
+            CGPoint target = PurpleTarget(bitmap);
+            Log(@"target", @{@"x":@(target.x), @"y":@(target.y)});
         } else if ([mode isEqual:@"capture"] || [mode isEqual:@"proxy"]) {
             if (argc < 4 || !CGPreflightScreenCaptureAccess()) return 3;
             Capture((CGWindowID)atoi(argv[2]), atof(argv[3]), argc > 4 ? @(argv[4]) : nil, [mode isEqual:@"proxy"]);

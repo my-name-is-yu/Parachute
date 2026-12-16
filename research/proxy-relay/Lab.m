@@ -382,7 +382,8 @@ int main(int argc, const char **argv) {
         NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
         if (argc < 2) return 2;
         NSString *mode = args[1];
-        if ([mode isEqual:@"hold-display"] && argc == 2) return HoldWorkspaceDisplay();
+        if ([mode isEqual:@"hold-display"] && argc == 2) return HoldWorkspaceDisplay(NO);
+        if ([mode isEqual:@"hold-large-display"] && argc == 2) return HoldWorkspaceDisplay(YES);
         if ([mode isEqual:@"activation-empty"] && argc == 3) {
             LabApplication *app = [LabApplication sharedApplication];
             [app setActivationPolicy:[args[2] isEqual:@"accessory"]

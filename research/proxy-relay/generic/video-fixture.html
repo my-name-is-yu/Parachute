@@ -38,7 +38,22 @@ if (params.has("stack")) {
   const slot = Number(params.get("stack"));
   const canvas = document.body.appendChild(document.createElement("canvas"));
   const ctx = canvas.getContext("2d");
-  let phase = -1;
+  let phase = -1, generation = 0, target, drawn = false;
+  const random = () => crypto.getRandomValues(new Uint32Array(1))[0] / 2**32;
+  async function poll() {
+    try {
+      const next = Number(await (await fetch("/reset", {cache:"no-store"})).text());
+      if (next !== generation) {
+        generation = next;
+        target = [.45+.27*random(), .45+.25*random()];
+        drawn = false;
+        phase = -1;
+      }
+    } finally {
+      setTimeout(poll, 120);
+    }
+  }
+  if (params.has("stack-input")) poll();
   function paint(t) {
     const next = Math.floor(t/180);
     if (next !== phase || canvas.width !== innerWidth || canvas.height !== innerHeight) {
@@ -49,11 +64,26 @@ if (params.has("stack")) {
       ctx.fillRect(0,0,canvas.width,canvas.height);
       ctx.fillStyle = colors[slot];
       ctx.fillRect(canvas.width*.35,canvas.height*.2,34 + (next%6)*14,40);
+      if (target) {
+        ctx.fillStyle = colors[4];
+        ctx.fillRect(canvas.width*target[0]-19,canvas.height*target[1]-19,38,38);
+        if (!drawn) {
+          drawn = true;
+          report("stack-target-paint", {generation});
+        }
+      }
       if (document.visibilityState === "visible") report("stack-paint", {phase:next});
     }
     requestAnimationFrame(paint);
   }
   requestAnimationFrame(paint);
+  for (const type of pointer) canvas.addEventListener(type, e => {
+    const hit = !!target && Math.abs(e.clientX-target[0]*innerWidth) < 22 &&
+      Math.abs(e.clientY-target[1]*innerHeight) < 22;
+    report("stack-pointer", {...details(e), generation, hit});
+    if (type === "pointerdown") canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener("click", e => report("stack-click", {...details(e),generation}));
 }
 if (role === "B" || params.has("dual")) {
   const canvas = document.body.appendChild(document.createElement("canvas"));

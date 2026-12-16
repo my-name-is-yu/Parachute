@@ -52,12 +52,13 @@ static NSArray *DisplayState(void) {
     return result;
 }
 
-static int HoldWorkspaceDisplay(void) {
+static int HoldWorkspaceDisplay(BOOL large) {
     NSApplication *app = NSApplication.sharedApplication;
     [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
     [app finishLaunching];
     Log(@"display-before", @{@"screens": DisplayState(), @"separateSpaces": @(NSScreen.screensHaveSeparateSpaces)});
-    id display __attribute__((objc_precise_lifetime)) = CreateWorkspaceDisplay();
+    id display __attribute__((objc_precise_lifetime)) = large
+        ? CreateSizedWorkspaceDisplay(3840, 2160) : CreateWorkspaceDisplay();
     CGDirectDisplayID did = display ? WorkspaceDisplayID(display) : 0;
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
     while (did && !WorkspaceScreen(did) && deadline.timeIntervalSinceNow > 0) {

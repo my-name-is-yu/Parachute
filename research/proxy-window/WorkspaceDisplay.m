@@ -20,6 +20,10 @@
 @end
 
 id CreateWorkspaceDisplay(void) {
+    return CreateSizedWorkspaceDisplay(1280, 720);
+}
+
+id CreateSizedWorkspaceDisplay(unsigned width, unsigned height) {
     if (!NSClassFromString(@"CGVirtualDisplay")) return nil;
     CGVirtualDisplayDescriptor *descriptor = [NSClassFromString(@"CGVirtualDisplayDescriptor") new];
     descriptor.name = @"Parachute Workspace";
@@ -27,15 +31,15 @@ id CreateWorkspaceDisplay(void) {
     descriptor.vendorID = 0x5052;
     descriptor.productID = 0x50;
     descriptor.serialNum = getpid();
-    descriptor.maxPixelsWide = 1280;
-    descriptor.maxPixelsHigh = 720;
+    descriptor.maxPixelsWide = width;
+    descriptor.maxPixelsHigh = height;
     descriptor.sizeInMillimeters = CGSizeMake(320, 180);
     descriptor.redPrimary = CGPointMake(.64, .33);
     descriptor.greenPrimary = CGPointMake(.30, .60);
     descriptor.bluePrimary = CGPointMake(.15, .06);
     descriptor.whitePoint = CGPointMake(.3127, .3290);
     CGVirtualDisplayMode *mode = [[NSClassFromString(@"CGVirtualDisplayMode") alloc]
-                                  initWithWidth:1280 height:720 refreshRate:60];
+                                  initWithWidth:width height:height refreshRate:60];
     CGVirtualDisplaySettings *settings = [NSClassFromString(@"CGVirtualDisplaySettings") new];
     if (!descriptor || !mode || !settings) return nil;
     settings.modes = @[mode];

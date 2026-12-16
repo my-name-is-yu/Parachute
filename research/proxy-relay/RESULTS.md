@@ -567,3 +567,69 @@ Normal Chrome 159, one process, three 500×375 windows fully contained on the sa
 | Broad strips (365 px stagger) | 3 | 92–95 | 5–6 / 6 / 6 |
 
 One pixel was one point at this display scale. The narrow-strip trial refreshed interior pixels that were covered by the neighboring windows, with no overlap with the physical display. The broad-strip row is not a no-overlap control: the installed Chrome clamped these windows to at least 500×375 and three such rectangles cannot fit without overlap on this workspace. This extends `0a33d46`'s narrow-strip result (its windows intersected the physical screen behind A), but is a native-video-only comparison: no approved WebSocket, pixel-target click/drag, delivery/latency correlation, or human workload was scored. The foreground PID differed at two sampled checkpoints while a separate regression was running; the measured B placements and relative order matched the requested layouts. Evidence: `.work/stack-native-measured.log` and `.work/stack-native-measured/` (screenshots and per-proxy native queue logs). Repro: `python3 generic/stack_probe.py .work/stack-repro --browser "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`.
+
+### Three-window routing with one manually approved connection (VM)
+
+Normal-launch Chrome, one manually approved browser WebSocket per session, three page sessions and three native video proxies. All B windows were 500×375, fully on a 1920×1080, 1× virtual display, with preview closed. The stand-in used only outside proxy PNGs for target selection; a diagnostic router sent CDP coordinates directly rather than exercising the production proxy receiver. DOM reports scored delivery and latency. Each admitted target received a click followed by a drag with a captured held move; the Canvas emitted a click at drag completion too.
+
+| Placement (3 trials per session) | Earlier approved control: queued frames / distinct marker readings (back to front) | Control: admitted targets / draw report → proxy sample | Typing: admitted targets / latency | Marked IME: admitted targets / latency |
+|---|---|---|---|---|
+| 0 px | 94–96 / 1 / 1–2 / 5–6 | 3/9, front only; 90–304 ms | 3/9, front only; 473–671 ms | 3/9, front only; 530–642 ms |
+| 1 px | 92–99 / 6 / 5–6 / 6 | 9/9; 113–619 ms | 9/9; 586–1027 ms | 9/9; 667–1039 ms |
+| No overlap (520 pt pitch) | 97–98 / 6 / 6 / 6 | 9/9; 87–322 ms | 9/9; 602–1084 ms | 8/9; 503–1033 ms |
+
+All sessions blocked their six fully covered back-window decisions even though their video queues kept advancing. Where targets were admitted, each of the 124 observed downs matched the only in-flight request's intended window and hit its target. In the IME no-overlap miss, B0 logged a new draw but the decoded old and new target centers were identical at the detector's resolution. The gate made no request; native marker content still changed six times. Latency is from host receipt of the Canvas draw report to a positive screenshot/decode, not compositor presentation, and includes probe wait and serial sampling. Do not compare those ranges as an IME overhead benchmark. A had 5–14 ordinary or marked updates per routed batch; no composition end, draft blur, sampled focus/order/bounds/cursor change, or A pointer event occurred in those intervals. The earlier control's typing fell between deliveries, not during them.
+
+Evidence: `.work/stack-wide-approved/`, `.work/stack-approved-typing/`, and `.work/stack-approved-ime-manual/`. Repro with `python3 generic/stack_probe.py .work/stack-approval-repro --relay --human ime --browser "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`. Follow the printed approval and input-source checkpoints; use `--human typing` for the separate typing workload.
+
+### Stop after a DOM-acknowledged press (VM)
+
+Chrome for Testing with the launch-time loopback endpoint, Japanese input and production receiver not exercised. Waited for trusted Canvas `pointerdown` in a synchronous page event buffer before invoking cleanup. A priming cycle plus settling before the measured press made 12/12 downs observable; the priming cycle itself did not reliably emit down. The matrix does not isolate which timing change mattered.
+
+| Method | Result between stop and next input (n=3 each) | Next mouse click |
+|---|---|---|
+| Mouse release at last position | Up and capture loss with `buttons=0`, but also a click in 3/3 | 3/3 normal |
+| `Input.cancelDragging` after mouse down | No up, cancel, or capture loss in 3/3 | 3/3 looked normal after a fresh unpressed move; not proof of cleanup at stop |
+| Leave mouse alone | Same lack of a terminal event in 3/3 | Same result as `cancelDragging` |
+| `touchCancel` after touch start | Trusted cancel and capture loss, no click, 3/3 | 3/3 normal |
+
+No tested mouse approach both terminated the stopped gesture and avoided a click. A normal subsequent click is insufficient evidence that an old press was cleared before resume. Evidence: `.work/press-dom-ack/probe.jsonl`; reproduce with the earlier parking command plus `--press`.
+
+### Manual approval with evacuation (VM, partial)
+
+The manually approved browser WebSocket stayed open while the unpacked probe extension attached first and second, three times each. Both could read the same page, and detaching one did not disable the other. Viewport settled at 610×357 for every sample except the first after bar dismissal (610×413). Direct AX move retained the native, Chrome-window, tab, CDP target, and document identities; the native proxy then exposed the random target and the second stroke hit and produced DOM ink (one measured trial, direct CDP dispatch). Transplant changed the native and Chrome window IDs and preserved the tab/CDP target/document. After a fixture reset by navigation, the rebound session delivered the first stroke's move and up, but not its down; the fixture therefore did not produce the new random target and the adaptive check failed. This was not demonstrated to be a capture freeze or a transplant-specific failure. The second attempt stopped at `probe extension worker missing` before an evacuation. Production receiver reuse and adaptive continuation after transplant remain open.
+
+Evidence: `.work/parking-adaptive-approved/` and `.work/parking-adaptive-approved-primed/`. Repro with `parking_probe.py <out> --manual --adaptive --browser <normal-Chrome-executable>`, following the printed extension and manual approval steps.
+
+### Intercepted HTML5 drag versus ordinary mouse gestures (VM)
+
+[Agent Screen's `drag.rs`](https://github.com/Fanzzzd/agent-screen/blob/54f8879/apps/macos/src/mac/devtools/drag.rs) uses `Input.dispatchDragEvent(type: "dragCancel")` with intercepted drag data, **not** `Input.cancelDragging`. It then releases the button and turns off interception, attempting each step once even if the preceding one failed; [its tests](https://github.com/Fanzzzd/agent-screen/blob/54f8879/apps/macos/src/mac/devtools/tests.rs) check the command order on a fake wire, not browser effects. Turning off CDP drag interception is separate from DOM pointer capture loss.
+
+The disposable fixture used one launch-time loopback WebSocket to Chrome for Testing. At stop, the probe had independently observed down and either confirmed intercepted drag data, confirmed Canvas ink, or sent no held move (ordinary click). No production receiver behavior was changed.
+
+| State at stop | Commands after stop | Page receipt and committed effects (3 trials each) | Next click |
+|---|---|---|---:|
+| Intercepted HTML5 DnD | `dragCancel` → release → interception off | `dragend`, `pointerup`; zero drops or clicks; drag-start effect was already recorded | 3/3 |
+| Intercepted HTML5 DnD | `Input.cancelDragging` → release → interception off | All commands acknowledged, but no terminal DOM event, drop or click observed | 0/3 |
+| Intercepted HTML5 DnD, commit control | `drop` → release → interception off | One drop effect, then `dragend` and `pointerup` | 3/3 |
+| Canvas captured stroke | Release → interception off | `pointerup`, capture loss and a click effect; existing ink remained | 3/3 |
+| Ordinary click held down | Release → interception off | `pointerup` and a click effect | 3/3 |
+
+This supports a cleanup route for an **observed intercepted** drag, not a generic mouse cancel or rollback. The evidence is host receipt of fixture reports; an external proxy image might show ink or a successful drop but would not prove button/interception state, event receipt, or absence of invisible effects. Evidence: `.work/delivery-drag-final.log`. Reproduce with `node generic/delivery_probe.mjs <out> <Chrome-for-Testing-executable> drag`.
+
+### Hover receipt before pressing (VM)
+
+[Munim's `hoverSeen`](https://github.com/munimtechnologies/munim-computer-use/blob/a41b6d2/chrome-extension/background.js) waits for a trusted hover on the intended element (event-driven, with a 400 ms timer). On a miss it sends a 1 CSS px move and returns to the coordinate; without positive hover it refuses to press. The source describes a Chrome 159 Linux background cross-site frame miss; its separate post-press fallback uses the presence or absence of page observations. We did not copy that fallback. This nudge is input motion, unrelated to the 1-device-px window placement experiment.
+
+Same launch-endpoint VM setup as the drag test, with a top-level Canvas and a disposable out-of-process iframe (`127.0.0.1` parent, `localhost` child; separate CDP iframe target observed). Neither was a background tab. “Effect” below is one fixture click changing the target's state; all sent input acknowledged, including the unsuccessful iframe presses.
+
+| Input sequence (3 trials per surface) | Top-level Canvas | Cross-site iframe |
+|---|---|---|
+| Direct press and release | 3/3 intended downs and effects | 0/3 child downs, 0/3 effects |
+| Pre-move, then press on send acknowledgment | 3/3 intended downs and effects | 0/3 child downs, 0/3 effects |
+| Pre-move and wait up to 800 ms; require hover | 3/3 intended downs and effects | No intended hover; no press in 3/3 |
+| Pre-move; after 400 ms miss only, nudge 1 px and return; require hover | 3/3 intended downs and effects without nudge | 3/3 needed the nudge; then intended hover, one down and one effect each |
+| Off-target overlay, same conditional nudge | Overlay hover observed; no press/effect in 3/3 | Overlay hover observed; no press/effect in 3/3 |
+| Withhold outcome from decision, same conditional nudge | No replay; scorer saw one effect per trial | No replay; scorer saw one effect per trial |
+
+No double execution was observed. Withholding the outcome exercised the no-replay rule, not an actual connection failure; a second press was deliberately not sent. The wait-only control argues against elapsed time alone explaining the nudge result in this fixture, not against later delivery in other settings. DOM observations were fixture controls, not a proposed production prerequisite. Video can prove a distinctive hover or click effect is visible in fresh pixels, but not that no unseen receipt or side effect occurred. Evidence: `.work/delivery-hover-verified.log`. Repro: same probe with `hover` instead of `drag`.
