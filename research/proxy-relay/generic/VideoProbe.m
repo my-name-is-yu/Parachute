@@ -118,6 +118,69 @@ static void Capture(CGWindowID wid, double seconds, NSString *prefix, BOOL scree
     dispatch_main();
 }
 
+static void ReadCaptureRequests(SCWindow *window) {
+    SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
+    SCStreamConfiguration *config = [SCStreamConfiguration new];
+    config.width = lround(window.frame.size.width);
+    config.height = lround(window.frame.size.height);
+    config.showsCursor = NO;
+    config.ignoreShadowsSingleWindow = YES;
+    config.ignoreGlobalClipSingleWindow = YES;
+    @autoreleasepool {
+        Log(@"capture-ready", @{@"listed":@YES});
+        char *line = NULL;
+        size_t capacity = 0;
+        while (getline(&line,&capacity,stdin)>0) @autoreleasepool {
+            NSDictionary *row = [NSJSONSerialization JSONObjectWithData:
+                [NSData dataWithBytes:line length:strlen(line)] options:0 error:nil];
+            NSArray *rect = row[@"rect"];
+            CGRect crop = CGRectMake([rect[0] doubleValue],[rect[1] doubleValue],
+                                     [rect[2] doubleValue],[rect[3] doubleValue]);
+            NSString *mode = row[@"mode"];
+            dispatch_semaphore_t done = dispatch_semaphore_create(0);
+            void (^finish)(CGImageRef,NSError *) = ^(CGImageRef image,NSError *e) {
+                CGImageRef region = image && [mode isEqual:@"full"] ? CGImageCreateWithImageInRect(image,crop) : NULL;
+                Image(@"capture-region",[mode isEqual:@"full"] ? region : image,e.code,nil);
+                if (region) CGImageRelease(region);
+                dispatch_semaphore_signal(done);
+            };
+            if ([mode isEqual:@"png"]) {
+                NSData *bytes = [[NSData alloc] initWithBase64EncodedString:row[@"data"] options:0];
+                NSBitmapImageRep *bitmap = [NSBitmapImageRep imageRepWithData:bytes];
+                CGImageRef region = bitmap.CGImage ? CGImageCreateWithImageInRect(bitmap.CGImage,crop) : NULL;
+                Image(@"capture-region",region,0,nil);
+                if (region) CGImageRelease(region);
+                continue;
+            }
+            if ([mode isEqual:@"partial"]) {
+                if (@available(macOS 15.2, *)) {
+                    [SCScreenshotManager captureImageInRect:CGRectOffset(crop,window.frame.origin.x,window.frame.origin.y)
+                                         completionHandler:finish];
+                } else {
+                    Image(@"capture-region",NULL,0,nil);
+                    continue;
+                }
+            } else {
+                [SCScreenshotManager captureImageWithFilter:filter configuration:config completionHandler:finish];
+            }
+            if (dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))) exit(4);
+        }
+        free(line);
+        exit(0);
+    }
+}
+
+static void CaptureRequests(CGWindowID wid) {
+    [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:NO
+        completionHandler:^(SCShareableContent *content, NSError *error) {
+        SCWindow *window = nil;
+        for (SCWindow *item in content.windows) if (item.windowID == wid) window = item;
+        if (!window) { Log(@"capture-ready", @{@"error":@(error.code), @"listed":@NO}); exit(3); }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{ ReadCaptureRequests(window); });
+    }];
+    dispatch_main();
+}
+
 static NSBitmapImageRep *WindowImage(CGWindowID wid, NSString *path) {
     NSTask *task = [NSTask new];
     task.executableURL = [NSURL fileURLWithPath:@"/usr/sbin/screencapture"];
@@ -417,6 +480,8 @@ int main(int argc, char **argv) {
         } else if ([mode isEqual:@"capture"] || [mode isEqual:@"proxy"]) {
             if (argc < 4 || !CGPreflightScreenCaptureAccess()) return 3;
             Capture((CGWindowID)atoi(argv[2]), atof(argv[3]), argc > 4 ? @(argv[4]) : nil, [mode isEqual:@"proxy"]);
+        } else if ([mode isEqual:@"capture-requests"] && argc == 3) {
+            CaptureRequests((CGWindowID)atoi(argv[2]));
         } else if ([mode isEqual:@"window-samples"] && argc == 5) {
             return CaptureWindow((CGWindowID)atoi(argv[2]), atof(argv[3]), @(argv[4]));
         } else if ([mode isEqual:@"adaptive"] && argc == 10) {
