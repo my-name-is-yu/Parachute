@@ -19,7 +19,7 @@ class RetryTest(unittest.TestCase):
         self.clears += 1
         self.page.append(event("input", self.now, human=""))
 
-    def run_gate(self, marked_attempt):
+    def run_gate(self, marked_attempt, japanese_selected=None):
         def tick():
             self.now += 1
             return self.now
@@ -34,6 +34,7 @@ class RetryTest(unittest.TestCase):
         with patch("ime_retry.time.sleep"), patch("ime_retry.time.monotonic", side_effect=iter(range(100))):
             return compose_a(events=lambda: self.page, focused=lambda: True, focus=lambda: None,
                              select_abc=lambda: None, clear=self.clear, select_japanese=lambda: None,
+                             japanese_selected=japanese_selected,
                              post_keys=post, emit=lambda **record: self.attempts.append(record), clock=tick)
 
     def test_plain_text_is_cleared_before_retry(self):
@@ -46,6 +47,12 @@ class RetryTest(unittest.TestCase):
             self.run_gate(marked_attempt=None)
         self.assertEqual([attempt["usable"] for attempt in self.attempts], [False] * 5)
         self.assertEqual(self.clears, 4)
+
+    def test_keys_wait_for_japanese_source_on_retry(self):
+        readback = iter([False] * 4 + [True])
+        self.assertEqual(self.run_gate(marked_attempt=2, japanese_selected=lambda: next(readback)), 1)
+        self.assertEqual(self.attempts[0]["reason"], "Japanese input source did not become current")
+        self.assertTrue(self.attempts[1]["usable"])
 
     def test_stale_or_ended_mark_does_not_pass(self):
         update = event("compositionupdate", 1, compositionData="か")

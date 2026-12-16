@@ -19,6 +19,7 @@ def debugger_page_events(rows):
 
 
 def compose_a(*, events, focused, focus, select_abc, clear, select_japanese, post_keys, emit,
+              japanese_selected=None,
               clock=lambda: time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)):
     def poll(condition, seconds):
         deadline = time.monotonic() + seconds
@@ -46,11 +47,16 @@ def compose_a(*, events, focused, focus, select_abc, clear, select_japanese, pos
                 poll(empty, .4)
             if not empty():
                 raise RuntimeError("A field did not clear")
-            select_japanese()
-            time.sleep(1)
             focus()
             if not poll(focused, 3):
-                raise RuntimeError("A is not focused after selecting Japanese")
+                raise RuntimeError("A is not focused before selecting Japanese")
+            select_japanese()
+            if japanese_selected is None:
+                time.sleep(1)
+            elif not poll(japanese_selected, 3):
+                raise RuntimeError("Japanese input source did not become current")
+            if not focused():
+                raise RuntimeError("A lost focus while selecting Japanese")
             started = clock()
             exit_code = post_keys()
             if exit_code == 0:
