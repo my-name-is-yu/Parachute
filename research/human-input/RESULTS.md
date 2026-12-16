@@ -157,3 +157,34 @@ Literal diagnostics: `Trying to load the allocator multiple times. This is *not*
 **Capability map:** injection startup is demonstrated on this disposable copy. Arms A (human drag with real button released plus AI clicks) and B (human hover during a real AI drag) are **both unmeasured**, not 0%-successful gestures. The first trial stopped before the input stage, so the direct renderer-view dispatch variants did not execute either. No tooltip or visual result.
 
 `ChromeLab.mm` contains the browser-process-only shim and logical-query telemetry. `run.py` exposes `shim-click`, `shim-hover`, and their `-view` variants. Use the isolated VM only and the explicitly named copy with a disposable profile. The raw boot comparison and shim logs are in `.work/phase5/`. The diagnostic no-sandbox option applies only to the copied browser, not the normal Chrome modes.
+
+## Entitlement repair and Chromium snapshot fallback
+
+`codesign -d --entitlements -` showed `allow-jit=true` on the original Chrome renderer and GPU helpers but no entitlements on the first ad-hoc copy. The deepest-first re-sign restored `allow-jit` and added `allow-unsigned-executable-memory` and `disable-library-validation` from `ChromeLab.entitlements`. The shim acknowledged the PID and the renderer and GPU processes were observed alive, but the repaired copy still ended at `RuntimeError: Chrome fixture did not load`. No matching report was found in the user or system `DiagnosticReports` directories. Deep verification still reported `a sealed resource is missing or invalid` in `GoogleUpdater.app/Contents/Helpers/GoogleSoftwareUpdate.bundle`. Neither that resource error nor missing JIT entitlements is established as the cause of the fixture failure.
+
+The fallback was Chromium **162.0.8221.0**, Mac_Arm snapshot revision **1774315**, downloaded unmodified from the snapshot endpoint. Its executable reported `flags=0x20002(adhoc,linker-signed)` without runtime. The sandbox stayed enabled. An early snapshot run loaded the page but disconnected on the first shim event. Crashpad captured two faults with the instruction and link registers inside the shim's recursive button interpose. The framework-specific lookup replaced the self-resolving fallback. No Mach-O load commands were patched.
+
+The first input matrix found a repeatable 56 pt vertical discrepancy between posted points and DOM points on both routes. The matrix below uses the explicitly measured `--shim-screen-y-offset 56` as a fixture calibration, not a general geometry solution.
+
+| Arm and route (three runs each) | Human outcome | AI outcome |
+|---|---|---|
+| A: `NSWindow.sendEvent:` | Exact `青い空に白い雲が流れる` at 4→15 in **2/3**; `buttons=1` on **24/24** drags with real button released at dispatch; pre-down move **0/3** | **9/9** clicks, **6/9** during an observed selection |
+| A: direct `RenderWidgetHostViewCocoa` | Same exact selection **3/3** and mask **24/24**, including pre-down move **3/3** | **9/9** clicks during the observed selection |
+| B: `NSWindow.sendEvent:` | **0/33** DOM moves; no `mouseover` or CSS `:hover` | **9/9** drag callbacks |
+| B: direct `RenderWidgetHostViewCocoa` | **33/33** trusted DOM moves with `buttons=0` and CSS `:hover`; `mouseover` in **3/3** | **9/9** drag callbacks |
+
+In the failed window-route A trial, the probe estimated the viewport origin at Y=308 rather than Y=252, and the fixed +56 pt calibration overshot the target by 56 pt. The rest of the A trials and all direct-view B trials reported 0 pt maximum error for matched coordinates. In B, **30/33** direct-view moves matched trusted hover with the real button held; the first move in each run preceded AI down. All **12/12** trials restored the cursor normally, with no sampled cursor leaks during the gestures. These are Chromium renderer results, not AppKit tracking-area parity, a rendered title tooltip, independent system drag capture, arbitrary apps, or stock Skydive coexistence. The AppKit getter was exercised; no drag or move was observed reading the CoreGraphics interpose, and Carbon equivalents were not tested.
+
+Reproduce in the isolated VM with a fresh output path. Use the pinned revision; `LAST_CHANGE` moves and the calibration may not transfer.
+
+```sh
+ls "$HOME/repos/ext"
+curl -fL https://commondatastorage.googleapis.com/chromium-browser-snapshots/Mac_Arm/1774315/chrome-mac.zip -o "$HOME/repos/ext/chromium-1774315.zip"
+ditto -x -k "$HOME/repos/ext/chromium-1774315.zip" "$HOME/repos/ext/chromium-1774315"
+mkdir -p .work/phase6
+python3 -B run.py --chromium-snapshot 1774315 --shim-screen-y-offset 56 --runs 3 \
+  --modes shim-click shim-hover shim-click-view shim-hover-view \
+  --output .work/phase6/chromium-verified.jsonl
+```
+
+The watchdog has a separate shim recovery path for a browser that disappears. It only posts a release at the owned virtual waypoint, and never sends a recovery click when the browser is gone. The final matrix was not visually verified and does not exercise forced shim recovery.

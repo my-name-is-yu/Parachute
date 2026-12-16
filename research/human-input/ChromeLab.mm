@@ -1,7 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
-#include <dlfcn.h>
 #include <mach-o/dyld.h>
+#include <dlfcn.h>
 #include <pthread.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -12,7 +12,7 @@ static CGPoint location;
 static NSUInteger buttons;
 static unsigned reads[4];
 static IMP originalLocation, originalButtons, originalOutside;
-static bool (*systemButton)(CGEventSourceStateID, CGMouseButton);
+static bool (*realButtonState)(CGEventSourceStateID, CGMouseButton);
 
 static CGPoint MouseLocation(id self, SEL cmd) {
     if (!pthread_main_np() || !active) return ((CGPoint (*)(id, SEL))originalLocation)(self,cmd);
@@ -30,16 +30,16 @@ static CGPoint Outside(NSWindow *self, SEL cmd) {
     return [self convertPointFromScreen:location];
 }
 static bool ButtonState(CGEventSourceStateID state, CGMouseButton button) {
-    if (!pthread_main_np() || !active || button != kCGMouseButtonLeft) return systemButton && systemButton(state,button);
-    ++reads[3];
-    return !!buttons;
+    if (pthread_main_np() && active && button == kCGMouseButtonLeft) {
+        ++reads[3];
+        return !!buttons;
+    }
+    return realButtonState ? realButtonState(state, button) : false;
 }
-
 __attribute__((used, section("__DATA,__interpose")))
 static const struct { const void *replacement; const void *original; } interposeButton = {
     (const void *)ButtonState, (const void *)CGEventSourceButtonState
 };
-
 static NSView *WebView(NSView *root, NSPoint point) {
     if (!root || root.hiddenOrHasHiddenAncestor) return nil;
     if ([NSStringFromClass(root.class) containsString:@"RenderWidgetHostViewCocoa"] &&
@@ -80,7 +80,7 @@ static NSDictionary *Deliver(unsigned int wid, unsigned int type, double x, doub
     if (!event) return @{@"delivered":@NO, @"why":@"AppKit event allocation"};
     NSView *view = direct ? WebView(window.contentView, local) : nil;
     if (direct && !view) return @{@"delivered":@NO, @"why":@"renderer view not found"};
-    bool real = systemButton && systemButton(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
+    bool real = CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
     memset(reads, 0, sizeof(reads));
     active = true;
     @try {
@@ -138,15 +138,21 @@ __attribute__((constructor)) static void LoadChromeLab() {
     const char *exe = getenv("PARACHUTE_CHROME_LAB_EXECUTABLE");
     char actual[1024] = {};
     uint32_t size = sizeof(actual);
-    systemButton = reinterpret_cast<decltype(systemButton)>(dlsym(RTLD_NEXT,"CGEventSourceButtonState"));
-    if (!systemButton) systemButton = &CGEventSourceButtonState;
     if (!path || !exe || _NSGetExecutablePath(actual,&size) || strcmp(exe,actual) ||
-        !strstr(actual,"/ChromeLab.app/Contents/MacOS/Google Chrome")) return;
+        (!strstr(actual,"/ChromeLab.app/Contents/MacOS/Google Chrome") &&
+         !strstr(actual,"/chrome-mac/Chromium.app/Contents/MacOS/Chromium"))) return;
     char *controlPath = strdup(path);
     if (!controlPath) return;
     unsetenv("DYLD_INSERT_LIBRARIES");
     unsetenv("PARACHUTE_CHROME_LAB_CONTROL");
     unsetenv("PARACHUTE_CHROME_LAB_EXECUTABLE");
+    void *graphics = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
+                            RTLD_LAZY | RTLD_LOCAL);
+    if (graphics) {
+        realButtonState = reinterpret_cast<decltype(realButtonState)>(
+            dlsym(graphics, "CGEventSourceButtonState"));
+        if (realButtonState == &ButtonState) realButtonState = nullptr;
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
         originalLocation = method_setImplementation(class_getClassMethod(NSEvent.class,@selector(mouseLocation)),(IMP)MouseLocation);
         originalButtons = method_setImplementation(class_getClassMethod(NSEvent.class,@selector(pressedMouseButtons)),(IMP)Pressed);

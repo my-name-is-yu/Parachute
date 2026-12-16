@@ -160,8 +160,10 @@ def summarize(mode, rows, status):
     releases = [row for row in dom if row["kind"] == "mouseup"]
     actual_overlap = sum(bool(acquired and acquired[0]["receiveNs"] < click["ns"] and
                               not any(up["receiveNs"] < click["ns"] for up in releases)) for click in clicks)
+    ai_downs = only(rows, "probe", "ai-down")
     hover_matches = [r for r in motions if r["target"] == "text" and r["hovered"] and r["buttons"] == 0 and r["trusted"]
-                     and any(x.get("globalHeld") and math.dist(r["point"],x["client"]) <= 1 for x in events)]
+                     and ai_downs and clicks and ai_downs[0]["ns"] <= r["receiveNs"] < clicks[-1]["ns"]
+                     and any(x["globalHeld"] and math.dist(r["point"], x["client"]) <= 1 for x in events)]
     return {"stage": "runner", "kind": "summary", "status": status, "mode": mode, "exactSelection": exact,
             "selection": {k: final.get(k) for k in ("text", "anchor", "focus", "inLine", "hovered")},
             "focusPreserved": focus, "humanPosted": len(events), "humanMissing": missing,
@@ -218,7 +220,7 @@ def open_cdp(profile, page_url):
     return driver, messages
 
 
-def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False):
+def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromium_snapshot=None, shim_screen_y_offset=0):
     dom = []
     probe_rows = []
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Page, rows=dom))
@@ -239,7 +241,8 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False):
             if not setup:
                 return
             record({"stage": "runner", "kind": "watchdog-recover"})
-            config.update(mode="recover", window=setup["chromeWindow"], initial=setup["initial"], ai=setup["ai"])
+            config.update(mode="recover-shim" if mode.startswith("shim-") else "recover",
+                          window=setup["chromeWindow"], initial=setup["initial"], ai=setup["ai"])
             settings.write_text(json.dumps(config))
             recovery = subprocess.run([str(WORK / "probe"), str(settings)], stdout=subprocess.PIPE,
                                       text=True, timeout=8)
@@ -255,7 +258,7 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False):
             env = None
             diagnostic_path = WORK / "chrome.log"
             if mode.startswith("shim-"):
-                executable = CHROME_LAB
+                executable = chromium_snapshot or CHROME_LAB
                 extra += ["--disable-breakpad", "--no-proxy-server",
                           "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"]
                 if lab_no_sandbox:
@@ -292,7 +295,8 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False):
                 raise RuntimeError("Chrome fixture did not load")
             if mode.startswith("cdp"):
                 driver, messages = open_cdp(profile, url)
-            config = {"mode": mode, "pid": chrome.pid, "display": display, "page": ready}
+            config = {"mode": mode, "pid": chrome.pid, "display": display, "page": ready,
+                      "chromiumSnapshot": bool(chromium_snapshot), "shimScreenYOffset": shim_screen_y_offset}
             if snapshot:
                 config["snapshot"] = str(snapshot.resolve())
             settings = Path(profile) / "probe.json"
@@ -364,11 +368,18 @@ def main():
     parser.add_argument("--modes", nargs="+", choices=(*MODES, *EXTRA_MODES, "hold"), default=[*MODES, "hold"])
     parser.add_argument("--snapshot", type=Path)
     parser.add_argument("--lab-no-sandbox", action="store_true", help="Disposable ChromeLab trials only")
+    parser.add_argument("--chromium-snapshot", type=int, metavar="REVISION")
+    parser.add_argument("--shim-screen-y-offset", type=int, default=0, metavar="POINTS")
     args = parser.parse_args()
     if args.output.exists() or not args.output.parent.is_dir() or not 1 <= args.runs <= 5:
         parser.error("use a fresh output path in an existing directory and 1–5 repetitions")
-    if args.lab_no_sandbox and not all(mode.startswith("shim-") for mode in args.modes):
-        parser.error("--lab-no-sandbox is only for disposable ChromeLab shim modes")
+    if (args.lab_no_sandbox or args.chromium_snapshot is not None or args.shim_screen_y_offset) and not all(
+            mode.startswith("shim-") for mode in args.modes):
+        parser.error("Disposable browser options are only for shim modes")
+    chromium_snapshot = None
+    if args.chromium_snapshot is not None:
+        chromium_snapshot = (Path.home() / "repos/ext" / f"chromium-{args.chromium_snapshot}" /
+                             "chrome-mac/Chromium.app/Contents/MacOS/Chromium")
     if not CHROME.is_file():
         parser.error(f"Chrome is not installed at {CHROME}")
     if args.snapshot and (args.snapshot.exists() or not args.snapshot.parent.is_dir() or
@@ -378,8 +389,9 @@ def main():
         subprocess.run(["node", "-e", "if (typeof WebSocket !== 'function') process.exit(1)"], check=True)
     WORK.mkdir(exist_ok=True)
     if any(mode.startswith("shim-") for mode in args.modes):
-        if not CHROME_LAB.is_file():
-            parser.error(f"Missing opt-in disposable Chrome copy: {CHROME_LAB}")
+        lab = chromium_snapshot or CHROME_LAB
+        if not lab.is_file():
+            parser.error(f"Missing opt-in disposable browser: {lab}")
         subprocess.run(["xcrun", "clang++", "-fobjc-arc", "-dynamiclib", str(HERE / "ChromeLab.mm"),
                         "-framework", "AppKit", "-framework", "ApplicationServices", "-o",
                         str(WORK / "chrome-lab.dylib")], check=True)
@@ -395,7 +407,8 @@ def main():
         for round_index in range(args.runs):
             for mode in args.modes:
                 if mode != "hold":
-                    summaries.append(trial(mode, info["did"], round_index + 1, args.output, args.snapshot, args.lab_no_sandbox))
+                    summaries.append(trial(mode, info["did"], round_index + 1, args.output, args.snapshot,
+                                           args.lab_no_sandbox, chromium_snapshot, args.shim_screen_y_offset))
         if "hold" in args.modes:
             summaries.append(trial("hold", info["did"], 1, args.output, None))
     finally:

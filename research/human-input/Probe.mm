@@ -49,8 +49,9 @@ static CGRect Bounds(NSDictionary *row) {
 static CGWindowID WID(NSDictionary *row) { return [row[(__bridge NSString *)kCGWindowNumber] unsignedIntValue]; }
 static pid_t Front() { return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier; }
 static NSString *const ChromeBundle = @"com.google.Chrome";
-static BOOL IsChrome(pid_t pid) {
-    return [[[NSRunningApplication runningApplicationWithProcessIdentifier:pid] bundleIdentifier] isEqual:ChromeBundle];
+static BOOL IsChrome(pid_t pid, BOOL snapshot) {
+    return [[[NSRunningApplication runningApplicationWithProcessIdentifier:pid] bundleIdentifier]
+        isEqual:snapshot ? @"org.chromium.Chromium" : ChromeBundle];
 }
 
 @interface Overlay : NSPanel
@@ -217,11 +218,34 @@ static int Run(NSDictionary *config) {
     NSApplication *app = NSApplication.sharedApplication;
     app.activationPolicy = NSApplicationActivationPolicyAccessory;
     [app finishLaunching];
+    if ([mode isEqual:@"recover-shim"]) {
+        CGRect main = CGDisplayBounds(CGMainDisplayID()), virtualBox = CGDisplayBounds(did);
+        CGPoint initial = ReadPoint(config[@"initial"]), ai = ReadPoint(config[@"ai"]), current = Pointer();
+        if (!CGDisplayIsActive(did) || CGDisplayIsMain(did) || CGDisplayIsInMirrorSet(did) ||
+            !CGRectContainsPoint(main, initial) || !CGRectContainsPoint(virtualBox, ai) ||
+            !CGRectContainsPoint(virtualBox, current) || fabs(ai.x-current.x) > 65 || fabs(ai.y-current.y) > 25) return 3;
+        BOOL held = CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
+        if (held) {
+            NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
+            for (NSDictionary *window in windows)
+                if ([window[(__bridge NSString *)kCGWindowLayer] intValue] == 0 && CGRectContainsPoint(Bounds(window), current)) return 3;
+            CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, current, kCGMouseButtonLeft);
+            if (!up) return 4;
+            CGEventPost(kCGHIDEventTap, up);
+            CFRelease(up);
+            Pump(.12);
+        }
+        CGError restored = CGWarpMouseCursorPosition(initial);
+        BOOL cleared = !CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
+        Log(@"shim-recovery", @{@"wasHeld":@(held), @"cleared":@(cleared), @"restoreStatus":@(restored),
+            @"actual":XY(Pointer()), @"expected":XY(initial)});
+        return cleared && restored == kCGErrorSuccess ? 0 : 5;
+    }
     for (int i = 0; i < 30 && Front() != pid; ++i) Pump(0.1);
     NSDictionary *row = ChromeWindow(pid);
     CGRect box = Bounds(row), main = CGDisplayBounds(CGMainDisplayID()), virtualBox = CGDisplayBounds(did);
     CGWindowID wid = WID(row);
-    if (!IsChrome(pid) || !wid || !CGRectContainsRect(main, box) || Front() != pid ||
+    if (!IsChrome(pid, [config[@"chromiumSnapshot"] boolValue]) || !wid || !CGRectContainsRect(main, box) || Front() != pid ||
         !CGDisplayIsActive(did) || CGDisplayIsMain(did) || CGDisplayIsInMirrorSet(did)) return 3;
     NSDictionary *page = config[@"page"];
     CGPoint viewport = ReadPoint(page[@"viewport"]), outer = ReadPoint(page[@"outer"]);
@@ -364,9 +388,10 @@ static int Run(NSDictionary *config) {
         uint64_t sendNs = Now();
         CGPoint client = CGPointMake(p.x-origin.x, p.y-origin.y);
         if (cdp || shim) {
-            Log(cdp ? @"cdp-command" : @"shim-command", @{@"type":@(type), @"client":XY(client),
-                @"point":XY(p), @"window":@(wid)});
+            CGPoint delivered = CGPointMake(p.x, p.y + [config[@"shimScreenYOffset"] doubleValue]);
             struct pollfd input = {STDIN_FILENO, POLLIN, 0};
+            Log(cdp ? @"cdp-command" : @"shim-command", @{@"type":@(type), @"client":XY(client),
+                @"point":XY(delivered), @"window":@(wid)});
             if (poll(&input, 1, 1000) != 1 || getchar() != '+') { healthy = NO; break; }
         } else {
             Send(native ? @"native" : mode, sky, source, pid, wid, box, type, p, last, ai, group);
