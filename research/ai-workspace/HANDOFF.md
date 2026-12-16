@@ -145,6 +145,20 @@ In both direct arms, Safari and TextEdit still reported hidden just after `AXPre
 
 See [birth and observer traces](evidence/cross-app-ax-hidden-birth.jsonl) and [paired native drag tests](PROXY-INPUT.md#paired-native-drag-and-appkit-button-state-control). Build `AXAppHidden.swift`, use `PID hide` and poll `PID status`, then use `PID press "New Window"` (Safari), `"New"` (TextEdit), or `"New Finder Window"` (Finder). For a hidden-only move probe, run `ObserveBirth.swift` with `PID X Y hidden-only` before pressing. The product was not changed. Raw traces are in `cross-app-{ax-hidden,ax-direct,ax-observe,ax-reveal}/` and corresponding logs in the VM evidence directory.
 
+### Dock assignment, AXRaise, and background-open birth
+
+On macOS 26.6.2, with marked `か` in physical Chrome A, these [VM trials](evidence/cross-app-dock-and-background-birth.jsonl) compared Safari and TextEdit, two trials per app and route:
+
+| Route | First on-screen WindowServer sample and physical pixels |
+| --- | --- |
+| **Dock → Options → Assign To** | **2/2 per app on V Space 90**, with no child sample on physical Space 1. Before/after ScreenCaptureKit JPEGs show no identifiable new child on the physical display. This is conditional, app-wide placement, not per-window isolation. |
+| **External `AXRaise`, then File → New over AX** | **2/2 per app on physical Space 1**. `AXRaise` returned success, but the seed never overtook the visible peer on V: it remained behind in three trials and was already ahead in one. This is a negative result for the tested raise request, not a test of a verified transition to front or of the app's private active-Space state. |
+| **`open -g -a Safari <local URL>` / `open -g -a TextEdit <file>`**, seed on V | Safari **2/2** loaded the URL in the existing V window, not a new window. The instrumented page reported the seed's bounds without web focus. TextEdit **2/2** created a new window on physical Space 1. The original seed remained on V in both apps. |
+
+In all arms, Chrome stayed foreground, the active menu bar stayed physical, no active key/main appearance requests were captured, and A kept composing until intentional Return. AX-focused-window readback for the background app is distinct from foreground key ownership. Windows can be occluded by A: the probes captured physical frames at a requested 60 Hz and preserved JPEGs, but an unidentified or hidden window in a JPEG does not negate a physical WindowServer sample; neither sampler excludes exposure between samples.
+
+For reproduction, verify the Dock display label against the live Space UUID, not the numeric display ID. This VM's V (display ID 7) was **Desktop on Display 3** in the Dock. The working UI choice wrote lowercase `com.apple.safari` and `com.apple.textedit` keys to `com.apple.spaces` → `app-bindings`, with V's Space UUID as the value. A direct-write control with mixed-case bundle IDs and a Dock restart left all four births physical; it did not establish an effective Dock assignment. The working UI choice needed no Dock restart to take effect. Afterward the initially absent `app-bindings` key was removed again and Dock restarted; absence was verified. To repeat the raise control, place two same-app windows on V, run `CrossAppPosition.swift` as `PID WID raise` against the seed from the external helper (not by activating the target app), and sample the relative order before and after. This was not a product invocation. Raw traces and captures are under `next-{dock-ui,binding,raise-verified,background,background-safari}/` and their corresponding logs in the VM evidence directory.
+
 ### CDP Canvas boundary control
 
 In [four trials](evidence/chrome-canvas-boundary.jsonl) (`none / left / left / none`), Chrome B was on V Space 29 after direct AX movement; this did not use the product transplant path. The page explicitly requested pointer capture on down. The CDP press, release and seven held coordinates were identical, including three points beyond the right edge. All held moves used `buttons=1`.

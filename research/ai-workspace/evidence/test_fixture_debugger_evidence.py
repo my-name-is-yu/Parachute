@@ -4,6 +4,51 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_dock_assignment_distinguishes_new_birth_from_background_reuse(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "cross-app-dock-and-background-birth.jsonl").read_text().splitlines()]
+        self.assertEqual(len(rows), 16)
+        self.assertEqual({(r["run"], r["app"], r["rep"]) for r in rows}, {
+            (run, app, rep) for run, app in (
+                ("next-dock-ui", "Safari"), ("next-dock-ui", "TextEdit"),
+                ("next-raise-verified", "Safari"), ("next-raise-verified", "TextEdit"),
+                ("next-binding", "Safari"), ("next-binding", "TextEdit"),
+                ("next-background-safari", "Safari"), ("next-background", "TextEdit"))
+            for rep in (1, 2)})
+        for row in rows:
+            self.assertTrue(row["committedOnReturn"])
+            self.assertFalse(row["earlyIME"])
+            self.assertEqual(len(row["front"]), 1)
+            self.assertEqual(row["menuBar"], [1])
+            self.assertEqual(row["appearanceRequests"], [])
+            self.assertGreater(row["completePhysicalFrames"], 0)
+            self.assertEqual(len(row["physicalJPEGPair"]), 2)
+            if row["run"] == "next-background-safari":
+                self.assertIsNone(row["new"])
+                self.assertIsNone(row["firstOnScreen"])
+                self.assertEqual(row["seedSpaces"], [[90]])
+                self.assertTrue(row["load"]["matchesSeed"])
+                self.assertFalse(row["load"]["focused"])
+                self.assertEqual(row["markerFrames"], 0)
+                continue
+            self.assertNotEqual(row["new"], row["seed"])
+            first = row["firstOnScreen"]
+            self.assertGreater(first[3], 0)
+            if row["run"] == "next-dock-ui":
+                self.assertEqual(set(row["bindings"]), {"com.apple.safari", "com.apple.textedit"})
+                self.assertEqual(len(set(row["bindings"].values())), 1)
+                self.assertTrue(row["bindingRestored"])
+                self.assertEqual(first[2], [90])
+                self.assertIsNone(row["firstPhysicalMs"])
+            else:
+                self.assertEqual(first[2], [1])
+                self.assertEqual(first[0], row["firstPhysicalMs"])
+            if row["run"] == "next-raise-verified":
+                raise_result = row["raise"]
+                self.assertTrue(raise_result["seedAndPeerOnV"])
+                self.assertEqual(raise_result["status"], 0)
+                self.assertEqual(raise_result["before"], raise_result["after"])
+
     def test_ax_hidden_birth_exposes_new_windows(self):
         rows = [json.loads(line) for line in Path(__file__).with_name(
             "cross-app-ax-hidden-birth.jsonl").read_text().splitlines()]
