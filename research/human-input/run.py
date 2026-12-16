@@ -25,6 +25,10 @@ HERE = Path(__file__).resolve().parent
 WORK = HERE / ".work"
 CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 CHROME_LAB = Path.home() / "repos/ext/ChromeLab.app/Contents/MacOS/Google Chrome"
+ELECTRON_LAB = Path.home() / "repos/ext/electron-lab/Contents/MacOS/Electron"
+FIREFOX_LAB = Path.home() / "repos/ext/FirefoxLab.app/Contents/MacOS/firefox"
+TEXT_LAB = WORK / "text-lab"
+LAB_TARGETS = {"electron": ELECTRON_LAB, "firefox": FIREFOX_LAB, "text": TEXT_LAB}
 EXPECTED = "青い空に白い雲が流れる"
 MODES = ("native", "pid", "sky", "rewrite", "alternative", "cdp")
 EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "sky-hover-dual",
@@ -239,7 +243,7 @@ def open_cdp(profile, page_url):
 
 
 def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromium_snapshot=None, shim_screen_y_offset=0,
-          source_state=None):
+          source_state=None, target=None):
     dom = []
     probe_rows = []
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Page, rows=dom))
@@ -270,14 +274,25 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
             record({"stage": "runner", "kind": "recovery-exit", "code": recovery.returncode})
             time.sleep(.30)
 
+        launch = None
         try:
             url = f"http://127.0.0.1:{server.server_port}/"
             extra = ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"] if mode.startswith("cdp") else []
-            executable = CHROME
+            executable = LAB_TARGETS.get(target, CHROME)
+            if target == "electron":
+                launch = [str(HERE / "electron-harness.cjs"), profile, url]
+            elif target == "firefox":
+                (Path(profile) / "user.js").write_text(
+                    'user_pref("browser.shell.checkDefaultBrowser", false);\n'
+                    'user_pref("browser.aboutwelcome.enabled", false);\n'
+                    'user_pref("browser.startup.homepage_override.mstone", "ignore");\n')
+                launch = ["--no-remote", "--profile", profile, url]
+            elif target == "text":
+                launch = [str(Path(profile) / "text.ndjson")]
             env = None
             diagnostic_path = WORK / "chrome.log"
             if mode.startswith("shim-"):
-                executable = chromium_snapshot or CHROME_LAB
+                executable = (chromium_snapshot or CHROME_LAB) if target is None else executable
                 extra += ["--disable-breakpad", "--no-proxy-server", "--use-mock-keychain",
                           "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"]
                 if lab_no_sandbox:
@@ -291,9 +306,11 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                        "PARACHUTE_CHROME_LAB_CONTROL": control_path, "PARACHUTE_CHROME_LAB_EXECUTABLE": str(executable)}
                 diagnostic_path = output.parent / (output.stem + ".browser.log")
             with diagnostic_path.open("ab") as diagnostic:
-                chrome = subprocess.Popen([str(executable), f"--user-data-dir={profile}", "--no-first-run",
+                if launch is None:
+                    launch = [f"--user-data-dir={profile}", "--no-first-run",
                     "--no-default-browser-check", "--disable-sync", "--disable-background-networking",
-                    "--disable-extensions", "--window-size=920,520", "--window-position=210,220", *extra, f"--app={url}"],
+                    "--disable-extensions", "--window-size=920,520", "--window-position=210,220", *extra, f"--app={url}"]
+                chrome = subprocess.Popen([str(executable), *launch],
                     stdout=diagnostic, stderr=diagnostic, start_new_session=True, env=env)
             if listener:
                 control, _ = listener.accept()
@@ -306,16 +323,24 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
             ready = None
             deadline = time.monotonic() + 12
             while time.monotonic() < deadline and chrome.poll() is None:
+                if target == "text":
+                    path = Path(launch[0])
+                    if path.is_file():
+                        first = path.read_text().partition("\n")
+                        if first[1]:
+                            ready = json.loads(first[0])
+                            break
                 ready = next((row for row in dom if row["kind"] == "ready"), None)
                 if ready:
                     break
                 time.sleep(.1)
             if not ready:
-                raise RuntimeError("Chrome fixture did not load")
+                raise RuntimeError("Disposable fixture did not load" if target else "Chrome fixture did not load")
             if mode.startswith("cdp"):
                 driver, messages = open_cdp(profile, url)
             config = {"mode": mode, "pid": chrome.pid, "display": display, "page": ready,
-                      "chromiumSnapshot": bool(chromium_snapshot), "shimScreenYOffset": shim_screen_y_offset}
+                      "chromiumSnapshot": bool(chromium_snapshot), "shimScreenYOffset": shim_screen_y_offset,
+                      "generic": target is not None}
             if source_state is not None:
                 config["sourceState"] = source_state
             if mode.startswith("shim-cursor-"):
@@ -402,6 +427,10 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
             stop(chrome, tree=True)
             server.shutdown()
             server.server_close()
+            if target == "text" and launch and Path(launch[0]).is_file():
+                complete, separator, _ = Path(launch[0]).read_text().rpartition("\n")
+                if separator:
+                    dom.extend(json.loads(line) for line in complete.splitlines())
             for row in sorted(dom, key=lambda row: row["serial"]):
                 record(row)
             result = summarize(mode, probe_rows, status)
@@ -420,6 +449,7 @@ def main():
     parser.add_argument("--chromium-snapshot", type=int, metavar="REVISION")
     parser.add_argument("--shim-screen-y-offset", type=int, default=0, metavar="POINTS")
     parser.add_argument("--source-state", type=int, choices=(-1, 0, 1), help="CGEventSource state ID for SkyLight controls")
+    parser.add_argument("--target", choices=("chromium", *LAB_TARGETS), default="chromium")
     args = parser.parse_args()
     if args.output.exists() or not args.output.parent.is_dir() or not 1 <= args.runs <= 5:
         parser.error("use a fresh output path in an existing directory and 1–5 repetitions")
@@ -428,6 +458,10 @@ def main():
         parser.error("Disposable browser options are only for shim modes")
     if args.source_state is not None and not all(mode in ("sky", "sky-dual", "sky-hover-dual") for mode in args.modes):
         parser.error("--source-state requires SkyLight control modes")
+    if args.target in LAB_TARGETS and (args.lab_no_sandbox or args.chromium_snapshot is not None or
+                                      not all(mode in ("shim-click-hit", "shim-hover-hit", "shim-click", "shim-hover")
+                                              for mode in args.modes)):
+        parser.error("Opt-in fixtures support the shim A/B routes only")
     chromium_snapshot = None
     if args.chromium_snapshot is not None:
         chromium_snapshot = (Path.home() / "repos/ext" / f"chromium-{args.chromium_snapshot}" /
@@ -441,7 +475,9 @@ def main():
         subprocess.run(["node", "-e", "if (typeof WebSocket !== 'function') process.exit(1)"], check=True)
     WORK.mkdir(exist_ok=True)
     if any(mode.startswith("shim-") for mode in args.modes):
-        lab = chromium_snapshot or CHROME_LAB
+        if args.target == "text":
+            build_binary(HERE / "TextLab.mm", TEXT_LAB, ["AppKit"])
+        lab = LAB_TARGETS.get(args.target, chromium_snapshot or CHROME_LAB)
         if not lab.is_file():
             parser.error(f"Missing opt-in disposable browser: {lab}")
         subprocess.run(["xcrun", "clang++", "-fobjc-arc", "-dynamiclib", str(HERE / "ChromeLab.mm"),
@@ -461,7 +497,7 @@ def main():
                 if mode != "hold":
                     summaries.append(trial(mode, info["did"], round_index + 1, args.output, args.snapshot,
                                            args.lab_no_sandbox, chromium_snapshot, args.shim_screen_y_offset,
-                                           args.source_state))
+                                           args.source_state, None if args.target == "chromium" else args.target))
         if "hold" in args.modes:
             summaries.append(trial("hold", info["did"], 1, args.output, None))
     finally:

@@ -23,7 +23,7 @@ Start with a native human pointer. Use an application adapter, CDP or verified t
 
 ## Common mechanisms
 
-Inside an opt-in app, standard AppKit hit-testing can replace Chromium class-name lookup for direct content callbacks. Match geometry and window identity, pin the hit view through mouse-up, and override state only for the callback. This worked on the Chromium fixture, not yet across AppKit text tracking loops, SwiftUI, Electron, or WebKit. It does not recreate tracking enter/exit, first-mouse policy, menus, or native drag capture.
+Inside an opt-in app, standard AppKit hit-testing can replace Chromium class-name lookup for direct content callbacks. Match geometry and window identity, pin the hit view through mouse-up, and override state only for the callback. Both Chromium and an npm Electron fixture demonstrated selection and CSS hover through this route. Firefox's `ChildView` accepted callbacks without observed DOM delivery, and the owned `NSTextView` delivered moves but its down callback did not return before the command timeout. Gate the route on the interaction and widget, not only the loader handshake. It does not recreate tracking enter/exit, first-mouse policy, menus, or native drag capture.
 
 Outside an app, broker verified effects rather than raw event promises. Follow universal-control at `d5c2f4d`: distinguish semantic readback from responder routing and state attribution, refuse an untested operation before mutating, and do not replay after an uncertain dispatch. A targeted selection can be useful without being a second pointer.
 

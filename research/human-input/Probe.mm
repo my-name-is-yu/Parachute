@@ -221,10 +221,18 @@ static int Run(NSDictionary *config) {
     if ([mode isEqual:@"recover-shim"]) {
         CGRect main = CGDisplayBounds(CGMainDisplayID()), virtualBox = CGDisplayBounds(did);
         CGPoint initial = ReadPoint(config[@"initial"]), ai = ReadPoint(config[@"ai"]), current = Pointer();
+        BOOL held = CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
+        if (!held && CGRectContainsPoint(main, initial) && CGPointEqualToPoint(initial, current)) {
+            Log(@"shim-recovery", @{@"wasHeld":@NO, @"cleared":@YES, @"restoreStatus":@0,
+                @"actual":XY(current), @"expected":XY(initial)});
+            return 0;
+        }
         if (!CGDisplayIsActive(did) || CGDisplayIsMain(did) || CGDisplayIsInMirrorSet(did) ||
             !CGRectContainsPoint(main, initial) || !CGRectContainsPoint(virtualBox, ai) ||
-            !CGRectContainsPoint(virtualBox, current) || fabs(ai.x-current.x) > 65 || fabs(ai.y-current.y) > 25) return 3;
-        BOOL held = CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
+            !CGRectContainsPoint(virtualBox, current) || fabs(ai.x-current.x) > 65 || fabs(ai.y-current.y) > 25) {
+            Log(@"shim-recovery-gate", @{@"system":XY(current), @"initial":XY(initial), @"ai":XY(ai), @"wasHeld":@(held)});
+            return 3;
+        }
         if (held) {
             NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
             for (NSDictionary *window in windows)
@@ -245,8 +253,13 @@ static int Run(NSDictionary *config) {
     NSDictionary *row = ChromeWindow(pid);
     CGRect box = Bounds(row), main = CGDisplayBounds(CGMainDisplayID()), virtualBox = CGDisplayBounds(did);
     CGWindowID wid = WID(row);
-    if (!IsChrome(pid, [config[@"chromiumSnapshot"] boolValue]) || !wid || !CGRectContainsRect(main, box) || Front() != pid ||
-        !CGDisplayIsActive(did) || CGDisplayIsMain(did) || CGDisplayIsInMirrorSet(did)) return 3;
+    BOOL generic = [config[@"generic"] boolValue];
+    if ((!generic && !IsChrome(pid, [config[@"chromiumSnapshot"] boolValue])) || !wid || !CGRectContainsRect(main, box) ||
+        Front() != pid || !CGDisplayIsActive(did) || CGDisplayIsMain(did) || CGDisplayIsInMirrorSet(did)) {
+        Log(@"target-gate", @{@"hasWindow":@(wid != 0), @"onPrimary":@(CGRectContainsRect(main, box)),
+            @"isFront":@(Front() == pid), @"virtualActive":@(CGDisplayIsActive(did))});
+        return 3;
+    }
     NSDictionary *page = config[@"page"];
     CGPoint viewport = ReadPoint(page[@"viewport"]), outer = ReadPoint(page[@"outer"]);
     if (fabs(box.size.width - outer.x) > 2 || fabs(box.size.height - outer.y) > 2 ||
@@ -304,7 +317,10 @@ static int Run(NSDictionary *config) {
         CFRelease(source);
         return cleared && restored == kCGErrorSuccess ? 0 : 5;
     }
-    if (NSEvent.pressedMouseButtons || !CGRectContainsPoint(main, initial)) return 3;
+    if (NSEvent.pressedMouseButtons || !CGRectContainsPoint(main, initial)) {
+        Log(@"input-gate", @{@"buttons":@(NSEvent.pressedMouseButtons), @"system":XY(initial)});
+        return 3;
+    }
     NSScreen *virtualScreen = nil;
     for (int i = 0; i < 15 && !virtualScreen; ++i) {
         for (NSScreen *screen in NSScreen.screens)
@@ -367,11 +383,16 @@ static int Run(NSDictionary *config) {
     MarkerStream *capture = CGPreflightScreenCaptureAccess()
         ? Capture(wid, CGPointMake(marker.x - box.origin.x, marker.y - box.origin.y), box.size) : nil;
     for (int i = 0; i < 15 && capture && !capture.baseline; i++) Pump(0.1);
-    if (panel.screen != virtualScreen || !panel.visible || Front() != pid) return 3;
+    if (panel.screen != virtualScreen || !panel.visible || Front() != pid) {
+        Log(@"panel-gate", @{@"onVirtual":@(panel.screen == virtualScreen), @"visible":@(panel.visible),
+            @"isFront":@(Front() == pid)});
+        return 3;
+    }
     CGWindowID panelID = (CGWindowID)panel.windowNumber;
     CGRect panelBounds = CGRectMake(ai.x - 120, ai.y - 80, 240, 160);
     Log(@"setup", @{@"mode":mode, @"sourceState":@(sourceState), @"chromeWindow":@(wid), @"initial":XY(initial),
-        @"chromeOrigin":XY(origin), @"ai":XY(ai), @"panelWindow":@(panelID), @"markerCalibrated":@(capture.baseline)});
+        @"chromeBounds":@[@(box.origin.x),@(box.origin.y),@(box.size.width),@(box.size.height)],
+        @"chromeOrigin":XY(origin), @"page":page, @"ai":XY(ai), @"panelWindow":@(panelID), @"markerCalibrated":@(capture.baseline)});
     if (!native) {
         Send(@"native", sky, source, getpid(), panelID, panelBounds, kCGEventMouseMoved, ai, ai, ai, group);
         Pump(0.13);

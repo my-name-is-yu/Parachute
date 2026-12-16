@@ -216,7 +216,10 @@ __attribute__((constructor)) static void LoadChromeLab() {
     uint32_t size = sizeof(actual);
     if (!path || !exe || _NSGetExecutablePath(actual,&size) || strcmp(exe,actual) ||
         (!strstr(actual,"/ChromeLab.app/Contents/MacOS/Google Chrome") &&
-         !strstr(actual,"/chrome-mac/Chromium.app/Contents/MacOS/Chromium"))) return;
+         !strstr(actual,"/chrome-mac/Chromium.app/Contents/MacOS/Chromium") &&
+         !strstr(actual,"/electron-lab/Contents/MacOS/Electron") &&
+         !strstr(actual,"/FirefoxLab.app/Contents/MacOS/firefox") &&
+         !strstr(actual,"/human-input/.work/text-lab"))) return;
     char *controlPath = strdup(path);
     if (!controlPath) return;
     unsetenv("DYLD_INSERT_LIBRARIES");

@@ -278,3 +278,28 @@ python3 -B run.py --chromium-snapshot 1774315 --shim-screen-y-offset 56 --runs 3
   --modes shim-dnd-native shim-dnd-view shim-tooltip-native shim-tooltip-view \
   --output .work/phase9/controls.jsonl
 ```
+
+## Phase 9: Simultaneous input outside the Chromium snapshot
+
+Arm A is synthetic human drag-selection through the shim while AI clicks with the real pointer on the virtual display. Arm B is synthetic human hover while AI holds and drags with that pointer. The shim socket handshake identifies the main process; it does not measure shim loading in helpers. SIP remained enabled.
+
+| Target | Arm A | Arm B |
+|---|---|---|
+| npm Electron 45.7.0, visible fixture with a disposable profile | Exact Japanese selection (4 → 15) **3/3**, trusted drag moves with `buttons=1` while the real button was released **24/24**, AI clicks during observed selection **9/9**. An earlier series before the disposable-profile/focus changes yielded **2/3**, so repeatability outside the final series is not established. | Trusted CSS hover with `buttons=0` during real AI hold **30/30**, AI drag callbacks **9/9**. |
+| Firefox 162.0.1 official DMG, ad-hoc signed copy without hardened runtime | Main-process handshake **3/3**, `ChildView` dispatch replies **33/33**, exact selection **0/3**, expected DOM events **0/33**. All **9/9** AI clicks reached the panel independently. | Handshake **3/3**, `ChildView` dispatch replies **33/33**, expected DOM moves **0/33**, AI drag callbacks **9/9**. |
+| Owned non-hardened `NSTextView` | The text view recorded down with logical `buttons=1` but the command did not return: `socket.timeout: timed out`. No drag/up or overlapping AI click ran. The watchdog reported `cleared: true`, `wasHeld: false` and matching actual/expected cursor points. | **11/11** direct moves, including **10/10** during real hold with logical `buttons=0`; **3/3** AI drag callbacks. The view read the I-beam on **10/11** direct moves; no `mouseEntered:` or `cursorUpdate:` callback was recorded. A local cursor read is not evidence of native tracking or the correct on-screen artwork. |
+
+Electron had a maximum matched coordinate error of **0 pt** and **6/6** normal cursor restores. Firefox also restored normally in **6/6** with no sampled cursor leaks, but it had no matched DOM coordinates and the fixture reported unfocused. Suppressing Firefox's first-run/default-browser UI did not restore delivery; a separate `NSWindow.sendEvent:` trial per arm also produced no expected DOM events. No native Firefox input control established whether focus, coordinate mapping, or widget routing was the blocker. The valid NSTextView hover trial had **0 pt** matched error and no sampled cursor leaks. Its down timeout is consistent with a synchronous text-tracking loop, but there is no stack trace confirming why the handler did not return.
+
+Scroll, tooltip and inter-app drop parity were not rerun on these targets. The existing owned launch-time policy matrix is the only hardened-target measurement; no privileged remote-load results were collected. No system app was targeted.
+
+With the npm runtime copied to `~/repos/ext/electron-lab` and the ad-hoc copy from the official Mozilla DMG at `~/repos/ext/FirefoxLab.app`:
+
+```sh
+python3 -B run.py --target electron --runs 3 --modes shim-click-hit shim-hover-hit \
+  --output .work/phase9/electron-isolated.jsonl
+python3 -B run.py --target firefox --runs 3 --modes shim-click-hit shim-hover-hit \
+  --output .work/phase9/firefox-isolated.jsonl
+python3 -B run.py --target text --runs 1 --modes shim-hover-hit shim-click-hit \
+  --output .work/phase9/text-final.jsonl
+```
