@@ -165,6 +165,40 @@ This comparison rules out an unconditional rescue of every window at that geomet
 
 See [fullscreen evidence](evidence/fullscreen-peer.jsonl). `evidence/FullscreenPeer.swift` records the comparator's constraints, frame setters and notifications. Raw logs and the VM-only runner are in `~/.devin-files/parachute-virtual-windows/`. No product code changed.
 
+#### AppKit constraint and the bottom-right corner
+
+A 640 × 540 titled AppKit peer with a 32 pt title band was moved by AX. With enhanced UI read back as off, the first `constrainFrameRect` return for each request below matched the later WindowServer frame. The first call had no explicit screen argument; follow-up calls sometimes named the selected screen and its visible frame.
+
+| Placement request | AppKit constraint → WindowServer readback |
+|---|---|
+| Above P, (60, −531) | (60, 30), the top of P's visible frame |
+| At P's bottom, (830, 1197) | (830, 1090), leaving the title band above the Dock-side edge |
+| Title 5 pt below the top of V, (1605, 744) | (1605, 769), the top of V's visible frame |
+| Title already within V's visible frame, (1605, 780) | Unchanged, even though the window had no physical intersection |
+| 2 × 2 physical corner with V to the right ending at y=1200 | (1598, 1168): 32 pt of title band fit vertically; that is **2 × 32 physical / 638 × 32 virtual**, not the requested corner |
+| 2 × 2 physical corner with V below P | (1598, 1230): **0 physical / 2 × 540 virtual** |
+
+Thus the peer can satisfy the title constraint on **V**, not just on the main screen. A single pixel of title-bar intersection is not sufficient, and the peer's title need not all fit horizontally. The observations support a vertical title-band fit against the selected screen's boundaries/visible frame, not a universal formula for choosing that screen or constraining every window type. The enhanced-on control added animation and some different final coordinates; status from setting the attribute was `−25208` even when it read back as requested. The direct comparison above is from the off path.
+
+The proposed detached origin for V, (2237, 479), would have placed one virtual pixel in the 2 × 2 physical-corner candidate's title band. The VM normalized V to (1600, 480) instead. With these two edge-adjacent displays, a 640 × 540 window originating within 2 px of P's bottom-right corner necessarily has at least 638 px of horizontal overlap with a right-hand V if it intersects it, or at least 538 px of vertical overlap with a lower V. A positive V intersection smaller than four pixels was therefore not achievable by these connected arrangements. See [AppKit constraint evidence](evidence/corner-appkit-clamp.jsonl).
+
+Previously-key Chrome B received the same (1598, 1198) AX request after A had marked `か` in two usable trials per topology:
+
+| V origin | Actual B overlap (P / V) | Space / A / B |
+|---|---|---|
+| (1600, 480) | 2 × 41 / 638 × 41 | B moved to V; A blurred and ended composition before Return in both trials. SCWindow produced 28 and 25 distinct complete frames. |
+| (1600, 0) | 2 × 119 / 0 | B stayed on Space 1; A committed on Return in both trials. SCWindow produced 20 and 26 distinct complete frames. |
+
+The 2 × 2 corner crop differed from the before-move control (B absent at the sampled corner) by 0/4 pixels in each V-adjacent trial and 4/4 in each zero-V trial. This is a comparison of the original requested crop, **not** the whole clamped strip or exposure over time. Relays were skipped after A blurred. In the zero-V control SkyLight scroll moved B by 160 px in both trials; approved Command-down Canvas and exact DOM AXValue each worked once and were refused before dispatch in the other trial. Coordinate AXPress was refused twice. These outcomes do not validate the unrealized corner placement. See [Chrome corner evidence](evidence/corner-chrome.jsonl).
+
+#### Fullscreen recovery triggered by active-Space changes
+
+The research helper's `space-settled` mode arms on each workspace active-Space notification. It waits at least 850 ms from the notification and 300 ms with no sampled frame change before writing; it can retry once in a 3 s observation window and checks settled readback. The same path runs for entry and exit; screen-parameter callbacks only log in this mode.
+
+In the first two IME-gated pairs, each entry and exit moved B back to (60, 110), and one AX write restored (1597, 200) in each direction. The AX writes began 0.90–1.20 s after notification receipt, and settled readback followed the writes by 0.40–0.61 s. The first pair held its parked frame at both recovery deadlines, and A retained sampled AX focus and committed `か` on Return. The second pair had settled readbacks for both directions, but the observer stopped before the exit deadline record, so the harness did not confirm Return. It did not measure physical pixel exposure during either pair.
+
+A follow-up gave the observer 18 s rather than 12 s for the pair. None of those attempts produced a second complete pair: one timed out before the observer's ready record, one failed seed readback, and one did not get marked `か`. These were setup failures, not observed re-park failures. See [fullscreen recovery evidence](evidence/fullscreen-space-recovery.jsonl). No product parking code changed.
+
 ### Installed build: three parked windows and a physical Space switch
 
 On the VM, park the three Chrome fixture windows from the app menu before entering Japanese text in same-PID A. Move A using the existing AX position probe, then switch the physical desktop from Space 1 to Space 386 and back using Mission Control or Control–Right/Left. Keep the previews closed, sample the three B windows with `VirtualWindowProbe.swift`, and restore each from the menu.

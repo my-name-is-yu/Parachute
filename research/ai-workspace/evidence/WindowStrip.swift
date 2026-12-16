@@ -15,11 +15,17 @@ private func emit(_ data: [String: Any]) {
     let window: AXUIElement
     var attempts = 0
     var lastFrame: CGRect?
+    private let settlesOnSpace: Bool
+    private var spaceStarted: UInt64?
+    private var stableSince: UInt64 = 0
+    private var spaceWrites = 0
+    private var awaitingReadback = false
 
-    init(_ id: CGWindowID, _ target: CGPoint, _ window: AXUIElement) {
+    init(_ id: CGWindowID, _ target: CGPoint, _ window: AXUIElement, settlesOnSpace: Bool) {
         self.id = id
         self.target = target
         self.window = window
+        self.settlesOnSpace = settlesOnSpace
     }
 
     nonisolated func record(_ event: String, _ fields: [String: Any] = [:]) {
@@ -30,15 +36,50 @@ private func emit(_ data: [String: Any]) {
     }
 
     func sample(_ event: String, repark: Bool) {
+        let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        if settlesOnSpace && event == "workspace-active-space" {
+            spaceStarted = now
+            stableSince = now
+            spaceWrites = 0
+            awaitingReadback = false
+        }
         let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]]
         guard let raw = rows?.first?[kCGWindowBounds as String] as? NSDictionary,
               let frame = CGRect(dictionaryRepresentation: raw) else {
+            stableSince = now
             record(event, ["missing": true])
+            if let started = spaceStarted, now - started >= 3_000_000_000 {
+                spaceStarted = nil
+                record("space-recovery-end", ["missing": true, "writes": spaceWrites])
+            }
             return
         }
-        guard event != "sample" || frame != lastFrame else { return }
+        if frame != lastFrame { stableSince = now }
+        if event != "sample" || frame != lastFrame {
+            record(event, ["frame": [frame.minX, frame.minY, frame.width, frame.height]])
+        }
         lastFrame = frame
-        record(event, ["frame": [frame.minX, frame.minY, frame.width, frame.height]])
+        if settlesOnSpace {
+            if event == "sample", let started = spaceStarted {
+                if now - started >= 3_000_000_000 {
+                    spaceStarted = nil
+                    record("space-recovery-end", ["parked": frame.origin == target, "writes": spaceWrites])
+                } else if now - started >= 850_000_000, now - stableSince >= 300_000_000 {
+                    if awaitingReadback {
+                        awaitingReadback = false
+                        record("space-repark-readback", ["parked": frame.origin == target, "attempt": spaceWrites])
+                    }
+                    if frame.origin != target, spaceWrites < 2 {
+                        spaceWrites += 1
+                        stableSince = now
+                        awaitingReadback = true
+                        record("space-settled", ["elapsedNs": now - started, "attempt": spaceWrites])
+                        writePosition()
+                    }
+                }
+            }
+            return
+        }
         guard repark, frame.origin != target, attempts < 2 else { return }
         attempts += 1
         writePosition()
@@ -67,7 +108,7 @@ private func displayChanged(_ display: CGDirectDisplayID, _ flags: CGDisplayChan
     let command = args.count == 7 && args[5] == "observe" ? args[6] : nil
     guard args.count == 6 || command != nil, let pid = Int32(args[1]), let wid = UInt32(args[2]),
           let x = Double(args[3]), let y = Double(args[4]), x.isFinite, y.isFinite,
-          ["observe", "repark"].contains(args[5]), AXIsProcessTrusted() else { exit(2) }
+          ["observe", "repark", "space-settled"].contains(args[5]), AXIsProcessTrusted() else { exit(2) }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.25)
     var value: CFTypeRef?
@@ -80,7 +121,7 @@ private func displayChanged(_ display: CGDirectDisplayID, _ flags: CGDisplayChan
     let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, wid) as? [[String: Any]]
     guard matches.count == 1, rows?.first?[kCGWindowOwnerPID as String] as? Int32 == pid,
           rows?.first?[kCGWindowName as String] as? String == "Parachute Takeover B" else { exit(3) }
-    let trace = RescueTrace(wid, CGPoint(x: x, y: y), matches[0])
+    let trace = RescueTrace(wid, CGPoint(x: x, y: y), matches[0], settlesOnSpace: args[5] == "space-settled")
     if args[5] == "observe" { trace.attempts = 2 }
     let context = Unmanaged.passUnretained(trace).toOpaque()
     let application = NSApplication.shared
@@ -112,7 +153,7 @@ private func displayChanged(_ display: CGDirectDisplayID, _ flags: CGDisplayChan
     }
     RunLoop.main.add(sampler, forMode: .common)
     defer { sampler.invalidate() }
-    let deadline = Timer(timeInterval: 9, repeats: false) { _ in exit(0) }
+    let deadline = Timer(timeInterval: args[5] == "space-settled" ? 18 : 9, repeats: false) { _ in exit(0) }
     RunLoop.main.add(deadline, forMode: .common)
     trace.sample("ready", repark: false)
     application.run()

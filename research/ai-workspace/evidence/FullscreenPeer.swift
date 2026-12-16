@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 
 private func emit(_ kind: String, _ fields: [String: Any] = [:]) {
     let row = fields.merging(["kind": kind, "ns": clock_gettime_nsec_np(CLOCK_UPTIME_RAW)]) { first, _ in first }
@@ -14,7 +15,12 @@ private func rect(_ frame: CGRect) -> [CGFloat] {
 private final class Peer: NSWindow {
     override func constrainFrameRect(_ requested: NSRect, to screen: NSScreen?) -> NSRect {
         let constrained = super.constrainFrameRect(requested, to: screen)
-        emit("constraint", ["wid": windowNumber, "requested": rect(requested), "result": rect(constrained)])
+        var fields: [String: Any] = ["wid": windowNumber, "requested": rect(requested), "result": rect(constrained)]
+        if let screen {
+            fields["screen"] = rect(screen.frame)
+            fields["visible"] = rect(screen.visibleFrame)
+        }
+        emit("constraint", fields)
         return constrained
     }
 
@@ -26,6 +32,17 @@ private final class Peer: NSWindow {
 
 @main struct FullscreenPeer {
     @MainActor static func main() {
+        let args = CommandLine.arguments
+        if args.count == 4, args[1] == "enhanced-ui", let pid = pid_t(args[2]),
+           ["on", "off"].contains(args[3]) {
+            let target = AXUIElementCreateApplication(pid)
+            let attribute = "AXEnhancedUserInterface" as CFString
+            let status = AXUIElementSetAttributeValue(target, attribute, args[3] == "on" ? kCFBooleanTrue : kCFBooleanFalse)
+            var value: CFTypeRef?
+            let read = AXUIElementCopyAttributeValue(target, attribute, &value)
+            emit("enhanced-ui", ["status": status.rawValue, "read": read.rawValue, "enabled": value as? Bool ?? NSNull()])
+            return
+        }
         guard CommandLine.arguments.count == 2 else { exit(2) }
         let command = CommandLine.arguments[1]
         let app = NSApplication.shared
@@ -66,7 +83,8 @@ private final class Peer: NSWindow {
                 }
             })
         }
-        emit("ready", ["wid": peer.windowNumber, "fullscreenWID": fullscreen.windowNumber])
+        emit("ready", ["wid": peer.windowNumber, "fullscreenWID": fullscreen.windowNumber,
+                       "titleHeight": peer.frame.height - peer.contentLayoutRect.maxY])
         app.run()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
