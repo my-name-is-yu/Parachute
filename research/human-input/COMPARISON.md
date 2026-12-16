@@ -74,8 +74,97 @@ python3 -B run.py --runs 3 --modes \
 - Phase 12 boundary handover and turn-taking are separate fallbacks. They do not count as overlap.
 - Phase 13 renderer CDP drops and final-value/AX alternatives are not OS drag-and-drop. P's owned proxy drag is not an AI-initiated drop into another stock app. See [RESULTS.md](RESULTS.md) for the distinct native, window-local and renderer routes.
 
+## Phase 15 — tap-only restoration and native scrollbar
+
+For S, the emitter stamps its event immediately before the explicit warp. The tap records event receipt, cursor position, and elapsed time through its restoration call. In the tap-only condition the poller still samples displacement but does not restore. This measures a lower-latency correction of **posted HID events**, not a tap on the warp itself. The separate bare-warp control distinguishes those cases.
+
+Tap-only, three trials per condition:
+
+| Human condition | Human solo `mouseout` | S tap-only `mouseout` | S result |
+|---|---:|---:|---|
+| Cursor parked over text, then next click | 1 | 14 | Degraded |
+| Moving hover | 1 | 14 | Degraded |
+| Text drag | 1 | 5 | Degraded |
+| Explicit out-of-window capture | 2 | 5 | Degraded |
+| Chromium scrollbar thumb drag | 1 | 4 | Degraded |
+
+Emitter stamp → completion of tap restoration was **0.506 ms** median (0.334–16.617 ms, 210 events); even the trial containing the fastest correction generated extra tracking. This is not a display-frame measurement or a timing threshold for all configurations. Disassociating for each warp/relay and reassociating before the following human event succeeded on **210/210** cycles. It produced exactly the same `mouseout` counts as the table in all 15 S trials, with median **0.508 ms** to restoration (0.348–61.082 ms). No tested S condition crossing to V reached continuous equivalence.
+
+The scrollbar is an actual Chromium scroll control (made visible by styling the scrollbar, not a JavaScript thumb). Its drag extends outside the right side of the Chrome window. H, P, and S delivered the same eight measured scroll offsets in each tap-only trial: **66 → 133 → 205 → 272 → 338 → 404 → 477 → 543 px**. Normal DOM mouse delivery matched **6/14** in each route because the thumb takes over tracking; use the scroll trajectory to distinguish this from eight lost input events. P also matched the solo tracking counts; S did not.
+
+### Independent bare-warp geometry control
+
+A separate process calls `CGWarpMouseCursorPosition` out and back with no HID post. Before each excursion a native move primes hover over the same Chrome text. The tap counts untagged moved events only in the observation window. The cursor is returned by the emitter itself, so this is independent of tap scheduling and is **not** an extra continuous S pass. The experiment varies the requested delay between warp calls (0, 250, 1,000 or 4,000 μs) and destination (same text, blank in the same window, outside that window on the primary display, or V).
+
+Each timing cell is the median (min–max) in ms from the start of the outward warp call to the start of the restore call, three repeats. This is not cursor dwell as measured by a display.
+
+| Warp target | 0 μs requested | 250 μs | 1,000 μs | 4,000 μs | Windows with Chrome `mouseout` across delays |
+|---|---:|---:|---:|---:|---:|
+| Same element | 2.788 (2.259–5.594) | 0.465 (0.446–0.599) | 1.373 (1.351–2.000) | 5.261 (5.138–5.738) | 0/12 |
+| Same window, different point | 0.066 (0.062–0.080) | 0.442 (0.434–0.469) | 1.953 (1.633–2.011) | 5.843 (5.707–6.874) | 0/12 |
+| Outside window, same display | 0.188 (0.177–0.228) | 0.529 (0.522–0.589) | 1.476 (1.460–1.481) | 5.219 (5.206–5.532) | 12/12 |
+| Virtual display | 0.218 (0.178–0.374) | 0.581 (0.538–0.669) | 1.530 (1.305–1.763) | 5.295 (4.748–5.634) | 12/12 |
+
+Crossing the window was sufficient; crossing a display was not necessary. The same-window control did not produce a mouseout even at longer measured intervals than the fastest outbound excursions, arguing against a delay-only explanation. **0/48** observation windows contained an untagged HID move. This gives no warp-induced move to use as a restoration trigger in this test. The posted-event tap ran on the normal run loop; neither a higher-priority callback nor next-frame visibility was independently measured.
+
+### TextEdit mid-gesture AX and native scrollbar
+
+The stock app ran with a disposable document and the process-only `-AppleShowScrollBars Always` setting. Read `AXSelectedTextRange` and, for the vertical scrollbar, its `AXValue` after each human step and again after the concurrent AI slot. H/P/S matched all paired samples in 3/3 trials for each gesture:
+
+| Gesture | Observed in H/P/S | P / S sampled real cursor displacement | Verdict |
+|---|---|---:|---|
+| Text selection | Anchor 4, drag lengths **1 → 3 → 4 → 5 → 6 → 7 → 8 → 10 → 11**; follow-up caret at 19 | 0 / 968 pt | P matches sampled AX path; S degraded by cursor excursions |
+| Vertical thumb, release outside the window | Normalized thumb values **0.039 → 0.079 → 0.118 → 0.158 → 0.194 → 0.234 → 0.273 → 0.313 → 0.352**; follow-up caret at 848 | 0 / 1,751 pt | P matches sampled AX path; S degraded by cursor excursions |
+
+Both gestures kept the tested TextEdit window/foreground gate and showed nine held human-button samples per trial in all three routes; the proxy's follow-up completed in **3/3** for each overlap cell. Median AX query time (median of trial medians) was **0.140 / 0.143 / 0.142 ms** (H/P/S) for selection and **0.207 / 0.208 / 0.201 ms** for scrollbar. The AX caret readback, not the Chrome click field in the runner, verifies the human follow-up. AX samples describe the text/scroll response, not TextEdit's individual delivered events or capture callbacks.
+
+### Finder and the AI-originated native fallback
+
+Human-originated file drags use a uniquely named disposable Finder window with one synthetic file. Chrome records trusted destination drag events and verifies filename and byte content; stock TextEdit's plain-text destination reports path insertion via AX, not the file bytes. The Finder human follow-up is an independent click back in Chrome, not a second Finder drag. The AI-originated experiment puts the Finder source on V, tests native real-cursor ownership against the same human-only hover path and AI-only native drag, then contrasts a no-warp window-local SkyLight attempt. Native AI delivery that uses the system cursor is a separate fallback; it is not the HID-swallowed proxy gesture in S.
+
+| Human drag | H / P / S drop success | Middle of the gesture (median per trial) | P / S verdict |
+|---|---|---|---|
+| Finder → Chrome | 3/3 each, exact trusted filename and content | Chrome `dragover`: **26 / 27 (26–28) / 27 (27–28)**; Chrome `mouseout`: **0 / 0 / 7**. S added four matched ordinary mouse moves while the OS drag was active and displaced the cursor by **1,500 pt**. | P drop with no sampled displacement, continuity unestablished / degraded |
+| Finder → TextEdit | 3/3 each, AX contains synthetic file path, not file content | No destination callback trace. Chrome's background `mouseout`: **0 / 0 / 2**; S displaced the cursor by **1,485 pt**. | P drop with no sampled displacement, continuity unestablished / degraded |
+
+Human gestures recorded nine held samples per trial in every arm; across both destinations the human follow-up succeeded **6/6** each in H/P/S and the proxy follow-up **6/6** each in P/S. Median proxy dispatch (median of trial medians) was **0.021 / 2.469 ms** (P/S) during Chrome drops and **0.020 / 2.531 ms** during TextEdit drops. These reuse the Phase 14 AI-only proxy-drag controls. Neither Finder's in-app drag stream nor TextEdit's destination stream is directly observed.
+
+#### Real-cursor fallback and no-warp attempt (not simultaneous passes)
+
+| AI Finder → Chrome route | AI exact drops | Human Chrome hover: matched of 11, median (range) | Chrome `mouseout`, median | Human next click |
+|---|---:|---:|---:|---:|
+| Human-only hover control | — | 11 (11–11) | 1 | 3/3 |
+| AI-only native control | 3/3 | — | — | — |
+| Native interleaved with human hover | 0/3 | 8 (8–8) | 9 | 0/3 |
+| No-warp window-local interleaved with human hover | 0/3 | 4 (4–11) | 1 | 3/3 |
+
+Native interleaving moved the cursor up to **1,178 pt** from the human waypoint and polluted the human hover's shared-button sample on **9/11** steps per trial. Chrome was not frontmost at any human sample. All three trials reached `dragenter` on the file target, but the next posted human hover moved the live drag back onto the text before the AI release. The human next-click focus gate did not pass. The no-warp attempt moved the real cursor by **0 pt** at its checkpoints and introduced no shared hold, but produced no `dragenter`; Chrome was also not frontmost for seven human steps in two of the three trials. This does not rule out all no-warp APIs. An independent second AI-originated operation was not tested; actual OS handover would be a separate mitigation, not a simultaneous pass.
+
+### Phase 15 reproduction
+
+Run sequentially: the cursor, foreground app and virtual display are shared. Close TextEdit first. Use a fresh output directory and keep physical input idle.
+
+```sh
+mkdir -p .work/phase15-repro
+for policy in tap disassociate; do
+  python3 -B run.py --runs 3 --stream-policy "$policy" --modes \
+    compare-idle-human compare-idle-stream compare-hover-human compare-hover-stream \
+    compare-drag-human compare-drag-stream compare-capture-human compare-capture-stream \
+    compare-scrollbar-human compare-scrollbar-proxy compare-scrollbar-stream \
+    --output ".work/phase15-repro/$policy.jsonl"
+done
+python3 -B run.py --runs 3 --stream-policy tap --modes \
+  compare-textedit-drag-human compare-textedit-drag-proxy compare-textedit-drag-stream \
+  compare-textedit-scrollbar-human compare-textedit-scrollbar-proxy compare-textedit-scrollbar-stream \
+  compare-finder-chrome-human compare-finder-chrome-proxy compare-finder-chrome-stream \
+  compare-finder-text-human compare-finder-text-proxy compare-finder-text-stream \
+  compare-finder-ai-human compare-finder-ai-only-ai-native compare-finder-ai-native \
+  compare-finder-ai-targeted compare-geometry-stream \
+  --output .work/phase15-repro/desktop.jsonl
+```
+
 ## Still open
 
-- Finder → Chrome and Finder → TextEdit with synthetic files; AI-initiated cross-app DnD in either arm; continuous event readback in TextEdit/Finder and TextEdit as the human text-selection/hover/capture target. None of those cells is scored.
-- Native scrollbar and selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. The Chrome capture fixture is explicit DOM pointer capture outside the window, not a scrollbar or OS capture substitute.
+- Finder's in-app drag events, TextEdit's incoming-drop callbacks, TextEdit hover, selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. Native thumb tests and Chrome's explicit DOM pointer capture are distinct tests, not proof of arbitrary OS capture.
+- No concurrent native AI-originated file drop or no-warp route into stock Chrome was demonstrated. Other AI-originated destinations (including TextEdit) and semantic substitutes remain separate.
 - On a real Mac: actual stock Skydive, stop/intervention, physical mouse/trackpad state and acceleration, momentum, display seams/scale, frame-level cursor visibility and real-time event collisions. Use [REAL-MAC-CHECKLIST.md](REAL-MAC-CHECKLIST.md). No visual or physical verification in this phase.

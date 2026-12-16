@@ -31,8 +31,12 @@ TEXT_LAB = WORK / "text-lab"
 LAB_TARGETS = {"electron": ELECTRON_LAB, "firefox": FIREFOX_LAB, "text": TEXT_LAB}
 EXPECTED = "青い空に白い雲が流れる"
 MODES = ("native", "pid", "sky", "rewrite", "alternative", "cdp")
-COMPARISON_MODES = tuple(f"compare-{gesture}-{arm}" for gesture in ("drag", "hover", "capture", "drop")
+COMPARISON_MODES = tuple(f"compare-{gesture}-{arm}" for gesture in
+                         ("drag", "hover", "capture", "drop", "scrollbar", "idle", "textedit-drag", "textedit-scrollbar",
+                          "finder-chrome", "finder-text")
                          for arm in ("human", "only-ai-proxy", "only-ai-stream", "proxy", "stream"))
+COMPARISON_MODES += ("compare-geometry-stream", "compare-finder-ai-human",
+                     "compare-finder-ai-native", "compare-finder-ai-only-ai-native", "compare-finder-ai-targeted")
 EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "sky-hover-dual",
                "cdp-dual", "alternative-dual", "alternative-hover", "alternative-handover", "alternative-hover-handover",
                "sky-logical", "sky-logical-hover", "sky-dnd", "sky-dnd-sequence", "sky-dnd-after-native-start", "sky-dnd-proxy",
@@ -151,6 +155,9 @@ def summarize_comparison(rows):
                                      "gotpointercapture", "lostpointercapture", "focus", "blur"}],
         "sourceDrag": [[r["kind"], r.get("point"), r.get("target")] for r in dom
                        if r["kind"] in {"dragstart", "drag", "dragend"}],
+        "scrollTrajectory": [[r["top"], r["receiveNs"]-begin] for r in dom if r["kind"] == "scroll"],
+        "textEditTrajectory": [[r["step"], r["phase"], r["range"], r["scroll"], r["readMs"]]
+                               for r in rows if r["kind"] == "comparison-textedit"],
         "humanExtraMouseEvents": sum(r["kind"] in kinds.values() and r["serial"] not in claimed for r in dom),
         "humanNext": any(r["kind"] == "recovery-click" for r in dom),
         "proxyNext": any(r["next"] and r["type"] == 2 and r["handled"] for r in proxy),
@@ -160,6 +167,8 @@ def summarize_comparison(rows):
         "maxPostDispatchErrorPt": max((math.dist(r["system"], r["home"]) for r in proxy), default=None),
         "proxyMedianDispatchMs": statistics.median(r["latencyMs"] for r in proxy) if proxy else None,
         "dropPayload": drop["exactPayload"] if drop else None,
+        "fileDrop": [r["exact"] for r in dom if r["kind"] == "file-drop" and r["trusted"]],
+        "filePathInserted": drop.get("filePath", False) if drop else None,
     }
 
 
@@ -331,7 +340,8 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
             if not setup:
                 return
             record({"stage": "runner", "kind": "watchdog-recover"})
-            config.update(mode="recover-shim" if mode.startswith("shim-") else "recover",
+            config.update(mode=("recover-shim" if mode.startswith("shim-") else
+                                "recover-comparison" if mode in COMPARISON_MODES else "recover"),
                           repairAssociation=mode == "alternative-motion-stream" or stream_policy == "disassociate",
                           window=setup["chromeWindow"], initial=setup["initial"], ai=setup["ai"])
             settings.write_text(json.dumps(config))
@@ -344,12 +354,19 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
 
         launch = None
         try:
-            if mode.startswith("compare-drop-"):
+            use_textedit = mode.startswith(("compare-drop-", "compare-textedit-", "compare-finder-text-"))
+            use_finder = mode.startswith("compare-finder-")
+            if use_textedit:
                 if subprocess.run(["pgrep", "-x", "TextEdit"], capture_output=True).returncode != 1:
                     raise RuntimeError("TextEdit must be closed before the disposable inter-app probe")
-                destination = Path(profile) / "Parachute drop destination.txt"
-                destination.write_text("Parachute drop destination\n")
-                subprocess.run(["open", "-a", "TextEdit", str(destination)], check=True, timeout=5)
+                text_gesture = mode.startswith("compare-textedit-")
+                destination = Path(profile) / ("Parachute gesture.txt" if text_gesture else "Parachute drop destination.txt")
+                contents = "前置き｜青い空に白い雲が流れる｜後書き" if text_gesture else "Parachute drop destination\n"
+                if mode.startswith("compare-textedit-scrollbar-"):
+                    contents += "".join(f"\nSynthetic line {i:03}" for i in range(150))
+                destination.write_text(contents)
+                flags = ["--args", "-AppleShowScrollBars", "Always"] if text_gesture else []
+                subprocess.run(["open", "-a", "TextEdit", str(destination), *flags], check=True, timeout=5)
                 for _ in range(20):
                     found = subprocess.run(["pgrep", "-x", "TextEdit"], capture_output=True, text=True, timeout=1)
                     pids = found.stdout.split()
@@ -359,6 +376,13 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                     time.sleep(.1)
                 if textedit is None:
                     raise RuntimeError("Could not identify the disposable TextEdit process")
+                time.sleep(.5)
+            if use_finder:
+                folder = Path(profile) / f"Parachute Finder {Path(profile).name}"
+                folder.mkdir()
+                finder_file = folder / "ParachuteFile.txt"
+                finder_file.write_text("Parachute synthetic file token")
+                subprocess.run(["open", "-R", str(finder_file)], check=True, timeout=5)
                 time.sleep(.5)
             url = f"http://127.0.0.1:{server.server_port}/"
             extra = ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"] if mode.startswith("cdp") else []
@@ -438,14 +462,19 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
             config = {"mode": mode, "pid": chrome.pid, "display": display, "page": ready,
                       "chromiumSnapshot": bool(chromium_snapshot), "shimScreenYOffset": shim_screen_y_offset,
                       "generic": target is not None, "target": target}
-            if mode.startswith("compare-drop-"):
+            if use_textedit:
                 config["comparisonDropTitle"] = destination.name
+            if use_finder:
+                config.update(finderTitle=folder.name, finderFile=finder_file.name)
             if mode.endswith("-stream"):
-                worker = "--ai-stream-zero" if stream_policy == "zero-suppression" else "--ai-stream"
+                worker = ("--ai-stream-roundtrip" if mode == "compare-geometry-stream" else
+                          "--ai-stream-zero" if stream_policy == "zero-suppression" else "--ai-stream")
                 stream = subprocess.Popen([str(WORK / "probe"), worker], text=True, stdin=subprocess.PIPE,
                                           stdout=subprocess.PIPE)
                 config.update(aiStreamPID=stream.pid, streamPolicy=stream_policy)
-                if stream_policy == "zero-suppression":
+                if mode == "compare-geometry-stream":
+                    warp_results = start_reading(stream)
+                elif stream_policy == "zero-suppression":
                     result = start_reading(stream).get(timeout=2)
                     record({"stage": "emitter", **result})
             if source_state is not None:
@@ -458,7 +487,8 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
             settings = Path(profile) / "probe.json"
             settings.write_text(json.dumps(config))
             proc = subprocess.Popen([str(WORK / "probe"), str(settings)], text=True, stdout=subprocess.PIPE,
-                                    stdin=subprocess.PIPE if driver or control else subprocess.DEVNULL)
+                                    stdin=subprocess.PIPE if driver or control or mode == "compare-geometry-stream"
+                                    else subprocess.DEVNULL)
             reader = start_reading(proc)
             deadline = time.monotonic() + 16
             while True:
@@ -514,6 +544,13 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                 if row["kind"] == "ai-stream-request":
                     stream.stdin.write("{} {} {}\n".format(row["type"], *row["target"]))
                     stream.stdin.flush()
+                if row["kind"] == "warp-roundtrip-request":
+                    stream.stdin.write("{} {} {} {} {}\n".format(*row["target"], *row["home"], row["delayUs"]))
+                    stream.stdin.flush()
+                    reply = warp_results.get(timeout=1)
+                    record({"stage": "emitter", **reply})
+                    proc.stdin.write("+" if reply["away"] == reply["back"] == 0 else "-")
+                    proc.stdin.flush()
                 if row["kind"] == "ai-stream-missed":
                     stop(stream)
                 if row["kind"] == "shim-recovery-calibrate":
@@ -587,7 +624,7 @@ def main():
     parser.add_argument("--source-state", type=int, choices=(-1, 0, 1), help="CGEventSource state ID for SkyLight controls")
     parser.add_argument("--target", choices=("chromium", *LAB_TARGETS), default="chromium")
     parser.add_argument("--text-widget", choices=("text", "slider", "split", "table", "filter"), default="text")
-    parser.add_argument("--stream-policy", choices=("drop", "restore", "disassociate", "zero-suppression"), default="restore")
+    parser.add_argument("--stream-policy", choices=("drop", "restore", "tap", "disassociate", "zero-suppression"), default="restore")
     args = parser.parse_args()
     if args.text_widget != "text" and args.target != "text":
         parser.error("--text-widget requires --target text")
@@ -659,9 +696,14 @@ def main():
         if row["status"] != 0 or not row["normalRestore"]:
             return False
         if mode in COMPARISON_MODES:
+            if mode == "compare-geometry-stream":
+                return True
             sample = row["comparison"]
+            if mode.startswith("compare-finder-ai-"):
+                return sample is not None
             return (sample is not None and
-                    len(sample["humanTrajectory"]) == (0 if "-only-ai-" in mode else 14) and
+                    len(sample["humanTrajectory"]) ==
+                    (0 if "-only-ai-" in mode else 3 if "-idle-" in mode else 14) and
                     len(sample["proxyTrajectory"]) == (0 if mode.endswith("-human") else 14) and
                     all(event[5] for event in sample["proxyTrajectory"]))
         if args.text_widget == "filter":

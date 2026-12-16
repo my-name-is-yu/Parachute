@@ -9,6 +9,8 @@
   #recover { position: absolute; left: 80px; top: 245px; width: 120px; height: 34px; }
   #wheel { position: absolute; left: 680px; top: 100px; width: 150px; height: 180px; overflow: auto; }
   #wheel > div { height: 1000px; }
+  #wheel::-webkit-scrollbar { width: 16px; }
+  #wheel::-webkit-scrollbar-thumb { background: #777; }
   #cursor-zones { display: flex; gap: 12px; position: absolute; left: 250px; top: 245px; }
   #cursor-zones > span { display: block; padding: 8px; background: #eee; }
   #drag, #drop { position: absolute; top: 345px; padding: 10px; background: #ddd; user-select: none; }
@@ -16,6 +18,7 @@
   #drop { left: 510px; }
   #tooltip { position: absolute; left: 80px; top: 190px; }
   #capture { position: absolute; left: 80px; top: 415px; width: 145px; padding: 12px; background: #ddd; user-select: none; }
+  #file-drop { position: absolute; left: 500px; top: 410px; width: 150px; padding: 12px; background: #ddd; }
 </style>
 <div id="marker" aria-hidden="true"></div>
 <div id="text" title="Parachute title tooltip">前置き｜青い空に白い雲が流れる｜後書き</div>
@@ -30,6 +33,7 @@
 <div id="drag" draggable="true">Drag sample</div>
 <div id="drop">Drop sample</div>
 <div id="capture">Pointer capture check</div>
+<div id="file-drop">File drop check</div>
 <script>
   const line = document.querySelector("#text");
   const marker = document.querySelector("#marker");
@@ -37,6 +41,20 @@
   const wheel = document.querySelector("#wheel");
   const drag = document.querySelector("#drag"), drop = document.querySelector("#drop");
   const capture = document.querySelector("#capture");
+  const fileDrop = document.querySelector("#file-drop");
+  for (const kind of ["dragenter", "dragover"]) fileDrop.addEventListener(kind, e => {
+    if (Array.from(e.dataTransfer.types).includes("Files")) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    }
+  });
+  fileDrop.addEventListener("drop", async e => {
+    e.preventDefault();
+    const [file] = e.dataTransfer.files;
+    const exact = e.dataTransfer.files.length === 1 && file.name === "ParachuteFile.txt" &&
+      await file.text() === "Parachute synthetic file token";
+    report("file-drop", {trusted:e.isTrusted, exact});
+  });
   capture.addEventListener("pointerdown", e => capture.setPointerCapture(e.pointerId));
   let serial = 0;
   const selection = () => {
@@ -114,6 +132,7 @@
     const textRange = document.createRange();
     textRange.selectNodeContents(line);
     const textBox = textRange.getBoundingClientRect();
+    const wheelBox = wheel.getBoundingClientRect();
     const start = edge(4,false), end = edge(14,true);
     const broadHits = Array.from({length:11}, (_, i) =>
       document.elementFromPoint(Math.round(start[0] + i * (end[0] - start[0]) / 10), Math.round(start[1]))?.id);
@@ -124,6 +143,8 @@
       tooltip:center(document.querySelector("#tooltip")),
       drag:[center(drag),center(drop)],
       capture:center(capture),
+      scrollbar:[wheelBox.right-8,wheelBox.top+12],
+      fileDrop:center(fileDrop),
       viewport:[innerWidth,innerHeight], outer:[outerWidth,outerHeight], scale:devicePixelRatio});
   });
   setInterval(() => report("sample", {...selection(), viewport:[innerWidth,innerHeight]}), 100);
