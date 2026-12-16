@@ -208,6 +208,32 @@ The earlier Electron B received DOM focus, but that run did not directly establi
 
 Evidence: `history-{background,key,min,order,electron-marked}-*.log`, `history-windowserver.jsonl`, and the per-window evidence paths printed in those logs. No product code was changed; the CDP creation route is diagnostic only.
 
+### Appearance requests and background creation under separate Spaces
+
+The four matched WindowServer traces on returning to A show these client appearance requests (in order):
+
+| App | Requests |
+|---|---|
+| Chrome, both runs | A active key → A active main → B inactive main. The server requested that B resign key during the first request; there was no explicit B inactive-key request. |
+| Electron, run 1 | A active key → A active main → B inactive key → B inactive main. |
+| Electron, run 2 | B inactive key → B inactive main → A active key → A active main. |
+
+Both apps also triggered server resign requests for other window IDs. In these logs, the B inactive-key request distinguishes the two apps; its position relative to A's requests does not. The trace does not identify the underlying state or prove the inactive-key request causes the difference.
+
+An external diagnostic client used the two appearance setters with byte 0, which logged inactive key/main on its own disposable windows. On Chrome's windows the helper returned without a usable status, and WindowServer did not log the corresponding inactive-key request for B. In the one usable key-only attempt and both key-plus-main attempts, B moved, took AX window focus, and A blurred and committed `か` before Return. The other key-only attempt failed to establish marked text. These are negative results for the external call route, not for a verified appearance change; a refusal code was not obtained. The installed Parachute process and the owner-connection setter were not tested. A targeted synthetic defocus record returned 0 in one usable attempt, but A blurred and committed before any move; B's native key state was not established. The other attempt failed to establish marked text.
+
+Installed auto-parking, with a native fixture A in another process:
+
+| Background action | New window and placement | Fronting and key evidence | A's marked text |
+|---|---|---|---|
+| Chrome AX File → New Window | 2/2 new IDs, moved from the physical Space to virtual | Chrome became frontmost and A resigned key 2/2. Sampled Chrome AX focus named the previously parked B, not the new window; no native key measurement for the new window. | Still marked while sampled, despite A losing key. |
+| Chrome `open -g` with a synthetic URL | No new window ID 2/2; existing Chrome window showed the new page | Chrome became frontmost and A resigned key 2/2. | Still marked while sampled, despite A losing key. |
+| Safari AX File → New Window | 2/2 new IDs, moved from the physical Space to virtual | A stayed frontmost and key 2/2. Safari's AX focused-window title became Start Page; no active key appearance request for either new ID was logged. Safari's internal key state was not measured. | Still marked with the same first responder 2/2. |
+
+Other combinations (Chrome AppleScript, Safari `open -g` and AppleScript, and the TextEdit matrix) did not reach the creation operation with both a parked seed and verified marked text. The Safari AX action worked in the measured cross-app scenario with existing auto-parking. It does not establish that Safari's new window was never internally key or that same-PID Chrome is fixed. No product code, installed build, or ZIP changed.
+
+Evidence: `history-windowserver.jsonl`, `appearance-windowserver.jsonl`, `appearance-ready-*.log`, `appearance-defocus-*.log`, `creation-ready-*.log`, and `creation-matrix-*.log` in the evidence root.
+
 ## Real-Mac reproduction (synthetic windows only)
 
 1. On macOS 14 or later, build and run using `make && open Parachute.app`. Open two windows of the same Chrome instance with disposable test pages: a text input for A and a changing clock plus a clickable marker for B. Keep B smaller than 1256 × 664 points.
