@@ -856,6 +856,41 @@ python3 -B run.py --runs 3 --modes \
   --output .work/phase29/reproduce.jsonl
 ```
 
+## Phase 30: align the TextEdit samples to A's arrivals
+
+Reused all 57 Phase 29 TextEdit overlap cases and added six repetitions of the **unchanged** TextEdit solo arm: nine solo observations per gesture, 72 solo cases total. A callback log from the tagged TextEdit PID tap and the AX probe use the same uptime clock. Match posts to tap events in order by type, click count and location; compare selection ranges at the same prefix of A's down/drag/up arrivals. Reset events and bare moves are not part of that prefix. The PID callback is a receipt observation, not proof that TextEdit has handled the event.
+
+The old AX log timestamps the end of the sample, after the range query and other queries. The previous main-thread probe record is a conservative lower bound on the query time. If the window crosses a tap, its exact arrival prefix is unknown; compare the scheduled sample against the nine solo repeats as a fallback, without treating that comparison as exact alignment.
+
+| Of the 20 original differences with matching final sampled ranges | Cases | Interpretation |
+|---|---:|---|
+| Timing compatible after alignment | 4 | The mismatched ranges match solo observations at the respective arrival prefixes. The nominal sample compared different prefixes; no different selection sequence is required to explain it. |
+| Compatible with nominal solo variability | 12 | The differing ranges were also observed solo at the same scheduled sample, but at least one comparison in each case had an uncertain prefix. This establishes compatibility, not exact event-aligned equivalence. |
+| Undetermined | 4 | The AX query window crosses a relevant tap and the differing range was not seen at that scheduled sample in nine solo repeats. |
+| Persistent B-only difference established | 0 | The available samples do not establish one; this is not proof of equivalence. |
+
+The unresolved cases are held, trial 2, double 0 pt (first caret); inside, trial 2, double 2 pt (first range and second word; the 470 ms down-to-down and 0.3 ms second hold also departed from the nominal schedule); between, trial 2, double 2 pt (range before first up); and between, trial 3, double 0 pt (first caret). In that last case the baseline caret was also sampled before the first down reached the tap, explaining that particular early reading; the other queries do not pin down the full sequence. As a solo-variance example, the first pressed range for the 2 pt double-click was the intended caret in 7/9 and the reset caret in 2/9, despite 9/9 selecting the word at second release.
+
+**Real-time latency, separate from selection:** Post-to-PID callback time covers down, programmed drag and up, including the next click, but excludes the reset. PID-to-AX times are upper bounds to the first qualifying AX read of the desired state, not timestamps of the AppKit selection change. Across these cohorts the medians of the lower bounds were 0 ms. Missing or straddling reads do not enter the latency summary.
+
+| Condition | Post → PID, median (range), ms | Edges ≥50 ms | Second word: qualifying reads / median upper bound | Next caret: qualifying reads / median upper bound |
+|---|---:|---:|---:|---:|
+| Solo | 0.6 (0.4–243.0) | 13/396 | 27/27 · 74.8 ms | 69/72 · 92.8 ms |
+| Held | 0.6 (0.4–21.4) | 0/132 | 9/9 · 74.6 ms | 24/24 · 91.9 ms |
+| Inside | 0.6 (0.1–463.9) | 5/132 | 8/9 · 74.0 ms | 23/24 · 91.9 ms |
+| Between | 5.0 (0.5–428.7) | 9/60 | 8/9 · 71.8 ms | 7/9 · 89.3 ms |
+
+The delay tail exists in solo as well as overlap. The larger between-arm tail is descriptive, not attribution: the extra solo runs were later, only three overlap runs per cell exist, and the AX upper bounds mostly reflect the sample schedule. The three overlap next-caret misses logged the old range at 94–98 ms, with the next down's callback only at 209–429 ms. The CGEvent timestamps in those callbacks also follow the AX readings, so a late tap log alone does not account for the ordering. The overlap samples cannot tell what happened after arrival. The lone solo endpoint mismatch logged the wrong range at 92.7 ms with its down callback at 85.6 ms, showing that receipt can also precede a bad sample without B. No new drag was seen in the original follow-up stream. A read after confirmed arrival and before the next reset, with better AX timestamping or an app-side application marker, would discriminate late application from a persistently wrong action.
+
+Reproduction (stock TextEdit, VM; no physical input or integration):
+
+```sh
+mkdir -p .work/phase30
+python3 -B run.py --runs 6 --modes compare-proxy-file-chrome-phase29-timing-text-human-solo \
+  --output .work/phase30/solo.jsonl
+python3 -B phase30.py .work/phase29/matrix.jsonl .work/phase30/solo.jsonl
+```
+
 ## Still open
 
 - Finder's in-app drag events, TextEdit's incoming-drop callbacks, TextEdit hover, selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. Native thumb tests and Chrome's explicit DOM pointer capture are distinct tests, not proof of arbitrary OS capture.
