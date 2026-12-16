@@ -1,0 +1,50 @@
+# Alternative workspace boundaries (VM research)
+
+The bar is unchanged: ordinary apps and work state on one Mac, no physical flash or input/focus/IME disruption, and explicit user stop. Rank a route by which layer it removes from the critical path, not by how many private APIs it uses.
+
+## Browser-local rendering and input: opt-in `chrome.debugger`
+
+**Source facts.** [Chrome's extension API](https://developer.chrome.com/docs/extensions/reference/api/debugger) lists `Input`, `Page`, `Emulation`, and `Target` among its exposed CDP domains. Domain exposure is not a promise that every command is allowed for every target. The [tested Chrome version's attach code](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/chrome/browser/extensions/api/debugger/debugger_api.cc) normally creates a debugger warning on unpacked attach. It skips that warning for policy-installed extensions; this is browser source behavior, not a proposal to hide an intervention control. [Chrome's force-install policy](https://chromeenterprise.google/policies/extension-install-forcelist/) requires MDM, MCX domain joining, or Chrome Enterprise Core for off-store force installation on macOS. Writing a plist is not equivalent to enrolling and cannot establish that the policy or install succeeded. The VM reported `Enrolled via DEP: No`, `MDM enrollment: No`, and no `ExtensionInstallForcelist` in the user defaults domain; MCX and Chrome Enterprise enrollment were not checked.
+
+**Why this is worth testing.** A browser-local control plane may remove native window positioning, global cursor delivery and AX tree availability from ordinary page interactions. It does not solve native dialogs, arbitrary apps, the native IME, or autonomous stock-client targeting by itself. A new top-level Chrome window may still invoke native activation even if a renderer click does not.
+
+**Discriminating trial, not yet run.** Start a disposable ordinary Chrome profile with no remote-debugging switch. Load an unpacked fixture extension by explicit operator action. Record A's visual baseline before and after debugger attachment, not just after commands; leave the warning and explicit detach intact. After selecting a specific loopback B, gate on marked Japanese text in A. Measure page readback for a click and Canvas down/drag/up with held buttons, `Input.dispatchKeyEvent` vs `Input.insertText`, and same-tab `Page.navigate`. Test `Emulation.setFocusEmulationEnabled` separately from input. Compare background tab and `newWindow+background` from the same session, recording invocation errors and native birth/exposure if either succeeds. For `Page.startScreencast`, acknowledge frames and test a changing marker on visible, covered, minimized and offscreen B; compare Native ScreenCaptureKit frame cadence and never equate a cached image with live output. A loopback-only B and human stop keep the test isolated; do not change real-profile settings.
+
+**Unverified:** All runtime debugger and policy installation outcomes. The latest disposable Chrome fixture twice timed out creating A after a fresh launch; the VM geometry watchdog later took 27.37 s. No real-profile attachment, policy edit or off-store install was attempted.
+
+## Compositor hosting and WindowServer ownership
+
+| Mechanism | Measured or source fact | Does not establish |
+|---|---|---|
+| SCWindow source | In prior runs fully parked B could render live with preview closed. Across a Mission Control switch with unchanged B window geometry and membership, B disappeared from the on-screen list and 12 captures had the same hash. | Whether a hosted compositor context would keep Chromium producing frames. |
+| `CALayerHost` | No cross-process window context lookup or hosting succeeded or was attempted in this loop. | That an external window ID identifies a hostable CAContext; that attaching a consumer overrides upstream renderer throttling. |
+| Native window property calls | [Existing external VM readbacks](PRODUCT-VIRTUAL-WINDOWS.md) showed no membership change from `SLSMoveWindowsToManagedSpace` / `SLSAddWindowsToSpaces`, nor a verified frame/alpha change from tested foreign-window setters. External `SLSOrderWindow` returned 1000 on minimized B; level setter returned 0 but did not restore it. | Which exact permission check rejected each request; same-owner movement controls and privileged counterfactuals were not measured here. |
+| Dock | Local signature inspection exposed `com.apple.private.skylight.universal-owner` and `com.apple.private.SkyLight.displaycontrol`. SIP reported enabled. | SIP alone caused those outcomes, that universal ownership is sufficient for every operation, or that foreground Dock behavior can be reproduced from Parachute. |
+
+**Next test.** Start with an owned, explicitly published test context and use a monotonic marker plus an independent producer heartbeat. Compare visible/minimized state and consumer attached/detached under the same render behavior. Missing remote frames with an advancing heartbeat points to presentation/capture; a paused producer points upstream. For ownership, compare equivalent operations on an owned AppKit peer versus a foreign peer and require verified frame, Space, level or alpha changes. Do not infer privilege requirements from success codes or attempt to borrow Dock credentials.
+
+## Supported app-local extension points and injection feasibility
+
+**Measured signing facts:** Chrome was signed with `kill,restrict,library-validation,runtime`; TextEdit had no runtime flag but was sandboxed; Safari had library validation and sandbox entitlements. The locally signed Parachute had neither runtime nor library-validation flags. No `disable-library-validation` or `allow-dyld-environment-variables` entitlement was found in these inspected entries. Missing flags on an Apple system binary do not establish that SIP will allow a foreign library. These were signing readbacks only.
+
+**Owned-process control:** Built the two tiny C fixtures below and tested with SIP enabled. The marker ran in the plain host only when requested. With the same host re-signed for hardened runtime, the host's main function still ran but the marker did not. This demonstrates an owned-process load boundary, not the precise system check or any way to bypass it. It does not establish that the constructor can run in Chrome or an Apple process.
+
+```sh
+# From the repository root, with TEST_DIR set to a private existing VM directory.
+clang -Wall -Wextra -Werror research/ai-workspace/evidence/OwnedLibraryHost.c -o "$TEST_DIR/host"
+clang -Wall -Wextra -Werror -dynamiclib research/ai-workspace/evidence/OwnedLibraryMarker.c -o "$TEST_DIR/marker.dylib"
+cp "$TEST_DIR/host" "$TEST_DIR/hardened-host"
+codesign --force --sign - --options runtime "$TEST_DIR/hardened-host"
+"$TEST_DIR/host"
+DYLD_INSERT_LIBRARIES="$TEST_DIR/marker.dylib" "$TEST_DIR/host"
+DYLD_INSERT_LIBRARIES="$TEST_DIR/marker.dylib" "$TEST_DIR/hardened-host"
+```
+
+| Boundary | Feasibility for workspace control |
+|---|---|
+| Direct library injection into a third-party or system process | Not tested. Signing metadata does not imply a supported execution path; Chrome's observed flags are contrary evidence. Do not assume launched-by-Parachute is an authorization to load arbitrary code into the app. |
+| App-owned plug-in / helper | Strong control over an owned renderer or fixture, not over arbitrary app windows. A supported plug-in can give an app-local API only where the host intentionally exposes one. |
+| Input method / Services | User-selected input methods and user-invoked Services can be useful semantic surfaces. Neither is evidence of a second independent native IME or arbitrary target delivery. |
+| Chrome Native Messaging | Supported connection between a consenting extension and an allowlisted helper. Helper runs outside Chrome; it does not itself grant native input routing, CDP, or hidden compositor access. |
+
+Only the self-built host was subjected to the library-load control. Chrome, Skydive, Codex, SIP and TCC were not modified. The least-coupled next live trial is the browser-local transport, not a system-process modification.
