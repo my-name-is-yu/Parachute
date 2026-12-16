@@ -1,6 +1,6 @@
 # Parachute virtual-window research handoff
 
-**Goal:** One normal macOS login, GUI session, and app instance; a human keeps their displays, window/key state, pointer and IME while an agent operates real windows off the human displays. Stock-client transparency means the client uses its own observation and input with no Parachute-side action substitution. The internal macOS/app work remains here; a separate VM owns proxy/AX/relay research; real-Mac Skydive and Codex Computer Use verification is separate.
+**Goal:** One normal macOS login and GUI session; a human keeps their displays, window/key state, pointer and IME while an agent operates real windows off the human displays. Stock-client transparency means the client uses its own observation and input with no Parachute-side action substitution. The internal macOS/app work remains here; a separate VM owns proxy/AX/relay research; real-Mac Skydive and Codex Computer Use verification is separate.
 
 ## What to build on
 
@@ -12,6 +12,7 @@
 | Optional arbitrary-URL tab route | Chrome-only renderer JavaScript through Apple Events passed **2/2** in diagnostics and two complete installed end-to-end trials across candidates. It requires Chrome's profile-level opt-in plus standard Automation permission. No setting-free product route. Safari direct AE URL-tab diagnostics passed **2/2**, but the installed action was never reached and Safari was withdrawn. |
 | Capture and restore | Staggered virtual windows yielded **12/12 distinct images per window** across three windows in a product test. Equal placement stalled two windows. Sampled capture/geometry cannot guarantee no physical exposure. Product parking of an existing same-PID key-history Chrome window has interrupted A. |
 | Birth vs eventual placement | App-owned AppKit screen selection and inactive ordering worked in **3/3** fixture trials. Chrome CDP bounds landed virtual from the first sample in **2/2**, but source sets bounds after navigation; extension `initial_bounds` plus `ShowInactive` kept A composing **2/2** but landed physically. Safari document bounds were rejected; TextEdit accepted but physically intersected **64/64** samples. |
+| [Separate-process shadow Chrome](SHADOW-INSTANCE.md) | A live copy from a disposable profile recovered the encrypted synthetic cookie, localStorage and language preference under the same user. Process separation does not isolate GUI activation. TextEdit and Safari accepted `open -gn`; the synthetic Electron harness ran with distinct profile directories. |
 
 ## Implementation map
 

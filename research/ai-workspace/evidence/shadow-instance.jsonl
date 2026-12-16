@@ -1,0 +1,17 @@
+{"phase":"copy","mainAlive":true,"integrity":"ok","encryptedSyntheticRow":true,"browserSetting":null,"copiedLanguages":"fr,en-US","singletonCopied":false}
+{"phase":"login","main":10749,"shadow":10909,"samePID":false,"shadowState":{"role":"B","local":"true","valid":true,"sent":true,"language":"fr,en-US;q=0.9,en;q=0.8"}}
+{"phase":"parked","pid":10909,"wid":2354,"box":{"X":-1225,"Y":110,"Width":640,"Height":540},"display":{"x":-1280,"y":0,"width":1280,"height":720}}
+{"op":"blank","rep":1,"setup":"no marked text"}
+{"op":"blank","rep":2,"setup":"no marked text"}
+{"op":"new","rep":1,"setup":"no marked text"}
+{"op":"new","rep":2,"setup":"no marked text"}
+{"op":"drag","rep":1,"setup":"no marked text"}
+{"op":"drag","rep":2,"setup":"no marked text"}
+{"op":"shortcut","rep":1,"setup":"no marked text"}
+{"op":"shortcut","rep":2,"setup":"no marked text"}
+{"op":"type","rep":1,"setup":"no marked text"}
+{"op":"type","rep":2,"setup":"no marked text"}
+{"phase":"rotation","shadowRefresh":{"valid":true,"sent":true},"mainAfterShadowRotation":{"valid":false,"sent":true},"mainRefresh":{"valid":true,"sent":true},"shadowAfterMainRotation":{"valid":false,"sent":true}}
+{"app":"TextEdit","baseline":["547"],"after":["10647","547"],"newSeen":["10647"],"status":0}
+{"app":"Safari","baseline":["537"],"after":["10682","537"],"newSeen":["10682"],"status":0}
+{"app":"Electron synthetic fixture","results":[{"pid":10738,"alive":true,"profile":"main","ready":true},{"pid":10739,"alive":true,"profile":"shadow","ready":true}]}
