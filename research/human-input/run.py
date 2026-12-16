@@ -69,6 +69,19 @@ COMPARISON_MODES += tuple(f"compare-proxy-file-finder-phase21-{arm}" for arm in 
     "native", "promise-native", "foreground-native",
     "input-solo", "input-overlap", "promise-input-solo", "promise-input-overlap",
 ))
+SNAPSHOT_DRAG_MODES = (
+    "compare-proxy-file-text-phase22-solo-selection-human",
+    "compare-proxy-file-text-phase22-input-primed-selection-overlap",
+)
+COMPARISON_MODES += SNAPSHOT_DRAG_MODES
+COMPARISON_MODES += (
+    "compare-proxy-file-text-phase22-input-separate-peer-solo",
+    "compare-proxy-file-text-phase22-input-separate-peer-primed-selection-overlap",
+    "compare-proxy-file-text-phase22-input-pause-feed-primed-selection-overlap",
+    "compare-proxy-file-finder-phase22-centered-native",
+    "compare-proxy-file-finder-phase22-centered-input-solo",
+    "compare-proxy-file-finder-phase22-centered-input-overlap",
+)
 EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "sky-hover-dual",
                "cdp-dual", "alternative-dual", "alternative-hover", "alternative-handover", "alternative-hover-handover",
                "sky-logical", "sky-logical-hover", "sky-dnd", "sky-dnd-sequence", "sky-dnd-after-native-start", "sky-dnd-proxy",
@@ -349,7 +362,7 @@ def open_cdp(profile, page_url):
 
 
 def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromium_snapshot=None, shim_screen_y_offset=0,
-          source_state=None, target=None, text_widget="text", stream_policy="restore"):
+          source_state=None, target=None, text_widget="text", stream_policy="restore", trace_chromium_drag=False):
     dom = []
     probe_rows = []
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Page, rows=dom))
@@ -421,8 +434,9 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
             if proxy_file:
                 payload = Path(profile) / (f"ParachuteFile-{Path(profile).name}.txt"
                                            if file_destination == "finder" else "ParachuteFile.txt")
+                traced_finder = mode.startswith(("compare-proxy-file-finder-phase21-", "compare-proxy-file-finder-phase22-"))
                 payload.write_text(f"Parachute synthetic file token {Path(profile).name}" if
-                                   mode.startswith("compare-proxy-file-finder-phase21-") else "Parachute synthetic file token")
+                                   traced_finder else "Parachute synthetic file token")
                 if file_destination == "finder":
                     receive = Path(profile) / f"Parachute Receive {Path(profile).name}"
                     receive.mkdir()
@@ -432,7 +446,7 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                     time.sleep(.5)
             url = f"http://127.0.0.1:{server.server_port}/"
             extra = ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"] if mode.startswith("cdp") else []
-            executable = LAB_TARGETS.get(target, CHROME)
+            executable = LAB_TARGETS.get(target, chromium_snapshot or CHROME)
             if target == "electron":
                 launch = [str(HERE / "electron-harness.cjs"), profile, url]
             elif target == "firefox":
@@ -460,6 +474,9 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                 listener.settimeout(10)
                 env = {**os.environ, "DYLD_INSERT_LIBRARIES": str(WORK / "chrome-lab.dylib"),
                        "PARACHUTE_CHROME_LAB_CONTROL": control_path, "PARACHUTE_CHROME_LAB_EXECUTABLE": str(executable)}
+                diagnostic_path = output.parent / (output.stem + ".browser.log")
+            if trace_chromium_drag:
+                env = {**os.environ, "DYLD_INSERT_LIBRARIES": str(WORK / "chromium-drag-trace.dylib")}
                 diagnostic_path = output.parent / (output.stem + ".browser.log")
             with diagnostic_path.open("ab") as diagnostic:
                 if launch is None:
@@ -498,6 +515,13 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                         ready = None
                     else:
                         ready = {**ready, **{key: samples[-1][key] for key in ("viewportOrigin", "viewport")}}
+                if ready and mode in SNAPSHOT_DRAG_MODES:
+                    samples = [row for row in dom if row["kind"] == "sample"][-5:]
+                    if (len(samples) < 5 or samples[-1]["browserMs"] - ready["browserMs"] < 1200 or
+                            any(row["viewport"] != samples[-1]["viewport"] for row in samples)):
+                        ready = None
+                    else:
+                        ready = {**ready, "viewport": samples[-1]["viewport"]}
                 if ready:
                     break
                 time.sleep(.1)
@@ -672,6 +696,7 @@ def main():
     parser.add_argument("--snapshot", type=Path)
     parser.add_argument("--lab-no-sandbox", action="store_true", help="Disposable ChromeLab trials only")
     parser.add_argument("--chromium-snapshot", type=int, metavar="REVISION")
+    parser.add_argument("--trace-chromium-drag", action="store_true")
     parser.add_argument("--shim-screen-y-offset", type=int, default=0, metavar="POINTS")
     parser.add_argument("--source-state", type=int, choices=(-1, 0, 1), help="CGEventSource state ID for SkyLight controls")
     parser.add_argument("--target", choices=("chromium", *LAB_TARGETS), default="chromium")
@@ -684,9 +709,16 @@ def main():
         parser.error("The foreign-up control requires --modes shim-click-post")
     if args.output.exists() or not args.output.parent.is_dir() or not 1 <= args.runs <= 5:
         parser.error("use a fresh output path in an existing directory and 1–5 repetitions")
-    if (args.lab_no_sandbox or args.chromium_snapshot is not None or args.shim_screen_y_offset) and not all(
+    if (args.lab_no_sandbox or args.shim_screen_y_offset) and not all(
             mode.startswith("shim-") for mode in args.modes):
         parser.error("Disposable browser options are only for shim modes")
+    if args.chromium_snapshot is not None and not all(
+            mode.startswith("shim-") or mode in SNAPSHOT_DRAG_MODES for mode in args.modes):
+        parser.error("Chromium snapshots are only for disposable shim and Phase 22 drag trials")
+    if set(args.modes).intersection(SNAPSHOT_DRAG_MODES) and args.target != "chromium":
+        parser.error("Phase 22 drag trials require the Chromium target")
+    if args.trace_chromium_drag and (args.chromium_snapshot is None or not set(args.modes) <= set(SNAPSHOT_DRAG_MODES)):
+        parser.error("Drag tracing requires only Phase 22 drag modes in a disposable Chromium snapshot")
     if args.source_state is not None and not all(mode in ("sky", "sky-dual", "sky-hover-dual") for mode in args.modes):
         parser.error("--source-state requires SkyLight control modes")
     fixture_modes = {"shim-click-hit", "shim-hover-hit", "shim-click", "shim-hover", "shim-click-post", "shim-hover-post"}
@@ -698,12 +730,12 @@ def main():
     if args.target in LAB_TARGETS and (args.lab_no_sandbox or args.chromium_snapshot is not None or
                                       not set(args.modes) <= fixture_modes):
         parser.error("Opt-in fixtures support the shim A/B routes only")
-    if set(args.modes).intersection(COMPARISON_MODES) and (args.chromium_snapshot is not None or args.lab_no_sandbox):
-        parser.error("Comparison requires unmodified stock Chrome")
     chromium_snapshot = None
     if args.chromium_snapshot is not None:
         chromium_snapshot = (Path.home() / "repos/ext" / f"chromium-{args.chromium_snapshot}" /
                              "chrome-mac/Chromium.app/Contents/MacOS/Chromium")
+        if not chromium_snapshot.is_file():
+            parser.error(f"Missing disposable Chromium snapshot: {chromium_snapshot}")
     if not CHROME.is_file():
         parser.error(f"Chrome is not installed at {CHROME}")
     if args.snapshot and (args.snapshot.exists() or not args.snapshot.parent.is_dir() or
@@ -712,6 +744,12 @@ def main():
     if any(mode.startswith("cdp") for mode in args.modes):
         subprocess.run(["node", "-e", "if (typeof WebSocket !== 'function') process.exit(1)"], check=True)
     WORK.mkdir(exist_ok=True)
+    if args.trace_chromium_drag:
+        trace_dylib = WORK / "chromium-drag-trace.dylib"
+        subprocess.run(["xcrun", "clang++", "-fobjc-arc", "-dynamiclib", str(HERE / "ChromiumDragTrace.mm"),
+                        "-framework", "AppKit", "-framework", "ApplicationServices", "-o",
+                        str(trace_dylib)], check=True)
+        subprocess.run(["codesign", "-f", "-s", "-", str(trace_dylib)], check=True)
     if any(mode.startswith("shim-") for mode in args.modes):
         if args.target == "text":
             build_binary(HERE / "TextLab.mm", TEXT_LAB, ["AppKit"])
@@ -748,7 +786,7 @@ def main():
                     summaries.append(trial(mode, info["did"], round_index + 1, args.output, args.snapshot,
                                            args.lab_no_sandbox, chromium_snapshot, args.shim_screen_y_offset,
                                            args.source_state, None if args.target == "chromium" else args.target,
-                                           args.text_widget, args.stream_policy))
+                                           args.text_widget, args.stream_policy, args.trace_chromium_drag))
         if "hold" in args.modes:
             summaries.append(trial("hold", info["did"], 1, args.output, None))
     finally:

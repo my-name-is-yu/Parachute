@@ -483,6 +483,59 @@ python3 -B run.py --runs 3 --modes compare-proxy-file-finder-phase21-foreground-
 
 In another terminal, the passive diagnostic stream was `/usr/bin/log stream --style compact --level debug --predicate '(process == "WindowServer" OR process == "Google Chrome" OR process == "probe") AND (subsystem CONTAINS[c] "AppKit" OR eventMessage CONTAINS[c] "drag" OR eventMessage CONTAINS[c] "mouseDown")'`. Correlate by input PID, the wall-clock anchor on `comparison-begin`, and the first native press coordinate. Finder FSEvents watch the user home for the unique synthetic filename stem (including duplicate-name variants); only matching paths and stream-gap flags are logged. `fs_usage` required root on this VM and was not used.
 
+## Phase 22 — Chromium window dispatch and Finder system-call trace
+
+### Chromium: the down stops in the AppKit dispatch interval
+
+Disposable Chromium Mac_Arm snapshot **1774315** (162.0.8221.0, linker-signed/ad hoc, no hardened-runtime flag) initially selected the exact text **2/3** solo and **0/3** with the AI drag established first. One solo failure and some unmatched coordinates came from launching before the snapshot finished resizing its viewport: `innerHeight` changed from 488 to 432 after the page's ready event. Stock Chrome's Phase 21 samples did not show that resize. The Phase 22 runner waits for five equal viewport samples, at least 1.2 seconds after ready, before submitting the geometry to the probe.
+
+After that correction, the uninstrumented snapshot reproduced the loss with **11/11** DOM phases and exact selection **3/3** solo, versus **0/11** phases and exact selection **0/3** AI-first. Both arms pressed at (421,743).
+
+With stable geometry and passive tracing in the disposable snapshot, Chromium's PID tap recorded the down **3/3** in each arm, at the same global coordinate (421,743). The AI source had already consumed a forged drag **168–175 ms** before the human down. Both arms entered `BrowserCrApplication → NSApplication → NativeWidgetMacNSWindow → NSWindow sendEvent:`. `CommandDispatcher preSendEvent:` returned false for every down. The solo path entered `RenderWidgetHostViewCocoa mouseDown:` and `mouseEvent:`; `shouldIgnoreMouseEvent:` returned false. The AI-first path returned from **`-[NSWindow sendEvent:]` without entering the renderer view's `mouseDown:`** in **3/3** trials. Accordingly, the instrumented snapshot had **11/11** DOM phases and exact selection **3/3** solo versus **0/11**, exact selection **0/3** AI-first. This is upstream of Chromium's renderer forwarding, not a renderer-side rejection of a forwarded down. The later follow-up click reached the DOM **3/3** on the overlap arm after the AI session was no longer interfering. Exact AI insertion was **1/3** in these overlaps.
+
+The trace identifies the function boundary, not the internal AppKit predicate. Neither the pasteboard nor WindowServer state has been identified as a read by the failing branch. The two LLDB diagnostic attempts did not yield an AppKit disassembly. Phase 21's normal peer received the down during the same kind of external drag, so the result is not a universal AppKit down filter. A follow-up should compare AppKit hit testing and drag-related branches in the Chromium window against the owned peer before trying to change an assumed global state.
+
+### Stock Chrome: a separate source process does not restore the press
+
+| Stock Chrome / TextEdit condition | Human DOM phases per trial | Exact human selection | Exact AI path insertion | Human next click |
+|---|---:|---:|---:|---:|
+| Human alone | 11/11 | 3/3 | — | 3/3 |
+| Original AI source process, AI first | 0/11 | 0/3 | 2/3 | 1/3 |
+| Separate owned AppKit source process, AI alone | — | — | 3/3 | — |
+| Separate owned AppKit source process, AI first | 0/11 | 0/3 | 3/3 | 3/3 |
+| Pause AI input feed during the human gesture | 0/11 | 0/3 | 0/3 | 0/3 |
+
+The separate process created its own AppKit panel and source session, consumed a forged drag **162–579 ms before** the human down, and consumed **11/11** intended AI events in every trial. It was still active at the human down in all three overlaps. Its better insertion count did not preserve the human press; a second operation in the peer was not measured.
+
+**Pause-feed diagnostic, not OS suspension:** The source consumed one forged drag before the human down and supplied no AI waypoints until the human up. In all three trials the first post-gap CoreDrag sample was the tagged human up, with the human event's original point (770,687), **0.9–86.7 ms** after posting. This cleared the proxy's logical hold, and the session ended with operation 0. No human down was observed by the source sampler. The gap did not make the Chrome press usable. The SDK export search found a cancel operation, not a verified action that suspends and resumes an existing CoreDrag session. True suspension/resumption was not tested; cancelling and creating another session would not demonstrate continuous delivery of the same drag.
+
+### Finder native control remains blocked
+
+Passwordless `sudo -n` worked on this VM. The positive control created and renamed a unique synthetic file; the pathname filter captured `open` with create/write flags, `rename` and `WrData`. The Finder capture filtered the system-wide filesystem stream to the disposable source stem and receive-folder names. For the foreground native arm, all **3/3** trials returned a source copy callback and **0/3** wrote the exact file. The trace shows **123** Finder metadata calls on the source paths (`getattrlist` / `fsgetpath`), no Finder destination payload calls, and no file creation, clone or rename attributable to Finder for those names. Python's fixture creation and cleanup were visible. This supports “no copy under the observed names,” not proof against an unrelated name or an unobserved filesystem path.
+
+Moving the release to the horizontal center of the verified Finder `AXList` also produced **3/3** source copy callbacks and **0/3** exact files. All six native trials restored normally. The destination-write decision remains unexplained; no alternate copy was located. The no-warp Finder matrix was not run because the native control did not pass.
+
+### Reproduction
+
+```sh
+mkdir -p .work/phase22-repro
+python3 -B run.py --runs 3 --chromium-snapshot 1774315 --trace-chromium-drag --modes \
+  compare-proxy-file-text-phase22-solo-selection-human \
+  compare-proxy-file-text-phase22-input-primed-selection-overlap --output .work/phase22-repro/chromium.jsonl
+python3 -B run.py --runs 3 --modes \
+  compare-proxy-file-text-phase22-solo-selection-human \
+  compare-proxy-file-text-phase22-input-primed-selection-overlap \
+  compare-proxy-file-text-phase22-input-separate-peer-solo \
+  compare-proxy-file-text-phase22-input-separate-peer-primed-selection-overlap \
+  compare-proxy-file-text-phase22-input-pause-feed-primed-selection-overlap --output .work/phase22-repro/stock.jsonl
+python3 -B run.py --runs 3 --modes compare-proxy-file-finder-phase21-foreground-native \
+  --output .work/phase22-repro/finder.jsonl
+python3 -B run.py --runs 3 --modes compare-proxy-file-finder-phase22-centered-native \
+  --output .work/phase22-repro/finder-centered.jsonl
+```
+
+For the uninstrumented snapshot control, omit `--trace-chromium-drag` and use a fresh output path. For the Finder trace, run `sudo -n fs_usage -w -f filesys -t 52 | awk '/ParachuteFile|Parachute Receive/' >.work/phase22-repro/finder-fs.log` in a separate terminal during the native trials. For the positive control, create and rename a unique synthetic file whose name starts with `ParachuteFile` during the capture.
+
 ## Still open
 
 - Finder's in-app drag events, TextEdit's incoming-drop callbacks, TextEdit hover, selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. Native thumb tests and Chrome's explicit DOM pointer capture are distinct tests, not proof of arbitrary OS capture.

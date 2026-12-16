@@ -858,7 +858,8 @@ static int RunPeerDrag(NSDictionary *config) {
                     [NSApp postEvent:e atStart:NO];
                 });
                 CFRunLoopWakeUp(CFRunLoopGetMain());
-                usleep(step == 10 ? 300000 : 85000);
+                bool separate = [config[@"separate"] boolValue];
+                usleep(step == 1 && separate ? 650000 : step == 10 ? (separate ? 500000 : 300000) : 85000);
             }
         });
     };
@@ -889,16 +890,19 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     bool humanThumb = [mode containsString:@"-thumb-"];
     bool sameThumb = [mode containsString:@"-same-thumb-"];
     bool phase20 = [mode containsString:@"-phase20-"];
-    bool phase21 = [mode containsString:@"-phase21-"];
+    bool phase21 = [mode containsString:@"-phase21-"] || [mode containsString:@"-phase22-"];
     bool mousePeer = [mode containsString:@"-appkit-"];
     bool sameApp = [mode containsString:@"-sameapp-"];
     bool separateDisplay = [mode containsString:@"-virtual-dest-"];
     bool logicalMotion = [mode containsString:@"-logical-motion-"];
     bool finderForeground = [mode containsString:@"-foreground-"];
+    bool finderCentered = [mode containsString:@"-centered-"];
     bool logicalOnly = [mode containsString:@"-logical-"];
     bool deferred = [mode containsString:@"-deferred-"];
     bool primed = [mode containsString:@"-primed-"];
     bool peer = [mode containsString:@"-peer-"];
+    bool separatePeer = [mode containsString:@"-separate-peer-"];
+    bool pauseFeed = [mode containsString:@"-pause-feed-"];
     bool peerOnly = peer && !overlap;
     bool scheduled = humanThumb || primed || [mode containsString:@"-after-"];
     NSString *destination = config[@"fileDestination"];
@@ -971,7 +975,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
                 @"windowMatches":@(destWID != chromeWID), @"destination":destination});
             return false;
         }
-        target = CGPointMake(text ? CGRectGetMidX(area) : CGRectGetMaxX(area)-70, CGRectGetMidY(area));
+        target = CGPointMake(text || finderCentered ? CGRectGetMidX(area) : CGRectGetMaxX(area)-70, CGRectGetMidY(area));
         if (!text) {
             for (NSDictionary *row in windows) {
                 if ([row[(__bridge NSString *)kCGWindowLayer] intValue] != 0 ||
@@ -1029,7 +1033,8 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     if (peer) {
         CGPoint peerTarget = ReadPoint(page[@"fileDrop"]);
         peerTarget.x += origin.x; peerTarget.y += origin.y;
-        NSDictionary *settings = @{@"start":XY(CGPointMake(ai.x,ai.y+125)), @"target":XY(peerTarget), @"path":path};
+        NSDictionary *settings = @{@"start":XY(CGPointMake(ai.x,ai.y+125)),
+            @"target":XY(separatePeer ? target : peerTarget), @"path":path, @"separate":@(separatePeer)};
         NSData *data = [NSJSONSerialization dataWithJSONObject:settings options:0 error:nil];
         peerTask.executableURL = [NSURL fileURLWithPath:NSProcessInfo.processInfo.arguments.firstObject];
         peerTask.arguments = @[@"--drag-peer",[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]];
@@ -1084,9 +1089,9 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
                         @"system":XY(Pointer()), @"shared":ButtonSample()});
                 };
             int beginAI = primed || [mode containsString:@"-before-"] ? 0 : 4;
-            int endAI = [mode containsString:@"-early-"] ? 10 : 14;
-            for (int step = 0; step <= (scheduled ? 15 : 10); ++step) {
-                if (peer && !peerOnly && step == 2) launchPeer();
+            int endAI = pauseFeed ? 23 : [mode containsString:@"-early-"] ? 10 : 14;
+            for (int step = 0; step <= (pauseFeed ? 24 : scheduled ? 15 : 10); ++step) {
+                if (peer && !peerOnly && !separatePeer && step == 2) launchPeer();
                 if (scheduled) {
                     if (logicalMotion && step <= 12) {
                         double f = step/12.0;
@@ -1102,9 +1107,9 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
                         });
                         CFRunLoopWakeUp(CFRunLoopGetMain());
                     }
-                    if (input && !logicalOnly && step == (deferred ? 13 : beginAI))
+                    if (input && !separatePeer && !logicalOnly && step == (deferred ? 13 : beginAI))
                         [NSApp postEvent:DragMouse(NSEventTypeLeftMouseDown,NSMakePoint(120,80),panelWID,411) atStart:NO];
-                    if (primed && step == 1) feed(mouseNumber,step,CGPointMake(ai.x+12,ai.y),false);
+                    if (primed && !separatePeer && step == 1) feed(mouseNumber,step,CGPointMake(ai.x+12,ai.y),false);
                     if (sameThumb && step == beginAI) {
                         lastSame = step == 0 ? humanStart : home;
                         sameHeld = true;
@@ -1131,8 +1136,9 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
                     } else {
                         usleep(45000);
                     }
-                    if (input && !logicalOnly && step >= 5 && step <= endAI && !deferred) {
-                        double f = fmin(1,(step-4)/5.0);
+                    if (input && !separatePeer && !logicalOnly && step >= (pauseFeed ? 13 : 5) &&
+                        step <= endAI && !deferred) {
+                        double f = pauseFeed ? fmin(1,(step-12)/10.0) : fmin(1,(step-4)/5.0);
                         CGPoint p = CGPointMake(round(ai.x+(target.x-ai.x)*f),round(ai.y+(target.y-ai.y)*f));
                         feed(mouseNumber,step,p,step == endAI);
                     }
@@ -1235,7 +1241,15 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
         logicalDrag = {ai,false,true,0,0,0};
         Log(@"proxy-file-logical-down", @{@"shared":ButtonSample()});
     }
-    if (peerOnly) {
+    if (separatePeer) {
+        launchPeer();
+        if (overlap) {
+            Pump(.40);
+            drive(0,0);
+        } else {
+            dispatch_semaphore_signal(done);
+        }
+    } else if (peerOnly) {
         launchPeer();
         dispatch_semaphore_signal(done);
     } else if (humanOnly || semantic || sameThumb || logicalOnly) {
@@ -1327,11 +1341,11 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
         [view mouseUp:DragMouse(NSEventTypeLeftMouseUp,NSMakePoint(120,80),panelWID,412)];
         Log(@"proxy-file-next", @{@"handled":@(view.count == prior+1)});
     }
-    if ((humanOnly || overlap) && !peer) {
+    if ((humanOnly || overlap) && (!peer || separatePeer)) {
         Log(@"proxy-file-human-next", @{@"dispatched":@(finished && Front() == chromePID),
             @"frontPID":@(Front()), @"chromePID":@(chromePID), @"shared":ButtonSample()});
     }
-    if ((humanOnly || overlap) && !peer && finished && Front() == chromePID) {
+    if ((humanOnly || overlap) && (!peer || separatePeer) && finished && Front() == chromePID) {
         for (CGEventType type : {kCGEventMouseMoved,kCGEventLeftMouseDown,kCGEventLeftMouseUp}) {
             Send(@"native",sky,source,chromePID,chromeWID,chromeBox,type,next,next,next,Now());
             Pump(.085);
@@ -1342,7 +1356,9 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
         if (button) AXUIElementPerformAction((__bridge AXUIElementRef)button,kAXPressAction);
     }
     if (phase20 || phase21 || finderWindow) CGEventSourceSetUserData(source,0);
-    bool healthy = finished && (humanOnly || logicalOnly || sameThumb || peerOnly || delegate.ended ||
+    bool healthy = finished && (humanOnly || logicalOnly || sameThumb ||
+        (separatePeer ? peerTask.processIdentifier > 0 && !peerTask.running && peerTask.terminationStatus == 0 :
+            peerOnly || delegate.ended) ||
         (semantic && (pathInserted || fileCopied)));
     Log(@"comparison-end", @{@"healthy":@(healthy)});
     return healthy;

@@ -18,4 +18,8 @@
 
 **Finder（Phase 21）：** Finder を前面にしても、意図した一覧への native ドラッグはコピー通知 3/3、正確なファイル書き込み 0/3。FSEvents の監視範囲内に同名・重複名の作成は観測されず、書き込み先は特定できなかった。native の対照が成立していないため no-warp の再計測は未実施。
 
+**AppKit 内の境界（Phase 22）：** 同じ座標に揃えた非 hardened Chromium スナップショットでも、AI が先に OS ドラッグを始めると、最初の押下は AppKit の `-[NSWindow sendEvent:]` に入るが `RenderWidgetHostViewCocoa mouseDown:` に届かない（3/3）。単独時はビューと DOM まで届き選択 3/3、重複時は選択 0/3。AppKit の内部条件と参照する共有状態は未特定。Finder の root `fs_usage` は対照ファイルの書き込みを記録したが、合成ペイロードは Finder によるソースのメタデータ照会だけで、コピーを観測できなかった。前面・中央の各 native 対照とも 0/3。no-warp の再計測は未実施。
+
+**別プロセス（Phase 22）：** AI の OS ドラッグを別の所有 AppKit プロセスから開始しても、Chrome の選択は 0/3、TextEdit への挿入は単独・重複とも 3/3。人間の押下中に AI の入力供給だけを止めても選択・挿入とも 0/3。OS セッション自体の中断・再開は未検証。
+
 **未解決：** 他の OS ビルド・配布署名、Finder と二重 OS ドラッグの再現性、実機のトラックパッド／マウス、Retina とディスプレイ境界、IME と tooltip の連続性、stock Skydive との共存。実機では純正 Skydive を観察するだけで、停止経路には触れない。[比較・再現](COMPARISON.md) · [設計](ARCHITECTURE.md) · [実機チェックリスト](REAL-MAC-CHECKLIST.md)
