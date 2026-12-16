@@ -40,6 +40,40 @@ static void RequestWebArea(Mirror *mirror, NSString *method) {
     }];
 }
 
+static NSArray *DisplayState(void) {
+    NSMutableArray *result = [NSMutableArray array];
+    for (NSScreen *screen in NSScreen.screens) {
+        CGDirectDisplayID did = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+        CGRect bounds = CGDisplayBounds(did);
+        [result addObject:@{@"id": @(did), @"main": @(CGDisplayIsMain(did)), @"mirrored": @(CGDisplayIsInMirrorSet(did)),
+            @"bounds": @[@(bounds.origin.x), @(bounds.origin.y), @(bounds.size.width), @(bounds.size.height)],
+            @"pixels": @[@(CGDisplayPixelsWide(did)), @(CGDisplayPixelsHigh(did))]}];
+    }
+    return result;
+}
+
+static int HoldWorkspaceDisplay(void) {
+    NSApplication *app = NSApplication.sharedApplication;
+    [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    [app finishLaunching];
+    Log(@"display-before", @{@"screens": DisplayState(), @"separateSpaces": @(NSScreen.screensHaveSeparateSpaces)});
+    id display __attribute__((objc_precise_lifetime)) = CreateWorkspaceDisplay();
+    CGDirectDisplayID did = display ? WorkspaceDisplayID(display) : 0;
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
+    while (did && !WorkspaceScreen(did) && deadline.timeIntervalSinceNow > 0) {
+        NSEvent *event = [app nextEventMatchingMask:NSEventMaskAny
+            untilDate:[NSDate dateWithTimeIntervalSinceNow:0.05] inMode:NSDefaultRunLoopMode dequeue:YES];
+        if (event) [app sendEvent:event];
+    }
+    if (!WorkspaceScreen(did)) {
+        Log(@"display-unavailable", @{@"display": @(did), @"screens": DisplayState()});
+        return 3;
+    }
+    Log(@"display-ready", @{@"display": @(did), @"screens": DisplayState(), @"front": @(Front())});
+    [app run];
+    return 0;
+}
+
 static int ProbePoint(CGWindowID wid, NSString *role, NSString *label) {
     NSDictionary *window = Window(wid);
     NSRect source = WindowBounds(window);

@@ -42,3 +42,15 @@ Try `make run WID=12345 FLAGS=--chrome-ax-enhanced` with an already-running Chro
 On Chrome 159 in the VM, `python3 generic/runtime_ax.py .work/runtime-ax` from the parent directory compared normal Chrome windows in a disposable profile without the force-accessibility switch. The enhanced request returned `-25208` but read back true, exposed B's WebArea after about 2.0–2.2 seconds, and enabled an actual proxy click in 3/3. The manual request returned `-25205`; manual and no-write control did not expose WebArea in the polling window (0/3 each). The mixed-client discovery path and geometry fallback remain unchanged.
 
 `--key-diagnostics` reports the gate state around app-level key events without recording typed characters. It does not bypass the active-app and target checks. `--chrome-gestures --chrome-zero-height-scroll` opts into trying directional, horizontally overlapping zero-height AX scroll destinations. For stale video diagnosis, `--video-freshness` adds sampled capture hashes and renderer-enqueue times. A queued frame is not proof of WindowServer presentation; compare with an external capture of the proxy and the target DOM timestamp.
+
+## Reuse the workspace display
+
+Start `make hold-display` before starting or arranging the windows you want to preserve. Leave it running in a separate terminal and use the ID printed in its `display-ready` event:
+
+```sh
+make run WID=12345 FLAGS=--reuse-display=71
+```
+
+This reuses a live Parachute workspace display instead of adding another display on each launch. It rejects an unavailable, mirrored, or main display and does not move the panel to a physical screen as a fallback. If the holder quits, the display is removed and existing windows may react to that topology change. Do not quit or restart it while preserving the human layout matters. Starting the holder after laying out the windows does **not** prevent the initial display-add resize.
+
+`--restore-cursor` is a separate opt-in experiment for native clicks on the virtual proxy. It returns the cursor to a recent position sampled outside the workspace, after the proxy finishes handling mouse-up. It neither hides the initial cursor move nor promises that window ordering is unchanged. Use PID coordinate input when the client can send it without moving the physical pointer.

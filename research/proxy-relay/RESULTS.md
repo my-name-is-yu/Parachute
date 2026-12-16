@@ -205,3 +205,22 @@ python3 generic/coverage.py .work/zero-height --zero-height --quick
 python3 run.py .work/freshness-cursor pixels --mixed --variants regular-generic-video-freshness \
   --routes pid session session-restore session-restore-delayed --reps 1
 ```
+
+## Workspace creation, Chrome focus, and native cursor return
+
+**Display:** Creating only the display, without opening a proxy panel, reproduced the resize in 2/2 VM trials. WindowServer frames changed from A `(40,100,700,650)` / B `(790,100,700,650)` to A `(44,74,1200,1044)` / B `(22,52,1200,1044)`. Before/after display snapshots showed the same unmirrored 1600×1200 physical primary at (0,0); the only new display was unmirrored, 1280×720, at (-1280,0). Separate Spaces was enabled but not toggled. This isolates the display-add transition from relay and panel creation; it does not identify the Chrome/AppKit frame-restoration code or exclude transient changes between display snapshots.
+
+Starting one owner before the fixtures and passing `--reuse-display=ID` reused the same ID across three helper launches. Video started, A/B frames and relative order stayed exactly unchanged in 3/3, and A kept marked `か` in 3/3. This avoids new topology changes during the relay launch; initial setup and tearing down the holder are still topology changes.
+
+**Typing:** In the same-PID control, making Chrome B focused while Chrome remained frontmost blurred A and ended marked composition. When the helper actually activated, A blurred and marked composition ended with a regular helper with zero windows, an accessory/LSUIElement helper with zero windows, and a regular helper whose only window was a non-key panel on the virtual display (`SetFrontProcessWithOptions(kSetFrontProcessFrontWindowOnly)`, status 0). The same API also blurred A and ended confirmed composition with the windowless regular helper on the marked retest. Cooperative `NSApp activate` kept the composition in the windowless trial because the helper never became frontmost. The helper was never key in these trials.
+
+[Chrome 159 source](https://github.com/chromium/chromium/blob/159.0.8154.59/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm#L2155-L2184) cancels marked composition from `windowDidResignKey:` when the [default-enabled feature](https://github.com/chromium/chromium/blob/159.0.8154.59/content/common/features.cc#L147) is enabled. `applicationDidResignActive:` flushes a deferred key-resign notification; `resignFirstResponder` can also cancel. The retained-frontmost Chrome control shows that application resignation is not necessary. Starting the fixture browser with `--disable-features=CancelCompositionWhenWindowLosesFocus` did not protect marked text in either a same-PID key switch or a windowless regular helper activation (one marked trial each). External observation did not trace which internal callback ran first on the installed binary. Neither a non-key panel nor hiding/moving all helper windows is a fix for a helper that actually becomes frontmost.
+
+**Cursor:** With `--restore-cursor`, the proxy restored the cursor only after native AppKit mouse-up handling. Session and HID senders each completed all 3 DOM updates and returned the pointer to (50,70) after all 6 clicks (all warp statuses 0); sampled displacement lasted about 42–81 ms. The window listing changed in both native routes; neither blurred A, and the HID run retained marked `か` (the session run did not establish it). With the same flag on, PID clicks produced all 3 DOM updates and no warp or sampled pointer move. This is cursor return, not invisible pointer isolation.
+
+```sh
+python3 generic/session_probe.py .work/display-late display-late --reps 2
+python3 generic/session_probe.py .work/display-reuse display-reuse
+python3 generic/session_probe.py .work/activation-virtual virtual-front-window --reps 1
+python3 run.py .work/cursor-proxy pixels --mixed --variants regular-generic-restore-cursor --routes session hid pid --reps 1
+```

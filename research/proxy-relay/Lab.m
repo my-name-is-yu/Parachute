@@ -104,6 +104,7 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
 
 #include "generic/Surface.h"
 #include "generic/Probe.h"
+#include "generic/Cursor.h"
 
 @interface LabApplication : ProxyApplication <NSApplicationDelegate>
 @property(nonatomic, weak) NSWindow *target;
@@ -113,6 +114,7 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
 @property(nonatomic) BOOL yieldBefore;
 @property(nonatomic) BOOL held;
 @property(nonatomic) BOOL keyDiagnostics;
+@property(nonatomic, strong) CursorRestore *cursorRestore;
 @end
 
 @implementation LabApplication
@@ -146,6 +148,14 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
     NSWindow *window = _target;
     CGEventRef raw = event.CGEvent;
     BOOL humanFront = !_human || Front() == _human;
+    if (_cursorRestore && (type == NSEventTypeLeftMouseDown || type == NSEventTypeLeftMouseUp) &&
+        window.isVisible && !window.isKeyWindow && !self.isActive && humanFront &&
+        [_cursorRestore matches:event inWindow:window]) {
+        if (type == NSEventTypeLeftMouseDown) [_cursorRestore arm:event];
+        [super sendEvent:event];
+        if (type == NSEventTypeLeftMouseUp) [_cursorRestore restoreAfter:event];
+        return;
+    }
     if (_keyDiagnostics && (type == NSEventTypeKeyDown || type == NSEventTypeKeyUp))
         Log(@"generic-key-gate", @{@"active": @(self.isActive), @"key": @(window.isKeyWindow),
             @"visible": @(window.isVisible), @"humanFront": @(humanFront), @"bridge": @(_bridge),
@@ -328,6 +338,23 @@ int main(int argc, const char **argv) {
         NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
         if (argc < 2) return 2;
         NSString *mode = args[1];
+        if ([mode isEqual:@"hold-display"] && argc == 2) return HoldWorkspaceDisplay();
+        if ([mode isEqual:@"activation-empty"] && argc == 3) {
+            LabApplication *app = [LabApplication sharedApplication];
+            [app setActivationPolicy:[args[2] isEqual:@"accessory"]
+                ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+            app.delegate = app;
+            [app finishLaunching];
+            signal(SIGUSR1, SIG_IGN);
+            dispatch_source_t request = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGUSR1, 0, dispatch_get_main_queue());
+            dispatch_source_set_event_handler(request, ^{ [app activate]; });
+            dispatch_resume(request);
+            Log(@"activation-ready", @{@"pid": @(getpid()), @"policy": @(app.activationPolicy),
+                                      @"windows": @(app.windows.count)});
+            [app run];
+            dispatch_source_cancel(request);
+            return 0;
+        }
         if ([mode isEqual:@"native-fixture"] && argc == 2) return RunNativeProbe();
         if ([mode isEqual:@"probe-point"] && argc == 5) return ProbePoint((CGWindowID)args[2].longLongValue, args[3], args[4]);
         if ([mode isEqual:@"windows"] && argc == 2) {
@@ -371,7 +398,12 @@ int main(int argc, const char **argv) {
             if (![app.bundleIdentifier isEqual:NSBundle.mainBundle.bundleIdentifier]) return 3;
             NSString *method = args[3];
             Log(@"activate-request", @{@"front": @(Front())});
-            if ([method isEqual:@"ax"]) {
+            if ([method isEqual:@"front-window"]) {
+                ProcessSerialNumber psn = {0};
+                OSStatus status = GetProcessForPID(pid, &psn);
+                if (!status) status = SetFrontProcessWithOptions(&psn, kSetFrontProcessFrontWindowOnly);
+                Log(@"activate-answer", @{@"status": @(status)});
+            } else if ([method isEqual:@"ax"]) {
                 AXUIElementRef element = AXUIElementCreateApplication(pid);
                 AXError status = AXUIElementSetAttributeValue(element, kAXFrontmostAttribute, kCFBooleanTrue);
                 CFRelease(element);
@@ -398,14 +430,27 @@ int main(int argc, const char **argv) {
             return 2;
         }
         NSArray *flags = genericLaunch ? [args subarrayWithRange:NSMakeRange(3, args.count - 3)] : @[];
-        for (NSString *flag in flags)
+        CGDirectDisplayID reuseDisplay = 0;
+        for (NSString *flag in flags) {
+            if ([flag hasPrefix:@"--reuse-display="]) {
+                NSString *arg = [flag substringFromIndex:@"--reuse-display=".length];
+                long long value = arg.longLongValue;
+                if (reuseDisplay || value <= 0 || value > UINT32_MAX ||
+                    ![arg isEqual:[@(value) stringValue]]) return 2;
+                reuseDisplay = (CGDirectDisplayID)value;
+                continue;
+            }
             if (![@[@"--physical", @"--read-only", @"--extra", @"--native-input", @"--hit-only", @"--chrome-gestures", @"--selection-drag",
                     @"--chrome-ax-manual", @"--chrome-ax-enhanced", @"--chrome-zero-height-scroll",
-                    @"--key-diagnostics", @"--video-freshness"] containsObject:flag]) return 2;
+                    @"--key-diagnostics", @"--video-freshness", @"--restore-cursor"] containsObject:flag]) return 2;
+        }
+        if (reuseDisplay && [flags containsObject:@"--physical"]) return 2;
         if ([flags containsObject:@"--chrome-ax-manual"] && [flags containsObject:@"--chrome-ax-enhanced"]) return 2;
         NSString *kind = genericLaunch ? @"generic" : standalone ? @"pixels-bridge" : args[5];
         BOOL generic = [kind containsString:@"generic"];
         BOOL virtual = generic && ![flags containsObject:@"--physical"] && ![kind containsString:@"physical"];
+        BOOL restoreCursor = [flags containsObject:@"--restore-cursor"] || [kind isEqual:@"generic-restore-cursor"];
+        if (restoreCursor && !virtual) return 2;
         LabApplication *app = [LabApplication sharedApplication];
         NSString *policy = genericLaunch ? @"regular" : args[2];
         BOOL toggle = [policy isEqual:@"toggle"];
@@ -419,8 +464,10 @@ int main(int argc, const char **argv) {
         app.bridge = (generic && ![flags containsObject:@"--native-input"]) ||
             [@[@"bridge", @"pixels-bridge", @"extended"] containsObject:kind];
         if (virtual) [app finishLaunching];
-        id display __attribute__((objc_precise_lifetime)) = virtual ? CreateWorkspaceDisplay() : nil;
-        CGDirectDisplayID displayID = display ? WorkspaceDisplayID(display) : 0;
+        id display __attribute__((objc_precise_lifetime)) = virtual && !reuseDisplay ? CreateWorkspaceDisplay() : nil;
+        CGDirectDisplayID displayID = display ? WorkspaceDisplayID(display) : reuseDisplay;
+        if (reuseDisplay && (CGDisplayVendorNumber(reuseDisplay) != 0x5052 ||
+                             CGDisplayModelNumber(reuseDisplay) != 0x50)) return 3;
         NSScreen *screen = virtual ? nil : NSScreen.mainScreen;
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
         while (virtual && displayID && !(screen = WorkspaceScreen(displayID)) && deadline.timeIntervalSinceNow > 0) {
@@ -516,6 +563,14 @@ int main(int argc, const char **argv) {
         }
         if (!window) return 3;
         app.target = window;
+        if (restoreCursor) {
+            CursorRestore *restore = [CursorRestore new];
+            restore.display = displayID;
+            app.cursorRestore = restore;
+            [restore sample];
+            NSTimer *timer = [NSTimer timerWithTimeInterval:0.01 repeats:YES block:^(NSTimer *tick) { [restore sample]; }];
+            [NSRunLoop.currentRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+        }
         dispatch_source_t policySignal = nil;
         if (toggle) {
             signal(SIGUSR1, SIG_IGN);

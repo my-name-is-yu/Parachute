@@ -42,7 +42,7 @@ def run(out, chrome, series, variant, route, operation, draft_only):
     policy = (variant if series == "activation" else "regular" if not target else
               owner if separator and owner in ("regular", "prohibited", "toggle") else "accessory")
     mode = "key" if variant == "fixture" else mode if policy in ("prohibited", "regular", "toggle") and target and separator else variant
-    if series in ("pixels", "listing") and mode != "generic-video-freshness":
+    if series in ("pixels", "listing") and mode not in ("generic-video-freshness", "generic-restore-cursor"):
         mode = "pixels-" + mode
 
     def invoke(name, *args, timeout=6):

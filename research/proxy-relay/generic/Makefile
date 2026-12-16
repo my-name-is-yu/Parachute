@@ -2,14 +2,17 @@ ROOT := ..
 APP := $(ROOT)/.work/Parachute Live Relay.app
 BIN := $(APP)/Contents/MacOS/RelayLab
 APP_TARGET := $(ROOT)/.work/Parachute\ Live\ Relay.app/Contents/MacOS/RelayLab
-SOURCES := Info.plist Surface.h Probe.h Makefile $(ROOT)/Lab.m $(ROOT)/build.sh \
+SOURCES := Info.plist Surface.h Probe.h Cursor.h Makefile $(ROOT)/Lab.m $(ROOT)/build.sh \
 	$(ROOT)/Info.plist $(ROOT)/Discover.m \
 	$(wildcard $(ROOT)/../proxy-window/*.h) \
 	$(addprefix $(ROOT)/../proxy-window/,Proxy.m Video.m Workspace.m WorkspaceDisplay.m)
 LOG := $(ROOT)/.work/generic-real-mac.log
 
-.PHONY: all run windows
+.PHONY: all run windows hold-display
 all: $(APP_TARGET)
+
+hold-display: $(APP_TARGET)
+	"$(BIN)" hold-display
 
 $(APP_TARGET): $(SOURCES)
 	$(MAKE) -C $(ROOT)
