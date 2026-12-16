@@ -70,3 +70,44 @@ Build [VirtualHumanCursor.swift](evidence/VirtualHumanCursor.swift) with `swiftc
 - **Edges:** A rewritten down opened the fixture's popup menu while Quartz was still on the virtual display; tracking was cancelled without a selection test. Moves to the menu-bar midpoint, bottom edge, and top-left corner were stamped at the requested point, but Quartz followed them. No system UI reveal/selection was measured; this does not verify Dock or configured hot-corner behavior.
 
 The HID-vs-session ordering result above still applies: Quartz already reflected each tagged destination at its first available tap, even when the callback dropped delivery. SkyLight's exports include warp, current cursor location, and window-local mouse location, but no verified per-connection position setter. In a two-process control, `CGDisplayMoveCursorToPoint(CGMainDisplayID(), (810, 610))` returned 0 and both caller and observer sampled **(810, 610)**. A display-relative move is not connection-local; this does not rule out another private API.
+
+## Human-priority restore
+
+[HumanPriorityCursor.swift](evidence/HumanPriorityCursor.swift) leaves the hardware cursor visible. For tagged synthetic human HID events it integrates motion deltas, stamps the owned point, and restores Quartz before returning the event if Quartz differs. A session tap suppresses tagged client input during the overlap, restores Quartz on displacement, and converts a matching down/up inside the approved fixture window into the existing mode-7 SkyLight click. A display link samples for bare warps. Run only in a disposable VM with input and screen-recording permissions and no physical input: compile this file and `CursorPanel.swift` with `swiftc`, build Drive as in the earlier controls, and run `python3 evidence/cursor-priority.py <probe> <panel> <drive> <display-helper> <existing-output-dir> shows`. Use `omits` for the cursor-off capture control or `none` for a restore-only run.
+
+### Detection and restore
+
+Times below are from the final cursor-on run, in ms: stimulus issuance → the callback samples a displaced Quartz cursor / detection → the warp call returns. These include scheduling and IPC, not just API execution. Each trigger/control was tried once per run, not benchmarked.
+
+| Trigger | Bare warp | Posted session move |
+|---|---|---|
+| Session tap | No callback | **120.759 / 7.027**. Its immediate readback was home, but the cursor later returned to the client point when the move continued downstream. |
+| Annotated tap | No callback | **0.680 / 0.407**. Immediate and settled readbacks were home in this trial. |
+| AppKit global mouse-moved monitor | No callback observed | No callback observed; registration succeeded, but no positive control established delivery to the monitor. |
+| Display reconfiguration callback | No callback | No callback; moving the pointer did not reconfigure the displays. |
+| CVDisplayLink-paced main-thread check | **82.520 / 171.090** in the isolated probe; **5.378 / 0.155** and **1.137 / 0.356** in the two overlap flows | **74.452 / 215.590** |
+| 8 ms run-loop polling | **52.137 / 0.179** | **52.515 / 50.906** |
+
+The display link and 8 ms timer are sampling mechanisms, not warp notifications or deadlines. Both were late in this VM without screen capture as well. A forced move with the raw point on the virtual display reached the HID callback and restored Quartz in **1.761 / 0.291 ms** in the cursor-on run. The same move did not reach the HID restore branch within the no-capture control's observation window; its final sample still showed the virtual-display point. This is an inconclusive ingress result for that second control, not proof a hardware move would do the same.
+
+### Routing, hover, and visible cursor
+
+| Stroke | Human move, click, drag, wheel | Human tracking enter/exit | Cursor shapes matching geometric expectation |
+|---|---|---|---|
+| No client (baseline) | 7/7 callbacks, **0 pt** error | 0/0 | 4/7 |
+| Warp → click at the original virtual coordinates | 7/7, **0 pt** | 2/2 | 4/7 |
+| Warp → reread restored global cursor → click there | 7/7, **0 pt** | 1/1 | 4/7 |
+
+The expected shapes were I-beam over the first half of the view and hand over the second. AppKit reported I-beam during drag, up and scroll over the second half even in the baseline. The overlap also produced transient arrow samples during tracking exits. There was no evidence that restore improved the baseline cursor-rect behavior. An earlier run without the post-stroke drain also let a late wheel reach the HID tap after the next phase reset the human point and route to that reset point; this is a real phase/state race in the fixture, not counted as accurate delivery.
+
+In the explicit-coordinate flow, B received down and tracked up at the intended point while non-key and while the sampled global cursor was back at A. The second flow produced no proxy click: the simulated producer read back A's position after restore, and the tap correctly refused its out-of-bounds event. This distinguishes coordinate-carrying input from a client that rereads or implicitly relies on the current pointer. It does not establish which path stock Skydive uses.
+
+ScreenCaptureKit captured the physical display at 1600×1200, requesting **60 Hz**, with `showsCursor: true`. The patch containing the known human point changed reproducibly across a long warp-away/return and stayed equal to the cursor-absent image in the `showsCursor: false` control. In the earlier successful display-link warp probe, one cursor-absent frame was bracketed by cursor-present frames **16.7 ms** on either side. That is a captured disappearance even with rapid restore, not a measurement of its exact optical duration. The final cursor-on run emitted 192 complete frames with a **33.3 ms** median presentation interval; complete frames were not reliably delivered at 60 Hz. Some intervals around overlap had no usable cursor sample, so no claim of invisible restore or exact scanout duration is supported. [Evidence](evidence/human-priority-cursor.jsonl) includes tap, app, and capture records (main capture frames are subsampled; full logs are VM-local).
+
+### Layer boundary
+
+- **Per event:** The fixture received explicit window-local down, drag, up and scroll coordinates distinct from sampled Quartz position. Given a validated window route, AppKit view dispatch and nested tracking can consume those coordinates. This does not create a second pointer or a second held-button state.
+- **Global position and tracking:** A bare Quartz warp produced AppKit tracking transitions without passing through the tested mouse-moved taps. Extra enter/exit pairs survived restoration; delivering the intended click did not undo them. This establishes coupling to global cursor displacement in this fixture, not that every tracking rect or hover algorithm is implemented in WindowServer or ignores per-event location. AppKit cursor rectangles and reported global shape are a separate output; observing one does not establish target-local shape selection or CSS hover in another app.
+- **System UI:** Dock, menu-bar selection, and hot-corner triggering were not exercised here. Their precise server/client inputs and dwell rules remain unverified; fixture tracking exits alone are not evidence for a particular Dock or hot-corner implementation.
+
+Human-priority restoration can preserve coordinate-carrying proxy clicks in this fixture, but cannot promise uninterrupted hover, invisible warps, or compatibility with cursor-reading clients. The next useful comparison is an ingress that never moves the global pointer rather than racing the cursor update.

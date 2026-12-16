@@ -47,12 +47,29 @@ final class CursorView: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        guard CommandLine.arguments.contains("priority") else { return }
+        let half = bounds.divided(atDistance: bounds.width / 2, from: .minXEdge)
+        addCursorRect(half.slice, cursor: .iBeam)
+        addCursorRect(half.remainder, cursor: .pointingHand)
+    }
+
     private func report(_ kind: String, _ event: NSEvent) {
-        emit(["kind": kind, "local": xy(event.locationInWindow),
+        var row: [String: Any] = ["kind": kind, "local": xy(event.locationInWindow),
               "query": xy(NSEvent.mouseLocation),
               "global": xy(CGEvent(source: nil)?.location ?? .zero),
               "left": NSEvent.pressedMouseButtons & 1 != 0, "hovered": hovered,
-              "active": NSApp.isActive, "key": window?.isKeyWindow ?? false])
+              "active": NSApp.isActive, "key": window?.isKeyWindow ?? false]
+        if CommandLine.arguments.contains("priority") { row.merge(priorityFields()) { $1 } }
+        emit(row)
+    }
+
+    private func priorityFields() -> [String: Any] {
+        let image = NSCursor.currentSystem?.image.tiffRepresentation
+        let shapes: [(String, NSCursor)] = [("arrow", .arrow), ("ibeam", .iBeam), ("hand", .pointingHand)]
+        return ["t": clock_gettime_nsec_np(CLOCK_UPTIME_RAW),
+                "shape": shapes.first { $0.1.image.tiffRepresentation == image }?.0 ?? "unknown"]
     }
 
     override func mouseEntered(with event: NSEvent) { hovered = true; report("enter", event) }
