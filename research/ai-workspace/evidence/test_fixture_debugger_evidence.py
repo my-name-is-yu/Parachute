@@ -4,6 +4,41 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_transient_binding_distinguishes_preference_writes_from_window_placement(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "transient-space-binding.jsonl").read_text().splitlines()]
+        self.assertEqual(len(rows), 15)
+        for row in rows:
+            self.assertTrue(row["restored"])
+            self.assertTrue(row["dockUnchanged"])
+            self.assertGreater(row["completeFramesAtAI"], 0)
+            self.assertGreater(row["ai"]["sinceBindMs"], row["bindToDispatchMs"])
+            if row["app"] == "Google Chrome":
+                self.assertIn("compositionend", [r["kind"] for r in row["aiEarly"]])
+                self.assertEqual(row["aiReturn"], [])
+                self.assertIn(row["seed"], [r["id"] for r in row["existingSpaceChangesBeforeAI"]])
+            else:
+                self.assertEqual(row["aiEarly"], [])
+                self.assertEqual([r["marked"] for r in row["aiReturn"]], ["か"])
+
+        ui = [r for r in rows if r["latencyReference"] == "Dock selection"]
+        self.assertCountEqual([r["app"] for r in ui], ["Safari", "Safari", "TextEdit", "TextEdit", "Google Chrome"])
+        self.assertEqual(sum(bool(r["existingSpaceChangesBeforeAI"]) for r in ui), 4)
+        for row in ui:
+            for birth in (row["ai"], row["human"], row["afterUnbind"]["ai"], row["activation"]["ai"]):
+                self.assertEqual(birth["spaces"], [90])
+            self.assertEqual(row["boundBeforeUnbind"]["seed"]["spaces"], row["afterUnbind"]["seed"]["spaces"])
+            if row["activation"]["route"] == "cmd-tab":
+                self.assertEqual(row["unbound-control"]["spaces"], [90] if row["app"] == "Safari" else [1])
+
+        direct = [r for r in rows if r["latencyReference"] == "CFPreferences synchronize"]
+        self.assertEqual(len(direct), 9)
+        self.assertEqual(sum(r["ai"]["spaces"] == [90] for r in direct), 3)
+        self.assertTrue(all(r["settings"].get("com.apple.textedit") for r in direct))
+        control, = [r for r in rows if r["latencyReference"] == "no write"]
+        self.assertIsNone(control["settings"])
+        self.assertEqual(control["ai"]["spaces"], [1])
+
     def test_dock_assignment_distinguishes_new_birth_from_background_reuse(self):
         rows = [json.loads(line) for line in Path(__file__).with_name(
             "cross-app-dock-and-background-birth.jsonl").read_text().splitlines()]
