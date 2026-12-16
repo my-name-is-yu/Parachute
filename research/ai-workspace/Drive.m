@@ -121,7 +121,7 @@ static void Event(void *sky, CGEventRef e, pid_t pid, CGWindowID wid, int mode, 
             CGEventSetIntegerValueField(e, kCGMouseEventButtonNumber, kCGMouseButtonLeft);
             CGEventSetIntegerValueField(e, kCGMouseEventSubtype, kCGEventMouseSubtypeDefault);
             const CGEventFlags observedSessionTapFlags = 0x20000000;
-            CGEventSetFlags(e, observedSessionTapFlags);
+            CGEventSetFlags(e, observedSessionTapFlags | (CGEventGetFlags(e) & kCGEventFlagMaskCommand));
             printf("{\"type\":%u,\"number\":%lld,\"clickState\":%lld,\"pressure\":%.1f,"
                    "\"button\":%lld,\"dx\":%lld,\"dy\":%lld,\"instant\":%lld,\"subtype\":%lld,"
                    "\"window\":%lld,\"handlingWindow\":%lld,\"flags\":%llu,"
@@ -176,6 +176,7 @@ int main(int argc, const char **argv) {
         BOOL fixture = argc == 10 && [@"Parachute Takeover B" isEqual:@(argv[6])];
         NSString *focusVariant = mode == 7 && fixture && [op isEqual:@"same-focus-probe"] ? @(argv[9]) : @"";
         BOOL focusProbe = focusVariant.length > 0;
+        BOOL commandDrag = [focusVariant isEqual:@"command-down-drag"];
         BOOL sameDrag = mode == 7 && fixture && [op isEqual:@"same-window-drag"];
         BOOL sameText = fixture && [op isEqual:@"same-window-unicode"] && (mode == 1 || mode == 2);
         BOOL sameScroll = mode == 7 && argc == 10 && [op isEqual:@"same-window-scroll"] &&
@@ -185,7 +186,7 @@ int main(int argc, const char **argv) {
         BOOL directDrag = fixture && mode == 8 &&
             [@[@"drag-record",@"drag-record-hid",@"drag-record-session",@"drag-record-tag"] containsObject:op];
         NSString *recordVariant = directDrag ? op : @"";
-        BOOL compareDragFields = (fixture && [op isEqual:@"drag-fields"] && mode == 7) || directDrag || sameDrag;
+        BOOL compareDragFields = (fixture && [op isEqual:@"drag-fields"] && mode == 7) || directDrag || sameDrag || commandDrag;
         if (sameText) op = @"unicode";
         if (sameScroll) op = @"scroll";
         if (sameClick) op = @"click";
@@ -216,7 +217,12 @@ int main(int argc, const char **argv) {
         BOOL focusOnly = [focusVariant isEqual:@"record-only"];
         BOOL omitFocus = [focusVariant isEqual:@"no-record"] || [focusVariant isEqual:@"command-no-record"];
         BOOL commandClick = [focusVariant isEqual:@"command"] || [focusVariant isEqual:@"command-no-record"];
-        if (focusProbe && !focusOnly && !omitFocus && !commandClick && ![focusVariant isEqual:@"record"]) {
+        BOOL commandHID = [focusVariant isEqual:@"command-down-hid"];
+        BOOL commandSession = [focusVariant isEqual:@"command-down-session"];
+        BOOL commandDown = commandDrag || commandHID || commandSession || [focusVariant isEqual:@"command-down"];
+        BOOL commandChange = [focusVariant isEqual:@"command-change"];
+        BOOL modifierProbe = commandDown || commandChange;
+        if (focusProbe && !focusOnly && !omitFocus && !commandClick && !modifierProbe && ![focusVariant isEqual:@"record"]) {
             char tail;
             if (sscanf(argv[9],"alternate:%u%c",&focusWindow,&tail) != 1 || focusWindow == wid ||
                 (CGRectIsNull(Target(pid,focusWindow,@"Parachute Takeover A")) &&
@@ -256,6 +262,10 @@ int main(int argc, const char **argv) {
         } else if ([op isEqual:@"combo"] && argc==10) {
             if (!ParseCombo(@(argv[9]),keys,&flags)) return 2;
             count=1;
+        } else if (commandDrag) {
+            dx=100;
+            dy=10;
+            if (!CGRectContainsPoint((CGRect){CGPointZero,box.size},CGPointMake(local.x+dx,local.y+dy))) return 3;
         } else if ([op isEqual:@"drag"] && argc==10 && !sameMouse) {
             char tail;
             if (sscanf(argv[9],"%lf,%lf%c",&dx,&dy,&tail)!=2 || !isfinite(dx) || !isfinite(dy)) return 2;
@@ -293,9 +303,9 @@ int main(int argc, const char **argv) {
             count = 1;
         }
         if (!count && ![@[@"click", @"field", @"double", @"right", @"drag", @"scroll"] containsObject:op]) return 2;
-        CGEventSourceStateID sourceID = ([variant isEqual:@"hid-source"] || [recordVariant isEqual:@"drag-record-hid"])
+        CGEventSourceStateID sourceID = (commandHID || [variant isEqual:@"hid-source"] || [recordVariant isEqual:@"drag-record-hid"])
             ? kCGEventSourceStateHIDSystemState :
-            ([variant isEqual:@"session-source"] || [recordVariant isEqual:@"drag-record-session"])
+            (commandSession || [variant isEqual:@"session-source"] || [recordVariant isEqual:@"drag-record-session"])
             ? kCGEventSourceStateCombinedSessionState : kCGEventSourceStatePrivate;
         CGEventSourceRef source = CGEventSourceCreate(sourceID);
         if (!source) return 4;
@@ -314,6 +324,20 @@ int main(int argc, const char **argv) {
             usleep(50000);
         }
         int64_t group = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) % 1000000000;
+        CGPoint origin = CGPointMake(box.origin.x + local.x, box.origin.y + local.y);
+        CGEventRef modifier = commandChange ? CGEventCreateKeyboardEvent(source,kVK_Command,true) : NULL;
+        if (commandChange && !modifier) { CFRelease(source); dlclose(sky); return 4; }
+        if (modifier) {
+            CGEventSetType(modifier,kCGEventFlagsChanged);
+            CGEventSetLocation(modifier,origin);
+            CGEventSetFlags(modifier,kCGEventFlagMaskCommand);
+            Event(sky,modifier,pid,wid,(int)mode,local,3,0,group,NO);
+            usleep(50000);
+        }
+        if (modifierProbe) printf("{\"sourceStateID\":%d,\"appKitCommandBeforeDown\":%s,\"hidCommandBeforeDown\":%s,\"sessionCommandBeforeDown\":%s}\n",
+            sourceID, (NSEvent.modifierFlags & NSEventModifierFlagCommand) ? "true" : "false",
+            (CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & kCGEventFlagMaskCommand) ? "true" : "false",
+            (CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & kCGEventFlagMaskCommand) ? "true" : "false");
         BOOL phasedWheel = [variant isEqual:@"wheel-phase"];
         NSUInteger steps = count ? count * 2 : [op isEqual:@"double"] ? 5 : [op isEqual:@"drag"] ? 5 :
                            [op isEqual:@"scroll"] && !phasedWheel ? 2 : 3;
@@ -354,6 +378,7 @@ int main(int argc, const char **argv) {
                 e = CGEventCreateMouseEvent(source, type, global, right ? kCGMouseButtonRight : kCGMouseButtonLeft);
                 CGEventSetIntegerValueField(e, kCGMouseEventClickState, [op isEqual:@"double"] && i >= 3 ? 2 : 1);
                 if (commandClick) CGEventSetFlags(e, CGEventGetFlags(e) | kCGEventFlagMaskCommand);
+                if (modifierProbe) CGEventSetFlags(e, commandDown && i==1 ? kCGEventFlagMaskCommand : 0);
             }
             if (!e) { status = 4; break; }
             if ([variant isEqual:@"tablet"] || ([variant isEqual:@"enter-tablet"] && i>0))
@@ -385,6 +410,12 @@ int main(int argc, const char **argv) {
                 }
             }
             usleep(human && (i % 2) ? 63000 : 15000);
+        }
+        if (modifier) {
+            CGEventSetFlags(modifier,0);
+            CGEventSetTimestamp(modifier,clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+            Event(sky,modifier,pid,wid,(int)mode,local,3,0,group,NO);
+            CFRelease(modifier);
         }
         CFRelease(source);
         if (sky) dlclose(sky);

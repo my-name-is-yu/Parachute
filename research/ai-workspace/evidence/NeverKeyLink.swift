@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Foundation
 
@@ -39,9 +40,25 @@ let args = CommandLine.arguments
 let pointPress = args.count == 6 && args[2] == "fixture-point"
 let fixtureSubmit = args.count == 4 && args[2] == "fixture-submit"
 guard ((3...4).contains(args.count) || pointPress), let pid = Int32(args[1]), AXIsProcessTrusted() else { exit(2) }
+let relay = args[2].hasPrefix("relay-")
 let app = AXUIElementCreateApplication(pid)
-AXUIElementSetMessagingTimeout(app, 0.25)
+AXUIElementSetMessagingTimeout(app, relay ? 0.75 : 0.25)
 let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+if args.count == 3 && args[2] == "relay-windows" {
+    guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow") else { exit(27) }
+    let getID = unsafeBitCast(symbol, to: (@convention(c) (AXUIElement, UnsafeMutablePointer<UInt32>) -> Int32).self)
+    let matches = windows.compactMap { window -> [String: Any]? in
+        let title = string(window, kAXTitleAttribute)
+        guard ["Parachute Takeover ", "Parachute IME ", "Parachute Relay "].contains(where: { title.hasPrefix($0) }) else { return nil }
+        var id: UInt32 = 0
+        return getID(window, &id) == 0 ? ["title": title, "wid": id] : nil
+    }
+    let focus = ownedElement(app, kAXFocusedWindowAttribute, pid)
+    let front = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+    let report: [String: Any] = ["windows": matches, "focus": focus.map { string($0, kAXTitleAttribute) } ?? "", "front": front]
+    print(String(decoding: try JSONSerialization.data(withJSONObject: report), as: UTF8.self))
+    exit(0)
+}
 if ["fixture", "fixture-scroll"].contains(args[2]), args.count == 4, let wid = UInt32(args[3]),
    let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow") {
     let getID = unsafeBitCast(symbol, to: (@convention(c) (AXUIElement, UnsafeMutablePointer<UInt32>) -> Int32).self)
@@ -64,10 +81,86 @@ if (args.count == 4 || pointPress), let wid = UInt32(args[3]),
         return getID(candidate, &identifier) == 0 && identifier == wid
     }
 } else {
-    if pointPress || fixtureSubmit { exit(25) }
+    if pointPress || fixtureSubmit || relay { exit(25) }
     matchingWindow = windows.first { string($0, kAXTitleAttribute).hasPrefix("Parachute Takeover B") }
 }
 guard let window = matchingWindow else { exit(3) }
+if args.count == 4 && relay {
+    let rawTitle = string(window, kAXTitleAttribute)
+    let title = ["Parachute Relay A.txt", "Parachute Relay B.txt"].contains(rawTitle) ? String(rawTitle.dropLast(4)) : rawTitle
+    let human = ["Parachute IME A", "Parachute Takeover A", "Parachute Relay A"].contains(title)
+    let native = title == "Parachute Relay A" || title == "Parachute Relay B"
+    let fixture = title == "Parachute IME A" || title == "Parachute IME B"
+    guard human || ["Parachute IME B", "Parachute Relay B", "Parachute Takeover B"].contains(title) else { exit(27) }
+    let nodes = descendants(window, 14)
+    func labeled(_ node: AXUIElement, _ label: String) -> Bool {
+        [kAXTitleAttribute, kAXDescriptionAttribute, "AXHelp"].contains { string(node, $0) == label }
+    }
+    func part(_ node: AXUIElement?, _ key: String, _ type: AXValueType) -> [CGFloat]? {
+        guard let node, let value = attribute(node, key), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        let axValue = value as! AXValue
+        if type == .cgPoint {
+            var point = CGPoint.zero
+            return AXValueGetValue(axValue, type, &point) ? [point.x, point.y] : nil
+        }
+        var size = CGSize.zero
+        return AXValueGetValue(axValue, type, &size) ? [size.width, size.height] : nil
+    }
+    func geometry(_ node: AXUIElement?) -> [CGFloat] {
+        guard let p = part(node, kAXPositionAttribute, .cgPoint),
+              let s = part(node, kAXSizeAttribute, .cgSize) else { return [] }
+        return p + s
+    }
+    let editor = nodes.first {
+        let role = string($0, kAXRoleAttribute)
+        if native { return role == kAXTextAreaRole }
+        return role == kAXTextFieldRole && (fixture
+            ? string($0, kAXIdentifierAttribute) == "parachute-relay-editor" || labeled($0, "Fixture edit")
+            : labeled($0, human ? "Human draft" : "Fixture text"))
+    }
+    let button = native ? ownedElement(window, kAXCloseButtonAttribute, pid) : nodes.first {
+        string($0, kAXRoleAttribute) == kAXButtonRole && labeled($0, fixture ? "Fixture action" : "Fixture increment")
+    }
+    switch args[2] {
+    case "relay-state":
+        let active = ownedElement(app, kAXFocusedUIElementAttribute, pid)
+        let value = editor.map { string($0, kAXValueAttribute) }
+        var range = CFRange(location: 0, length: 0)
+        var marked = false
+        if let editor, let raw = attribute(editor, "AXMarkedRange"), CFGetTypeID(raw) == AXValueGetTypeID() {
+            marked = AXValueGetValue(raw as! AXValue, .cfRange, &range) && range.length > 0
+        }
+        let bar = nodes.first { string($0, kAXRoleAttribute) == kAXScrollBarRole &&
+            string($0, kAXOrientationAttribute) == kAXVerticalOrientationValue }
+        let data: [String: Any] = ["editor": geometry(editor), "button": geometry(button),
+            "scrollArea": geometry(nodes.first { string($0, kAXRoleAttribute) == kAXScrollAreaRole }),
+            "editorValue": value.map { ["", "k", "ka", "か", "にほんご比較"].contains($0) ? $0 : "<other>" } ?? "<missing>",
+            "recipient": active.map { string($0, kAXRoleAttribute) } ?? "",
+            "editorFocused": editor.map { node in active.map { CFEqual(node, $0) } ?? false } ?? false,
+            "marked": marked, "scroll": bar.flatMap { attribute($0, kAXValueAttribute) as? NSNumber } ?? -1]
+        print(String(decoding: try JSONSerialization.data(withJSONObject: data, options: [.sortedKeys]), as: UTF8.self))
+    case "relay-press":
+        guard !human, let button, geometry(button).count == 4 else { exit(28) }
+        let rect = geometry(button)
+        var hit: AXUIElement?
+        let status = AXUIElementCopyElementAtPosition(app, Float(rect[0] + rect[2]/2), Float(rect[1] + rect[3]/2), &hit)
+        guard status == .success, let hit, CFEqual(hit, button) else {
+            print("hit=\(status.rawValue) validated=false")
+            exit(25)
+        }
+        exit(action(hit, kAXPressAction) == .success ? 0 : 26)
+    case "relay-value", "relay-clear", "relay-reset":
+        let clear = args[2] == "relay-clear"
+        guard clear == human, let editor else { exit(28) }
+        let value = args[2] == "relay-value" ? "にほんご比較" : ""
+        let status = AXUIElementSetAttributeValue(editor, kAXValueAttribute as CFString, value as CFString)
+        let exact = string(editor, kAXValueAttribute) == value
+        print("status=\(status.rawValue) exact=\(exact)")
+        exit(status == .success && exact ? 0 : 24)
+    default: exit(2)
+    }
+    exit(0)
+}
 if pointPress {
     guard let x = Float(args[4]), let y = Float(args[5]), x.isFinite, y.isFinite,
           string(window, kAXTitleAttribute).hasPrefix("Parachute Takeover B") else { exit(25) }

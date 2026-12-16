@@ -132,9 +132,11 @@ private struct IMEView: View {
     let action: () -> Void
     @State private var text = ""
     @State private var color = Color.red
+    private var relayProbe: Bool { CommandLine.arguments.contains("--relay-probe") }
     var body: some View {
         VStack {
             TextField("Fixture edit", text: $text)
+                .accessibilityIdentifier("parachute-relay-editor")
                 .onChange(of: text) { _, value in emit("swiftui-edit", ["role": role, "value": value]) }
             Button("Fixture action") {
                 color = color == .red ? .blue : .red
@@ -145,6 +147,17 @@ private struct IMEView: View {
                 context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(color))
             }
             .gesture(DragGesture(minimumDistance: 0).onChanged { _ in emit("swiftui-canvas", ["role": role]) })
+            if relayProbe && role == "B" {
+                ScrollView {
+                    VStack {
+                        ForEach(0..<30) { row in Text("Synthetic row \(row)") }
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).minY } action: { y in
+                        emit("swiftui-scroll", ["role": role, "y": y])
+                    }
+                }
+                .frame(height: 100)
+            }
         }.padding()
     }
 }

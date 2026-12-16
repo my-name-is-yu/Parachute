@@ -8,7 +8,7 @@ app.whenReady().then(async () => {
   const windows = [];
   for (const role of variant === "background" ? ["B"] : ["B", "A"]) {
     const window = new BrowserWindow({ x: role === "A" ? 80 : 760, y: 140,
-      width: 640, height: 520, webPreferences: { sandbox: true } });
+      width: 640, height: 520, show: variant !== "relay", webPreferences: { sandbox: true } });
     windows.push(window);
     if (role === "B" && variant === "popup-pixel") {
       const x = Number(popupX);
@@ -23,6 +23,10 @@ app.whenReady().then(async () => {
       });
     }
     await window.loadURL(url + "?role=" + role);
+    if (variant === "relay") {
+      if (role === "B") window.showInactive();
+      else window.show();
+    }
   }
   console.log(JSON.stringify({kind: "renderers", pids: windows.map(w => w.webContents.getOSProcessId())}));
   app.setAccessibilitySupportEnabled(true);
