@@ -59,6 +59,16 @@ COMPARISON_MODES += tuple(f"compare-proxy-file-text-phase20-{route}-{gesture}-{a
                                              ("input-deferred", "after-overlap")))
 COMPARISON_MODES += ("compare-proxy-file-text-phase20-input-peer-solo",
                      "compare-proxy-file-text-phase20-input-peer-overlap")
+COMPARISON_MODES += tuple(f"compare-proxy-file-text-phase21-{arm}" for arm in (
+    "appkit-selection-human", "appkit-input-logical-selection-overlap",
+    "appkit-input-primed-selection-overlap", "appkit-input-primed-sameapp-selection-overlap",
+    "input-primed-selection-overlap", "input-deferred-logical-motion-selection-after-overlap",
+    "input-virtual-dest-solo", "input-virtual-dest-primed-selection-overlap",
+))
+COMPARISON_MODES += tuple(f"compare-proxy-file-finder-phase21-{arm}" for arm in (
+    "native", "promise-native", "foreground-native",
+    "input-solo", "input-overlap", "promise-input-solo", "promise-input-overlap",
+))
 EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "sky-hover-dual",
                "cdp-dual", "alternative-dual", "alternative-hover", "alternative-handover", "alternative-hover-handover",
                "sky-logical", "sky-logical-hover", "sky-dnd", "sky-dnd-sequence", "sky-dnd-after-native-start", "sky-dnd-proxy",
@@ -411,7 +421,8 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
             if proxy_file:
                 payload = Path(profile) / (f"ParachuteFile-{Path(profile).name}.txt"
                                            if file_destination == "finder" else "ParachuteFile.txt")
-                payload.write_text("Parachute synthetic file token")
+                payload.write_text(f"Parachute synthetic file token {Path(profile).name}" if
+                                   mode.startswith("compare-proxy-file-finder-phase21-") else "Parachute synthetic file token")
                 if file_destination == "finder":
                     receive = Path(profile) / f"Parachute Receive {Path(profile).name}"
                     receive.mkdir()
@@ -711,7 +722,7 @@ def main():
                         "-framework", "AppKit", "-framework", "ApplicationServices", "-o",
                         str(WORK / "chrome-lab.dylib")], check=True)
         subprocess.run(["codesign", "-f", "-s", "-", str(WORK / "chrome-lab.dylib")], check=True)
-    probe_frameworks = ["AppKit", "Carbon", "ScreenCaptureKit", "CoreMedia", "CoreVideo"]
+    probe_frameworks = ["AppKit", "Carbon", "CoreServices", "ScreenCaptureKit", "CoreMedia", "CoreVideo"]
     probe_flags = []
     if any(mode.startswith("compare-proxy-file-") and "-input-" in mode for mode in args.modes):
         sdk = subprocess.check_output(["xcrun", "--show-sdk-path"], text=True).strip()

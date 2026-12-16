@@ -433,6 +433,56 @@ python3 -B run.py --runs 3 --modes compare-proxy-file-finder-native \
   compare-proxy-file-finder-input-solo compare-proxy-file-finder-input-overlap --output .work/phase20-repro/finder.jsonl
 ```
 
+## Phase 21 — Chrome mouse-down and Finder writes
+
+The native human stream was tagged as in Phase 20. A separate, owned AppKit process had a normal frontmost window with a registered file-drop view; it recorded dequeue by `nextEventMatchingMask:`, AppKit dispatch by `sendEvent:`, and delivery to `mouseDown:` / `mouseDragged:` / `mouseUp:`. We independently recorded PID taps and AppKit diagnostics from unmodified Chrome. The owned receiver was tested both as a non-destination (B dragged to TextEdit) and as the OS drop destination itself. The peer measures native event delivery, not Chrome selection semantics.
+
+### The press reaches stock Chrome's AppKit window path
+
+When B had already fed a forged drag and was aimed at TextEdit, Chrome's PID tap recorded the native down, all nine drags and up **3/3**. In those same trials Chrome's own `com.apple.AppKit:Menu_Tracking` logged `Menubar mouse down`, and `com.apple.AppKit:Window` logged `Resize tracking: mouse location (211.000000, 333.000000) inside inner: YES, inside outer: YES`. The latter is the window-local equivalent of the posted global point (421,687) and occurred **1.9–5.8 ms** after the down. No initial mouse-down or matching drag/up reached the DOM (**0/11** in each run, versus **11/11** and exact selection **3/3** solo). The WindowServer predicate yielded no additional event-level routing evidence.
+
+| Owned AppKit receiver; three trials per row | Initial down at dequeue → dispatch → view | Human drag events delivered to view (of 9) | Exact AI OS drop |
+|---|---:|---:|---:|
+| Human alone | 3/3 | 7/8/8 | — |
+| AI local hold; no session | 3/3 | 8/8/9 | — |
+| Established AI OS drag to TextEdit | 3/3 | 8/8/9 | 1/3 |
+| Established AI OS drag targeting this receiver | 3/3 | 8/8/9 | 3/3 |
+
+The owned receiver also got the mouse-up in all twelve trials. Thus neither misrouting before the Chrome PID tap nor a universal AppKit rule that suppresses the native down explains the result. The first demonstrated divergence is **after AppKit's window mouse-down processing inside stock Chrome and before DOM `mousedown`**. The experiment does not identify the exact Chrome view, browser-to-renderer forwarding branch, or a Chrome-specific AppKit filter inside that interval.
+
+### Continuous display separation and deferred promotion
+
+With both AI source and stock TextEdit destination on the virtual display, AI path insertion was **3/3** solo and **2/3** with A pressing on the physical display after B's session had started. Chrome still delivered **0/11** native phases and **0/3** exact selections. Moving the destination off the human display did not solve the initial-press loss.
+
+On the same-display stock Chrome overlaps, AI path insertion was **2/3**. Human follow-up clicks succeeded **3/3** solo, **2/3** in each of the primed Chrome arms, and **0/3** in the deferred arm. The AI follow-up click in the owned proxy was dispatched and handled in **2/3** same-display primed runs, **3/3** separate-display primed runs, and **0/3** deferred runs. This does not measure a second native drop.
+
+**Workaround, not continuous OS overlap:** The deferred arm delivered **13/13** logical drag waypoints to the owned proxy in each trial before promoting to an OS drag after A's release. Chrome retained **11/11** phases and exact selection **3/3**. Subsequent OS insertion was **0/3**; those three sessions did not report completion by readback. The local motion is not an OS destination trajectory, and the promotion restarts the OS path. No supported CoreDrag pause/resume route was tested.
+
+### Finder native baseline did not pass
+
+The first run completed one plain file-URL native trial and one file-promise native trial, both with an AXList hit in the intended Finder window and a source copy callback, but neither wrote the expected file. Finder never called the promise write handler in the completed promise trial. The second plain trial stalled, the runner raised `_queue.Empty`, and recovery exited 0; the remaining trials did not run.
+
+To test whether a background Finder window was the problem, the next arm made Finder frontmost before starting the drag. All three trials verified the front PID and intended AXList, completed with a source copy callback, and restored normally. Exact copies were still **0/3**. In all five completed native trials the source remained readable and the intended destination contained only the pre-existing marker. The home-directory FSEvents stream started but found **zero** matching paths, including renamed duplicates, and emitted no gap markers. This does not prove there was no write: the trace had no positive write control, and locations outside the watched home directory are unobserved. The data do show that foregrounding Finder alone does not fix the baseline. The no-warp Finder cells were not run.
+
+### Reproduction
+
+```sh
+mkdir -p .work/phase21-repro
+python3 -B run.py --runs 3 --modes \
+  compare-proxy-file-text-phase21-appkit-selection-human compare-proxy-file-text-phase21-appkit-input-logical-selection-overlap \
+  compare-proxy-file-text-phase21-appkit-input-primed-selection-overlap compare-proxy-file-text-phase21-appkit-input-primed-sameapp-selection-overlap \
+  compare-proxy-file-text-phase20-solo-selection-human compare-proxy-file-text-phase21-input-primed-selection-overlap \
+  compare-proxy-file-text-phase21-input-deferred-logical-motion-selection-after-overlap \
+  compare-proxy-file-text-phase21-input-virtual-dest-solo compare-proxy-file-text-phase21-input-virtual-dest-primed-selection-overlap \
+  --output .work/phase21-repro/gesture.jsonl
+python3 -B run.py --runs 3 --modes compare-proxy-file-finder-phase21-native \
+  compare-proxy-file-finder-phase21-promise-native --output .work/phase21-repro/finder-native.jsonl
+python3 -B run.py --runs 3 --modes compare-proxy-file-finder-phase21-foreground-native \
+  --output .work/phase21-repro/foreground-native.jsonl
+```
+
+In another terminal, the passive diagnostic stream was `/usr/bin/log stream --style compact --level debug --predicate '(process == "WindowServer" OR process == "Google Chrome" OR process == "probe") AND (subsystem CONTAINS[c] "AppKit" OR eventMessage CONTAINS[c] "drag" OR eventMessage CONTAINS[c] "mouseDown")'`. Correlate by input PID, the wall-clock anchor on `comparison-begin`, and the first native press coordinate. Finder FSEvents watch the user home for the unique synthetic filename stem (including duplicate-name variants); only matching paths and stream-gap flags are logged. `fs_usage` required root on this VM and was not used.
+
 ## Still open
 
 - Finder's in-app drag events, TextEdit's incoming-drop callbacks, TextEdit hover, selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. Native thumb tests and Chrome's explicit DOM pointer capture are distinct tests, not proof of arbitrary OS capture.
