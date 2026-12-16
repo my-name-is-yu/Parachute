@@ -1,5 +1,6 @@
 #import "Intent.h"
 #import "CDP.h"
+#import "CDPWebSocket.h"
 
 @implementation RelayIntent
 @end
@@ -215,7 +216,7 @@ static BOOL TextIndex(id item, NSPoint point, CFIndex *index) {
 @property(nonatomic, weak) Node *axTextFocus;
 @property(nonatomic) NSTimeInterval axTextChecked;
 @property(nonatomic, strong) id<RelayExecutor> executor;
-@property(nonatomic, strong) CDPRelay *cdp;
+@property(nonatomic, strong) id<CDPVideoRelay> cdp;
 @property(nonatomic) BOOL traceIntents;
 @property(nonatomic) BOOL editIntents;
 @property(nonatomic, copy) NSString *relayClipboard;

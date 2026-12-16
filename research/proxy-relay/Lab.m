@@ -466,8 +466,20 @@ int main(int argc, const char **argv) {
         }
         NSArray *flags = genericLaunch ? [args subarrayWithRange:NSMakeRange(3, args.count - 3)] : @[];
         NSString *pairingFile = nil;
+        NSString *cdpPortFile = nil, *cdpTargetURL = nil;
         CGDirectDisplayID reuseDisplay = 0;
         for (NSString *flag in flags) {
+            if ([flag hasPrefix:@"--cdp-port-file="]) {
+                if (cdpPortFile) return 2;
+                cdpPortFile = [flag substringFromIndex:@"--cdp-port-file=".length];
+                if (!cdpPortFile.isAbsolutePath) return 2;
+                continue;
+            }
+            if ([flag hasPrefix:@"--cdp-target-url="]) {
+                if (cdpTargetURL) return 2;
+                cdpTargetURL = [flag substringFromIndex:@"--cdp-target-url=".length];
+                continue;
+            }
             if ([flag hasPrefix:@"--cdp-pairing="]) {
                 if (pairingFile) return 2;
                 pairingFile = [flag substringFromIndex:@"--cdp-pairing=".length];
@@ -485,13 +497,19 @@ int main(int argc, const char **argv) {
             if (![@[@"--physical", @"--read-only", @"--extra", @"--native-input", @"--hit-only", @"--chrome-gestures", @"--selection-drag",
                     @"--chrome-ax-manual", @"--chrome-ax-enhanced", @"--chrome-zero-height-scroll",
                     @"--key-diagnostics", @"--video-freshness", @"--restore-cursor", @"--ax-text-proxy",
-                    @"--intent-trace", @"--edit-intents", @"--chrome-cdp", @"--tap-redelivery",
+                    @"--intent-trace", @"--edit-intents", @"--chrome-cdp", @"--chrome-cdp-ws", @"--cdp-ws-test-link",
+                    @"--tap-redelivery",
                     @"--agent-cursor-warp", @"--agent-cursor-warp-hid"] containsObject:flag]) return 2;
         }
         BOOL chromeCDP = [flags containsObject:@"--chrome-cdp"];
-        if (chromeCDP != (pairingFile != nil) || (chromeCDP && [flags containsObject:@"--ax-text-proxy"])) return 2;
-        CDPRelay *cdp = chromeCDP ? [[CDPRelay alloc] initWithPairing:pairingFile] : nil;
-        if (chromeCDP && !cdp) return 2;
+        BOOL chromeWS = [flags containsObject:@"--chrome-cdp-ws"];
+        BOOL wsTestLink = [flags containsObject:@"--cdp-ws-test-link"];
+        if (chromeCDP != (pairingFile != nil) || chromeWS != (cdpPortFile != nil) || chromeWS != (cdpTargetURL != nil) ||
+            (wsTestLink && !chromeWS) || (chromeCDP && chromeWS) ||
+            ((chromeCDP || chromeWS) && [flags containsObject:@"--ax-text-proxy"])) return 2;
+        id<CDPVideoRelay> cdp = chromeCDP ? [[CDPRelay alloc] initWithPairing:pairingFile] :
+            chromeWS ? [[CDPWebSocketRelay alloc] initWithPortFile:cdpPortFile targetURL:cdpTargetURL testLink:wsTestLink] : nil;
+        if ((chromeCDP || chromeWS) && (!cdp || !origin)) return 2;
         if (reuseDisplay && [flags containsObject:@"--physical"]) return 2;
         if ([flags containsObject:@"--chrome-ax-manual"] && [flags containsObject:@"--chrome-ax-enhanced"]) return 2;
         NSString *kind = genericLaunch ? @"generic" : standalone ? @"pixels-bridge" : args[5];

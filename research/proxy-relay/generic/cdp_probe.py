@@ -25,7 +25,7 @@ class Handler(lab.Handler):
         self.wfile.write(b"go" if self.server.events.with_name("trigger").exists() else b"wait")
 
 
-def trial(out, manual, workflow, browser):
+def trial(out, manual, workflow, browser, websocket=False, test_link=False):
     out.mkdir()
     profile = out.resolve() / "profile"
     flags = ["--no-first-run", "--no-default-browser-check", f"--user-data-dir={profile}",
@@ -34,7 +34,7 @@ def trial(out, manual, workflow, browser):
     lab.Handler = Handler
     if not workflow:
         lab.HTML = lab.HTML.replace(b'<meta charset="utf-8">', b'<meta charset="utf-8"><meta name="parachute-cdp-fixture">', 1)
-    elif not manual:
+    elif not manual and not websocket:
         lab.HTML = lab.HTML.replace(b'<meta charset="utf-8">', b'<meta charset="utf-8"><meta name="parachute-cdp-live-test">', 1)
     fixture = b"""
 if (role === "B") {
@@ -54,6 +54,19 @@ if (role === "B") {
     if workflow:
         name = "cdp-controls-fixture.js" if workflow == "controls" else "task-fixture.js"
         fixture = (extension.parent / name).read_bytes().replace(b"TASK_NAME", json.dumps(workflow).encode())
+        if test_link:
+            fixture = fixture.replace(b'control.href = "#item-7"', b'control.href = "?role=C"')
+            fixture = fixture.replace(b'control.addEventListener("click", proceed)',
+                                      b'control.addEventListener("auxclick", proceed)')
+        if websocket:
+            fixture += b"""
+if (role === "A") {
+  const idle = document.createElement("button");
+  idle.textContent = "Focus here for idle approval";
+  idle.style = "position:fixed;left:20px;top:140px";
+  main.append(idle);
+}
+"""
         fixture += b"""
 const viewportProbe = () => fetch("/trial/event", {method: "POST", keepalive: true,
   body: JSON.stringify({role, kind: "viewport", height: innerHeight, visualHeight: visualViewport.height,
@@ -76,9 +89,9 @@ addEventListener("resize", viewportProbe);
     try:
         with ExitStack() as stack:
             url = stack.enter_context(lab.pages(out))
-            pairing = start_bridge(out, stack) if workflow else None
+            pairing = start_bridge(out, stack) if workflow and not websocket else None
             installed = extension
-            if workflow and not manual:
+            if workflow and not manual and not websocket:
                 installed = out.resolve() / "extension"
                 shutil.copytree(extension, installed)
                 config = {"fixtureURL": f"{url}?role=B", "bridge": json.loads(pairing.read_text())}
@@ -87,8 +100,9 @@ addEventListener("resize", viewportProbe);
                 worker = installed / "worker.js"
                 worker.write_text('importScripts("test-config.js", "test-pair.js");\n' + worker.read_text())
                 shutil.copyfile(extension.parent / "cdp_test_pair.js", installed / "test-pair.js")
-            chrome = stack.enter_context(lab.child(out / "chrome.log", browser, *flags,
-                *(["chrome://extensions"] if manual else [f"--load-extension={installed}", f"{url}?role=B"])))
+            start = [f"{url}?role=B"] if websocket else (
+                ["chrome://extensions"] if manual else [f"--load-extension={installed}", f"{url}?role=B"])
+            chrome = stack.enter_context(lab.child(out / "chrome.log", browser, *flags, *start))
             if manual:
                 print(f"Load unpacked {extension} at chrome://extensions in this disposable Chrome, then open {url}?role=B.",
                       flush=True)
@@ -107,7 +121,15 @@ addEventListener("resize", viewportProbe);
             if not any(row.get("occluded") for row in lab.rows(out / "covered.log")):
                 raise RuntimeError("B was not fully covered")
             if workflow:
-                return live_trial(out, chrome.pid, workflow, invoke, rows, pairing, manual)
+                ws_args = None
+                if websocket:
+                    port_file = profile / "DevToolsActivePort"
+                    print("Enable remote debugging in chrome://inspect/#remote-debugging, then close the settings tab.", flush=True)
+                    wait_until(lambda: port_file.exists() and (out / "operator-ready").exists(), "debugging setup")
+                    ws_args = [f"--cdp-port-file={port_file}", f"--cdp-target-url={url}?role=B"]
+                    if test_link:
+                        ws_args.append("--cdp-ws-test-link")
+                return live_trial(out, chrome.pid, workflow, invoke, rows, pairing, manual, ws_args)
             invoke("ime-before", lab.BIN, "ime-state")
             previous = lab.rows(out / "ime-before.log")[-1]
             with ExitStack() as stack:
@@ -161,13 +183,23 @@ def start_bridge(out, stack):
     return pairing
 
 
-def live_trial(out, pid, workflow, invoke, rows, pairing, manual):
+def wait_until(predicate, description, timeout=120):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(.1)
+    raise RuntimeError(f"Timed out waiting for {description}")
+
+
+def live_trial(out, pid, workflow, invoke, rows, pairing, manual, ws_args=None):
     invoke("identify", lab.BIN, "identify", pid)
     identity = lab.rows(out / "identify.log")[-1]
     target = identity["b"]
     with ExitStack() as stack:
+        flags = ["--chrome-cdp-ws", *ws_args] if ws_args else ["--chrome-cdp", f"--cdp-pairing={pairing}"]
         stack.enter_context(lab.child(out / "relay.log", relay_bin, "generic", str(target), "--physical",
-                                       "--chrome-cdp", f"--cdp-pairing={pairing}", "--intent-trace"))
+                                       *flags, "--intent-trace"))
         ready = lab.wait_for(out / "relay.log", lambda row: row["kind"] == "lab-ready")
         if manual:
             print(f"In B, open the extension toolbar popup and choose its pairing file {pairing}.", flush=True)
@@ -178,41 +210,67 @@ def live_trial(out, pid, workflow, invoke, rows, pairing, manual):
         stack.callback(invoke, "ime-restore", lab.BIN, "ime-restore", previous["current"],
                        *("enabled" if previous[key] else "disabled" for key in ("parentEnabled", "paletteEnabled")))
         invoke("ime-select", lab.BIN, "ime-select", pid)
+        if ws_args:
+            logs = lambda: lab.rows(out / "relay.log")
+            invoke("refocus", relay_bin, "refocus", pid)
+            time.sleep(.5)
+            invoke("setup-compose", lab.BIN, "ime-key", pid, "compose")
+            setup_marked = lab.wait_for(out / "page.jsonl", lambda row: row.get("inputType") == "insertCompositionText"
+                                       and row["role"] == "A" and row["human"] == "か")
+            time.sleep(6)
+            if (any(r["kind"] in ("cdp-ws-awaiting-approval", "cdp-ws-attached") for r in logs()) or
+                    any(r["role"] == "A" and r["kind"] == "compositionend" and r["received"] >= setup_marked["received"]
+                        for r in rows())):
+                raise RuntimeError("Approval did not wait for marked input")
+            invoke("setup-confirm", lab.BIN, "ime-key", pid, "confirm")
+            print("Focus the idle button in A, wait for Chrome's prompt and approve explicitly. Close the bar, "
+                  "then focus and clear the draft in A before creating operator-dismissed.", flush=True)
+            wait_until(lambda: any(r["kind"] == "cdp-proxy-frame" for r in logs()), "approved proxy frame")
+            wait_until(lambda: (out / "operator-dismissed").exists(), "manual bar dismissal")
+            invoke("refocus", relay_bin, "refocus", pid)
         invoke("compose", lab.BIN, "ime-key", pid, "compose")
+        started = lab.rows(out / "compose.log")[0]["t"]
         try:
             marked = lab.wait_for(out / "page.jsonl", lambda row: row.get("inputType") == "insertCompositionText"
-                                  and row["role"] == "A" and row["human"] == "か")
+                                  and row["role"] == "A" and row["received"] >= started and row["human"] == "か")
         except RuntimeError:
             marked = None
         stack.enter_context(lab.child(out / "watch.log", relay_bin, "watch", str(pid), str(ready["pid"]), "Parachute Takeover A"))
         baseline = lab.wait_for(out / "watch.log", lambda row: row["kind"] == "watch" and row["aFocused"])
-        if not manual:
+        if not manual and not ws_args:
             capture_windows(out, identity, "before")
             (out / "trigger").touch()
             wait_for_frame(out, identity, manual)
         capture_window(out, ready["wid"], "proxy-before")
         status = lab.invoke(out / "sender.log", relay_bin.parents[3] / "discover", "Parachute Relay Research",
                             "Parachute Video Proxy", "--pixels-metrics", "pid", str(target),
-                            {"catalog": "0", "travel": "1", "controls": "controls"}[workflow], timeout=18)
+                            {"catalog": "catalog-link" if ws_args and "--cdp-ws-test-link" in ws_args else "0",
+                             "travel": "1", "controls": "controls"}[workflow], timeout=18)
         capture_window(out, ready["wid"], "proxy-after")
         samples = [row for row in lab.rows(out / "watch.log") if row["kind"] == "watch"]
         if marked:
-            invoke("confirm", lab.BIN, "ime-key", pid, "confirm")
+            lab.invoke(out / "confirm.log", lab.BIN, "ime-key", str(pid), "confirm", timeout=8)
             time.sleep(.2)
-        confirms = lab.rows(out / "confirm.log")
+        confirms = [r for r in lab.rows(out / "confirm.log") if r["kind"] == "ime-key"]
         commits = [row for row in rows() if row["role"] == "A" and row["kind"] == "compositionend"
                    and marked and row["received"] >= marked["received"]]
-        source = [r for r in lab.rows(out / "bridge.log") if r["stage"] in ("cdp-frame", "cdp-screenshot")]
-        proxy = [r for r in lab.rows(out / "relay.log") if r["kind"] == "cdp-proxy-frame"]
+        relay_rows = lab.rows(out / "relay.log")
+        source = ([r for r in relay_rows if r["kind"] in ("cdp-frame", "cdp-screenshot")] if ws_args else
+                  [r for r in lab.rows(out / "bridge.log") if r["stage"] in ("cdp-frame", "cdp-screenshot")])
+        proxy = [r for r in relay_rows if r["kind"] == "cdp-proxy-frame"]
         captures = lab.rows(out / "sender.log")
         effects = [row for row in rows() if row["kind"] == "count" and row["role"] == "B"]
         verification = verify_live(source, proxy, captures, effects)
         (out / "stages.json").write_text(json.dumps(verification, indent=2) + "\n")
         result = dict(status=status, effects=len(effects), ready=sum(row["status"] == "ready" for row in verification),
-                      imePrepared=bool(marked), imePreserved=(len(commits) == 1 and
+                      imePrepared=bool(marked), imePreserved=(bool(confirms) and len(commits) == 1 and
                           commits[0]["received"] >= confirms[-1]["t"]) if marked else None,
                       sampledChanges={k: any(row[k] != baseline[k] for row in samples) for k in
                                       ("front", "focusedWindow", "aFocused", "x", "y", "z")})
+        if ws_args:
+            result.update(setupImeDeferred=True,
+                          setupDeferrals=[r["reason"] for r in relay_rows if r["kind"] == "cdp-ws-deferred"],
+                          newTab=[r for r in relay_rows if r["kind"] == "cdp-ws-new-tab"])
         print(json.dumps(result), flush=True)
         (out / "result.json").write_text(json.dumps(result) + "\n")
 
@@ -279,11 +337,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
     parser.add_argument("--manual-extension", action="store_true")
+    parser.add_argument("--chrome-cdp-ws", action="store_true")
+    parser.add_argument("--cdp-ws-test-link", action="store_true")
     parser.add_argument("--browser", type=Path, default=lab.CHROME)
     parser.add_argument("--workflow", choices=("catalog", "travel", "controls"))
     args = parser.parse_args()
-    if args.workflow and not args.manual_extension and args.browser == lab.CHROME:
+    if args.chrome_cdp_ws and (not args.workflow or args.manual_extension):
+        parser.error("--chrome-cdp-ws requires --workflow and cannot load an extension")
+    if args.cdp_ws_test_link and (not args.chrome_cdp_ws or args.workflow != "catalog"):
+        parser.error("--cdp-ws-test-link requires --chrome-cdp-ws --workflow catalog")
+    if args.workflow and not args.manual_extension and not args.chrome_cdp_ws and args.browser == lab.CHROME:
         parser.error("automatic extension loading requires --browser pointing to Chrome for Testing")
     if args.browser != lab.CHROME:
         os.environ["PARACHUTE_CHROME_FOR_TESTING"] = "1"
-    trial(args.out, args.manual_extension, args.workflow, args.browser)
+    trial(args.out, args.manual_extension, args.workflow, args.browser, args.chrome_cdp_ws, args.cdp_ws_test_link)

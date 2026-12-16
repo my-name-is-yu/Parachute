@@ -111,6 +111,18 @@ From the parent directory, run `python3 generic/cdp_probe.py .work/cdp-catalog -
 
 For a manual session, start `python3 generic/cdp_bridge.py "$PWD/.work/pair.json"` using an unused filename. Launch the generic bundle with `FLAGS="--reuse-display=71 --chrome-cdp --cdp-pairing=$PWD/.work/pair.json --intent-trace"` (replace the display and window IDs with your own). Pair in the extension popup as above, then put A in front. The proxy streams only the paired tab’s web viewport; it does not provide Chrome's permission prompts or other browser chrome. Cmd-click on a web link requests a new inactive tab in B; Return or Escape handles a JavaScript dialog. Disconnect the extension and stop the bridge after the experiment. Do not share the pairing file.
 
+### Browser WebSocket without an extension
+
+In a disposable normal Chrome profile, manually enable remote debugging at `chrome://inspect/#remote-debugging`, then close the settings tab. Choose B's window ID and the exact HTTP(S) URL of its selected tab. From this directory:
+
+```sh
+make run WID=12345 FLAGS="--reuse-display=71 --chrome-cdp-ws --cdp-port-file=/absolute/user-data/DevToolsActivePort --cdp-target-url=http://127.0.0.1:8000/trial?role=B --intent-trace"
+```
+
+The helper uses the port file only for loopback discovery and opens Chrome's approval endpoint once per launch. It waits for five seconds without HID-state key/mouse activity and requires an AX focus role known to be non-editing. macOS AX does not reliably expose another app's marked range; if A is editing, finish composing and focus a button or link even if you have already waited. This is a conservative gate, not a guarantee against someone resuming input while Chrome is preparing the prompt. Click **Allow** yourself, then close Chrome's automation bar yourself before resuming work. On disconnect, relaunch deliberately to request approval again; the helper does not retry or replay input. Turn off remote debugging after the test.
+
+For the VM workflow harness, run `python3 generic/cdp_probe.py .work/ws-catalog --chrome-cdp-ws --workflow catalog` from the parent directory. Use fresh directories for travel and controls. Follow the prompts and create `operator-ready` after enabling debugging. Wait until the harness explicitly asks for consent setup before focusing the fixture's idle button: its preflight leaves marked text in A for six seconds. Approve, dismiss the bar, focus and clear A's draft, then create `operator-dismissed` to start the workload. Check `stages.json`, `watch.log`, `page.jsonl` and `proxy-{before,after}.png`. The link experiment is separately gated by `--cdp-ws-test-link` (catalog only in the harness). Test in isolation: a background tab in B can still cause Chrome to raise B and end A's IME composition. Ordinary WebSocket mode refuses Cmd-click on an HTTP(S) link rather than risking that change.
+
 For the debugger infobar, compare A and B before/after attachment with Chrome’s default warnings enabled. Record the banner's window, A focus, and `innerHeight` / `visualViewport.height` in both tabs. `--silent-debugger-extension-api` is a launch flag and requires relaunch; test it only with a disposable profile, not as the default.
 
 For a no-relaunch warning test, run `python3 generic/debugger_fixture.py .work/debugger-ui` from the parent directory. In **disposable** normal Chrome, open the printed A and B URLs in separate windows. Establish marked IME in A and capture both windows before attachment. Use one of these two paths:

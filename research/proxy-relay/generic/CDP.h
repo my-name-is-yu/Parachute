@@ -1,10 +1,15 @@
 #import <CommonCrypto/CommonDigest.h>
 
-@interface CDPRelay : NSObject <RelayExecutor>
+@protocol CDPVideoRelay <RelayExecutor>
+@property(nonatomic, readonly) NSImage *frame;
+@property(nonatomic, copy) void (^frameChanged)(void);
+- (void)startWithBounds:(NSRect)bounds;
+@end
+
+@interface CDPRelay : NSObject <CDPVideoRelay>
 @property(nonatomic, readonly) NSImage *frame;
 @property(nonatomic, copy) void (^frameChanged)(void);
 - (instancetype)initWithPairing:(NSString *)path;
-- (void)startWithBounds:(NSRect)bounds;
 @end
 
 @implementation CDPRelay {

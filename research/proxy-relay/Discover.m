@@ -315,6 +315,7 @@ static void PixelStep(SCContentFilter *filter, SCStreamConfiguration *config, CG
             CGEventRef event = CGEventCreateMouseEvent(NULL, i ? kCGEventLeftMouseUp : kCGEventLeftMouseDown,
                                                        point, kCGMouseButtonLeft);
             if (!event) exit(8);
+            if (stage == 2 && typingStep == -3) CGEventSetFlags(event, kCGEventFlagMaskCommand);
             CGEventSetIntegerValueField(event, kCGMouseEventClickState, 1);
             if (i) mouseUp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             PixelPost(route, pid, event);
@@ -348,7 +349,7 @@ static void PixelStep(SCContentFilter *filter, SCStreamConfiguration *config, CG
                 PixelKey(route, pid, kVK_Return, 0);
                 PixelKey(route, pid, kVK_Escape, 0);
             }
-        } else if ((NSInteger)stage == typingStep) {
+        } else if ((NSInteger)stage == typingStep || (typingStep == -3 && !stage)) {
             usleep(75000);
             if (FrontPID() != front) exit(8);
             for (NSUInteger k = 0; k < 2; k++) {
@@ -378,11 +379,13 @@ int main(int argc, const char **argv) {
         NSString *route = argc >= 5 ? @(argv[4]) : nil;
         BOOL metrics = route && !strcmp(argv[3], "--pixels-metrics");
         CGWindowID targetID = argc >= 6 && metrics ? (CGWindowID)strtoul(argv[5], NULL, 10) : 0;
-        NSInteger typingStep = argc == 7 ? (!strcmp(argv[6], "controls") ? -2 : atoi(argv[6])) : -1;
+        NSInteger typingStep = argc == 7 ? (!strcmp(argv[6], "controls") ? -2 :
+            !strcmp(argv[6], "catalog-link") ? -3 : atoi(argv[6])) : -1;
         BOOL intercept = [route hasPrefix:@"intercept-"];
         if ((argc >= 6 && !targetID) ||
             (argc == 7 && ((![route isEqual:@"pid"] && !intercept) ||
-             (typingStep == -2 ? ![route isEqual:@"pid"] : typingStep < 0 || typingStep > 2)))) return 2;
+             (typingStep == -2 || typingStep == -3 ? ![route isEqual:@"pid"] :
+              typingStep < 0 || typingStep > 2)))) return 2;
         BOOL listing = argc == 3;
         if (route && ((!metrics && strcmp(argv[3], "--pixels")) ||
                       ![@[@"pid", @"hid", @"session", @"session-restore", @"session-restore-delayed",
