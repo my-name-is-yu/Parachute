@@ -4,6 +4,62 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_cross_app_native_placement(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "cross-app-native-placement.jsonl").read_text().splitlines()]
+        for app in ("Safari", "TextEdit", "Finder"):
+            pair = [row for row in rows if row["app"] == app and row["set"] == "cross-app-inactive"]
+            self.assertEqual({row["rep"] for row in pair}, {1, 2})
+            for row in pair:
+                park, restore = (row["phases"][step] for step in ("park", "restore"))
+                self.assertEqual(park["spaces"], ["[1]", "[29]"])
+                self.assertEqual(restore["spaces"], ["[29]", "[1]"])
+                self.assertEqual(restore["restored"], row["before"])
+                for phase in (park, restore):
+                    self.assertEqual(phase["menu"], [1])
+                    self.assertEqual(len(phase["front"]), 1)
+                    self.assertEqual(phase["requests"], [])
+                    self.assertFalse(phase["early"])
+                    self.assertTrue(phase["returnCommit"])
+        safari = [row for row in rows if row["app"] == "Safari" and row["set"] == "cross-app-live"]
+        self.assertEqual({row["rep"] for row in safari}, {1, 2})
+        for row in safari:
+            for action in ("hover", "scroll", "click", "drag"):
+                phase = row["phases"][action]
+                self.assertEqual(phase["posted"]["changes"], 0)
+                self.assertFalse(phase["early"])
+                self.assertTrue(phase["returnCommit"])
+            self.assertEqual(row["phases"]["scroll"]["received"], [["wheel", 36, 190, 0], ["scroll", None, 180, None]])
+            self.assertEqual(row["phases"]["create"]["requests"], [])
+            self.assertEqual(row["phases"]["create"]["new"][0]["frame"], [0, 73, 640, 540])
+
+    def test_cdp_canvas_boundary(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "chrome-canvas-boundary.jsonl").read_text().splitlines()]
+        self.assertEqual([row["phase"] for row in rows], [
+            "boundary-none", "boundary-left", "boundary-left", "boundary-none"])
+        for row in rows:
+            self.assertEqual(row["spaces"], [29])
+            moves = [event for event in row["pointer"] if event[0] == "pointermove"]
+            self.assertEqual([event[1:4] for event in moves], [
+                [120, 170, 1], [220, 175, 1], [525, 180, 1], [550, 185, 1],
+                [530, 190, 1], [170, 195, 1], [100, 201, 1]])
+            outside = [event for event in moves if not event[5]]
+            self.assertEqual(len(outside), 3)
+            captured = row["phase"] == "boundary-left"
+            self.assertTrue(all(event[6:] == [captured, captured] for event in outside))
+            capture_events = [event[0] for event in row["pointer"] if "capture" in event[0]]
+            self.assertEqual(capture_events, ["gotpointercapture", "lostpointercapture"] if captured else [])
+            self.assertTrue(row["reentryInk"])
+            self.assertFalse(row["earlyAEnd"])
+            self.assertEqual(row["activeKeyRequests"], [])
+            self.assertFalse(row["nextBKey"])
+            self.assertEqual(row["nextA"]["value"], "か￥")
+            self.assertTrue(row["nextA"]["composing"])
+            self.assertLess(row["firstBPointerMs"], row["nextA"]["ms"])
+            self.assertLess(row["nextA"]["ms"], row["enterMs"])
+            self.assertLess(row["enterMs"], row["aCompositionEndMs"])
+
     def test_native_canvas_ablation(self):
         rows = [json.loads(line) for line in Path(__file__).with_name(
             "chrome-canvas-native-ablation.jsonl").read_text().splitlines()]

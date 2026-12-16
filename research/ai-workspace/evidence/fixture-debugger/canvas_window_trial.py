@@ -23,6 +23,25 @@ for (const kind of ["mousedown","mousemove","mouseup"]) ink.addEventListener(kin
   emit("canvas-event", {event:kind, x:e.clientX, y:e.clientY, local:[e.clientX-box.x,e.clientY-box.y],
     buttons:e.buttons, trusted:e.isTrusted, meta:e.metaKey, pageTime:performance.now()});
 });
+if (location.search.includes("boundary=1")) {
+  ink.addEventListener("pointerdown", e => {
+    ctx.clearRect(0,0,100,110);
+    ink.setPointerCapture(e.pointerId);
+  });
+  for (const kind of ["pointerdown","pointermove","pointerup","gotpointercapture","lostpointercapture"])
+    document.addEventListener(kind, e => {
+      const box = ink.getBoundingClientRect();
+      const inside = e.clientX >= box.left && e.clientX < box.right && e.clientY >= box.top && e.clientY < box.bottom;
+      emit("pointer-trace", {event:kind,x:e.clientX,y:e.clientY,inside,canvas:e.target===ink,
+        buttons:e.buttons,button:e.button,captured:ink.hasPointerCapture(e.pointerId),
+        pageTime:performance.now()});
+      });
+  ink.addEventListener("mousemove", e => {
+    if (e.clientX === 100 && e.clientY === 201)
+      emit("reentry-ink", {painted:ctx.getImageData(e.offsetX,e.offsetY,1,1).data[3] !== 0});
+  });
+  addEventListener("keydown", e => emit("key-trace", {key:e.key,code:e.code,composing:e.isComposing}));
+}
 let prior = performance.now();
 let gaps = [];
 function sample(t) {
@@ -43,7 +62,7 @@ class CanvasHandler(Handler):
             except Empty:
                 command = "wait"
             self.reply(command)
-        elif self.path == "/trial?role=F&canvas-probe=1":
+        elif self.path in ("/trial?role=F&canvas-probe=1", "/trial?role=F&canvas-probe=1&boundary=1"):
             self.reply(HTML + RECORD, "text/html")
         else:
             super().do_GET()
@@ -114,7 +133,8 @@ def menu_item(folder, label, name):
 
 def main():
     folder, human, route = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
-    native_variants = sys.argv[4:]
+    boundary = route == "cdp" and sys.argv[4:] == ["boundary"]
+    native_variants = sys.argv[4:] if route == "native" else []
     if route not in ("cdp","native"):
         raise ValueError("Use cdp or native")
     folder.mkdir()
@@ -213,7 +233,7 @@ def main():
         apple("Google Chrome",'activate','repeat with w in (get every window)',
             f'if title of w is "{TITLE}" or title of w is "Parachute Auth Fixture" then close w','end repeat',
             'make new window','set bounds of front window to {850,110,1490,650}',
-            f'set URL of active tab of front window to "{URL}"')
+            f'set URL of active tab of front window to "{URL + ("&boundary=1" if boundary else "")}"')
         old = wait(lambda: find(physical))
         if route == "cdp":
             wait(lambda: any(r.get("kind") == "canvas-ready" for r in rows(events)),7)
@@ -225,6 +245,41 @@ def main():
                 stage(variant,parked,variant)
                 log("trial",dict(kind="mark-readback", phase=variant, events=marks_since(gate)))
             keys("key code 36")
+            return
+        if boundary:
+            gate = mark()
+            call("./cross-app-position", pid, str(old), str(virtual[0]), str(virtual[1]))
+            try:
+                wait(lambda: windows(pid).get(old) == virtual)
+                log("trial",dict(kind="boundary-placement",window=old, frame=virtual, events=marks_since(gate)))
+                keys("key code 36")
+                with ExitStack() as stack:
+                    start(stack, folder / "boundary.timeline", "./chrome-display-timeline", pid)
+                    start(stack, folder / "boundary.appearance", "/usr/bin/log", "stream", "--level", "debug",
+                        "--style", "ndjson", "--predicate",
+                        'process == "WindowServer" AND eventMessage CONTAINS "SetWindowHasKeyAppearance"')
+                    wait(lambda: any(r["kind"] == "ready" for r in rows(folder / "boundary.timeline")))
+                    for variant in ("boundary-none","boundary-left","boundary-left","boundary-none"):
+                        gate = mark()
+                        events_before = len(rows(events))
+                        start_ns = clock()
+                        server.commands.put(variant)
+                        result = wait(lambda: next((r for r in rows(events)[events_before:] if r.get("phase") == variant and
+                                                   r.get("kind") == "canvas-dispatched"),None))
+                        if result.get("error"):
+                            raise RuntimeError(result)
+                        time.sleep(.25)
+                        type_at = clock()
+                        keys("key code 42")
+                        time.sleep(.3)
+                        log("trial",dict(kind="boundary-result", phase=variant, window=old, gate=gate,
+                                         start=start_ns, typeAt=type_at, end=clock(), events=marks_since(gate),
+                                         nextInA=[e for e in human_events() if e["ns"]>=type_at and e.get("kind") in ("keydown","input")]))
+                        keys("key code 36")
+            finally:
+                call("./cross-app-position", pid, str(old), str(physical[0]), str(physical[1]))
+                wait(lambda: windows(pid).get(old) == physical)
+                server.commands.put("stop")
             return
         gate = mark()
         stage("before",old)

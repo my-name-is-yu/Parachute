@@ -66,7 +66,8 @@ private final class FrameOutput: NSObject, SCStreamOutput {
         case "native":
             let variant = args.count == 5 ? args[4] : "baseline"
             guard (4...5).contains(args.count),
-                  ["baseline", "move-only", "drag-only", "down-only", "no-handler", "pid", "psn", "command-down"].contains(variant),
+                  ["baseline", "move-only", "drag-only", "down-only", "click-only", "scroll-only",
+                   "no-handler", "pid", "psn", "command-down"].contains(variant),
                   let inset = Double(args[3]), inset >= 0, inset <= 150,
                   let library = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
                   let postSymbol = dlsym(library, "SLEventPostToPid"),
@@ -98,11 +99,17 @@ private final class FrameOutput: NSObject, SCStreamOutput {
             if variant == "move-only" { path = path.filter { $0.0 == .mouseMoved } }
             if variant == "drag-only" { path = path.filter { $0.0 == .leftMouseDragged } }
             if variant == "down-only" { path = path.filter { $0.0 == .leftMouseDown } }
+            if variant == "click-only" { path = [(.leftMouseDown, 36, 165), (.leftMouseUp, 36, 165)] }
+            if variant == "scroll-only" { path = [(.scrollWheel, 36, 165)] }
             for (type, x, y) in path {
                 let local = CGPoint(x: Double(x), y: Double(y) + inset)
                 let global = CGPoint(x: frame.minX + local.x, y: frame.minY + local.y)
-                guard frame.contains(global), let event = CGEvent(mouseEventSource: source, mouseType: type,
-                    mouseCursorPosition: global, mouseButton: .left) else { exit(5) }
+                guard frame.contains(global) else { exit(5) }
+                let built = type == .scrollWheel
+                    ? CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1, wheel1: -180, wheel2: 0, wheel3: 0)
+                    : CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: global, mouseButton: .left)
+                guard let event = built else { exit(5) }
+                if type == .scrollWheel { event.location = global }
                 event.flags = variant == "command-down" && type == .leftMouseDown ? .maskCommand : []
                 event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(id))
                 if variant != "no-handler" {
