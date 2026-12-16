@@ -69,6 +69,23 @@ static CGWindowID windowIdentifier(AXUIElementRef window) {
     return get && get(window, &identifier) == kAXErrorSuccess ? identifier : kCGNullWindowID;
 }
 
+static id newWindowMenuItem(AXUIElementRef app) {
+    id bar = attribute(app, kAXMenuBarAttribute);
+    if (!bar) return nil;
+    for (id heading in attribute((__bridge AXUIElementRef)bar, kAXChildrenAttribute)) {
+        if (![attribute((__bridge AXUIElementRef)heading, kAXTitleAttribute) isEqual:@"File"]) continue;
+        for (id menu in attribute((__bridge AXUIElementRef)heading, kAXChildrenAttribute))
+            for (id item in attribute((__bridge AXUIElementRef)menu, kAXChildrenAttribute)) {
+                AXUIElementRef element = (__bridge AXUIElementRef)item;
+                NSString *title = attribute(element, kAXTitleAttribute);
+                if ([attribute(element, kAXEnabledAttribute) boolValue] &&
+                    ([title isEqual:@"New Window"] || [title isEqual:@"New Finder Window"] || [title isEqual:@"New"]))
+                    return item;
+            }
+    }
+    return nil;
+}
+
 static bool setWindowAlpha(CGWindowID identifier, float alpha) {
     using Connection = uint32_t (*)();
     using Set = int (*)(uint32_t, CGWindowID, float);
@@ -107,9 +124,20 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
 @property(nonatomic) BOOL capturing;
 @property(nonatomic) BOOL contained;
 @property(nonatomic) BOOL automatic;
+@property(nonatomic) BOOL requested;
 @property(nonatomic) NSNumber *hiddenAlpha;
 @end
 @implementation ParkedWindow
+@end
+
+@interface WindowCreation : NSObject
+@property(nonatomic) NSRunningApplication *app;
+@property(nonatomic) NSRunningApplication *previousApp;
+@property(nonatomic) id previousWindow;
+@property(nonatomic) id element;
+@property(nonatomic) NSSet<NSNumber *> *existing;
+@end
+@implementation WindowCreation
 @end
 
 @interface VirtualWindows ()
@@ -130,6 +158,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     NSTimer *_timer;
     NSString *_status;
     ParkedWindow *_pending;
+    WindowCreation *_creation;
     BOOL _observingDisplays;
 }
 
@@ -191,6 +220,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     pid_t pid = 0;
     if (AXUIElementGetPid(window, &pid) != kAXErrorSuccess ||
         _windowObservers[@(pid)] != observer ||
+        _creation.app.processIdentifier == pid ||
         ![attribute(window, kAXSubroleAttribute) isEqual:(__bridge NSString *)kAXStandardWindowSubrole] ||
         [attribute(window, kAXModalAttribute) boolValue]) return;
     BOOL hasSession = NO;
@@ -320,6 +350,16 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
         for (ParkedWindow *choice in [self candidates]) [self add:choice.title action:@selector(park:) to:picker object:choice];
         if (!picker.numberOfItems) [self add:@"No movable windows" action:NULL to:picker object:nil];
         [self add:@"Park a Window" action:NULL to:menu object:nil].submenu = picker;
+        NSMenu *creator = [NSMenu new];
+        NSArray<NSRunningApplication *> *apps = [NSWorkspace.sharedWorkspace.runningApplications
+            sortedArrayUsingComparator:^NSComparisonResult(NSRunningApplication *a, NSRunningApplication *b) {
+                return [(a.localizedName ?: @"") localizedStandardCompare:(b.localizedName ?: @"")];
+            }];
+        for (NSRunningApplication *app in apps)
+            if (app.activationPolicy == NSApplicationActivationPolicyRegular && app.localizedName.length)
+                [self add:app.localizedName action:_creation ? NULL : @selector(createWindow:) to:creator object:app];
+        if (!creator.numberOfItems) [self add:@"No running apps" action:NULL to:creator object:nil];
+        [self add:@"New Virtual Window" action:NULL to:menu object:nil].submenu = creator;
     }
     if (_status.length) [self add:_status action:NULL to:menu object:nil];
     for (ParkedWindow *record in _parked.allValues) {
@@ -338,6 +378,162 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 
 - (void)park:(NSMenuItem *)sender {
     [self parkWindow:sender.representedObject];
+}
+
+- (void)createWindow:(NSMenuItem *)sender {
+    if (_creation || _pending) return;
+    WindowCreation *request = [WindowCreation new];
+    request.app = sender.representedObject;
+    request.previousApp = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (!request.previousApp || request.previousApp.processIdentifier == getpid()) {
+        _status = @"Could not identify the previously active app";
+        return;
+    }
+    AXUIElementRef previous = AXUIElementCreateApplication(request.previousApp.processIdentifier);
+    AXUIElementSetMessagingTimeout(previous, .15);
+    request.previousWindow = attribute(previous, kAXFocusedWindowAttribute);
+    CFRelease(previous);
+    AXUIElementRef app = AXUIElementCreateApplication(request.app.processIdentifier);
+    AXUIElementSetMessagingTimeout(app, .15);
+    request.element = CFBridgingRelease(app);
+    if (!newWindowMenuItem(app)) {
+        _status = @"This app does not expose a supported New Window command";
+        return;
+    }
+    _creation = request;
+    _status = @"Preparing virtual display…";
+    if (!_display && _observingDisplays) _display = _factory(&_displayID);
+    [self beginCreation:request attempts:60];
+}
+
+- (void)beginCreation:(WindowCreation *)request attempts:(NSUInteger)attempts {
+    if (_creation != request) return;
+    if (_display && ![self isolated:NO] && attempts) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            [self beginCreation:request attempts:attempts - 1];
+        });
+        return;
+    }
+    if (!_display || ![self isolated:NO]) {
+        if (!_parked.count) {
+            _display = nil;
+            _displayID = 0;
+        }
+        _creation = nil;
+        _status = @"Could not create an independent virtual display";
+        return;
+    }
+    if (![NSWorkspace.sharedWorkspace.frontmostApplication isEqual:request.previousApp]) {
+        _creation = nil;
+        _status = @"Active app changed before creating the window";
+        return;
+    }
+    AXUIElementRef app = (__bridge AXUIElementRef)request.element;
+    id items = attribute(app, kAXWindowsAttribute);
+    id command = newWindowMenuItem(app);
+    if (![items isKindOfClass:NSArray.class] || !command) {
+        _creation = nil;
+        _status = @"Could not identify the app’s windows or New Window command";
+        return;
+    }
+    NSMutableSet *existing = [NSMutableSet set];
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionAll | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    if (!windows) {
+        _creation = nil;
+        _status = @"Could not identify the app’s existing windows";
+        return;
+    }
+    for (NSDictionary *info in windows) {
+        NSNumber *identifier = info[(id)kCGWindowNumber];
+        if (identifier && [info[(id)kCGWindowOwnerPID] intValue] == request.app.processIdentifier)
+            [existing addObject:identifier];
+    }
+    for (id item in items) {
+        CGWindowID identifier = windowIdentifier((__bridge AXUIElementRef)item);
+        if (identifier) [existing addObject:@(identifier)];
+    }
+    request.existing = existing;
+    AXError status = AXUIElementPerformAction((__bridge AXUIElementRef)command, kAXPressAction);
+    if (status == kAXErrorSuccess || status == kAXErrorCannotComplete)
+        [self findCreatedWindow:request attempts:30];
+    else {
+        _status = @"The app did not accept its New Window command";
+        [self restoreFocus:request attempts:5];
+    }
+}
+
+- (void)findCreatedWindow:(WindowCreation *)request attempts:(NSUInteger)attempts {
+    if (_creation != request) return;
+    pid_t pid = request.app.processIdentifier;
+    ParkedWindow *record = nil;
+    for (id item in attribute((__bridge AXUIElementRef)request.element, kAXWindowsAttribute)) {
+        AXUIElementRef window = (__bridge AXUIElementRef)item;
+        CGWindowID identifier = windowIdentifier(window);
+        if (!identifier || [request.existing containsObject:@(identifier)] || _parked[@(identifier)] ||
+            ![attribute(window, kAXSubroleAttribute) isEqual:(__bridge NSString *)kAXStandardWindowSubrole] ||
+            [attribute(window, kAXModalAttribute) boolValue]) continue;
+        NSDictionary *info = windowInfo(identifier);
+        if ([info[(id)kCGWindowOwnerPID] intValue] != pid || [info[(id)kCGWindowLayer] intValue]) continue;
+        if (record) {
+            _status = @"More than one new window appeared; none was parked";
+            [self restoreFocus:request attempts:5];
+            return;
+        }
+        record = [ParkedWindow new];
+        record.identifier = identifier;
+        record.pid = pid;
+        record.element = item;
+        record.requested = YES;
+        record.title = [self titleForWindow:window info:info];
+    }
+    CGRect actual;
+    CGRect frame = record ? serverFrame(windowInfo(record.identifier)) : CGRectNull;
+    if (record && !CGRectIsEmpty(frame) && windowFrame((__bridge AXUIElementRef)record.element, actual) &&
+        CGRectEqualToRect(frame, actual)) {
+        [self parkWindow:record];
+        [self restoreFocus:request attempts:5];
+    } else if (attempts) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            [self findCreatedWindow:request attempts:attempts - 1];
+        });
+    } else {
+        _status = @"Could not identify a newly created window";
+        [self restoreFocus:request attempts:5];
+    }
+}
+
+- (void)restoreFocus:(WindowCreation *)request attempts:(NSUInteger)attempts {
+    if (_creation != request) return;
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (![front isEqual:request.previousApp] && ![front isEqual:request.app] && front.processIdentifier != getpid()) {
+        _creation = nil;
+        return;
+    }
+    AXUIElementRef previous = AXUIElementCreateApplication(request.previousApp.processIdentifier);
+    AXUIElementSetMessagingTimeout(previous, .15);
+    id focused = attribute(previous, kAXFocusedWindowAttribute);
+    CFRelease(previous);
+    BOOL active = [front isEqual:request.previousApp];
+    if (active && (!request.previousWindow || [focused isEqual:request.previousWindow])) {
+        _creation = nil;
+        return;
+    }
+    if (!attempts) {
+        _creation = nil;
+        _status = _status ? [_status stringByAppendingString:@"; previous focus not restored"] :
+            @"Could not restore the previously focused window";
+        return;
+    }
+    if (!active) [request.previousApp activateWithOptions:0];
+    if (request.previousWindow && ![focused isEqual:request.previousWindow]) {
+        AXUIElementRef window = (__bridge AXUIElementRef)request.previousWindow;
+        AXUIElementSetAttributeValue(window, kAXMainAttribute, kCFBooleanTrue);
+        AXUIElementPerformAction(window, kAXRaiseAction);
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        [self restoreFocus:request attempts:attempts - 1];
+    });
 }
 
 - (BOOL)parkWindow:(ParkedWindow *)record {
@@ -381,7 +577,8 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
         return NO;
     }
     CGRect area = CGDisplayBounds(_displayID);
-    if (!record.automatic && (original.size.width > area.size.width - 24 || original.size.height > area.size.height - 56)) {
+    if (!record.automatic && !record.requested &&
+        (original.size.width > area.size.width - 24 || original.size.height > area.size.height - 56)) {
         _status = @"Window does not fit on the virtual display";
         return NO;
     }
@@ -399,7 +596,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     }
     CGRect available = CGRectInset(area, 12, 12);
     CGSize size = original.size;
-    if (record.automatic && CGRectContainsPoint(available, destination)) {
+    if ((record.automatic || record.requested) && CGRectContainsPoint(available, destination)) {
         size.width = MIN(size.width, CGRectGetMaxX(available) - destination.x);
         size.height = MIN(size.height, CGRectGetMaxY(available) - destination.y);
     }
@@ -460,7 +657,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
             [self revealWindow:record];
             return NO;
         }
-        if (record.automatic && !CGSizeEqualToSize(actual.size, record.original.size) &&
+        if ((record.automatic || record.requested) && !CGSizeEqualToSize(actual.size, record.original.size) &&
             resizeWindow(window, record.original.size) != kAXErrorSuccess) {
             [self revealWindow:record];
             return NO;
@@ -475,7 +672,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
         }
         CGRect restored = serverFrame(windowInfo(record.identifier));
         if (![self revealWindow:record] || !CGPointEqualToPoint(restored.origin, record.original.origin) ||
-            (record.automatic && !CGSizeEqualToSize(restored.size, record.original.size)) ||
+            ((record.automatic || record.requested) && !CGSizeEqualToSize(restored.size, record.original.size)) ||
             ![windowSpaces(record.identifier) isEqualToArray:record.spaces]) return NO;
     } else if (windowFrame(window, actual)) {
         return NO;
@@ -585,7 +782,8 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
             continue;
         }
         [self check:record];
-        if (record.automatic) record.title = [self titleForWindow:(__bridge AXUIElementRef)record.element info:windowInfo(record.identifier)];
+        if (record.automatic || record.requested)
+            record.title = [self titleForWindow:(__bridge AXUIElementRef)record.element info:windowInfo(record.identifier)];
         if (record.contained) [self capture:record];
         else {
             record.imageView.image = nil;

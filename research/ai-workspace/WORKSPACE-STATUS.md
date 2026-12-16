@@ -48,6 +48,15 @@
 
 生ログ: `~/.devin-files/parachute-virtual-windows/born-virtual-{ax,native,chrome,pool,positioned}.log` と `ax-created-candidate.log`。座標の交差は画素露出とは別であり、幾何計測で OS の原理的な制約や露出フレーム数までは断定しない。
 
+### メニュー作成と Chrome 拡張による対照
+
+- **メニュー作成の試験版:** インストール済み試験版の最終バッチで Safari と TextEdit は各 2/2 でパークと復元を確認した。Chrome A は前面かつ同じ AX フォーカス窓に戻り、ページの blur は記録されなかった。Chrome の通常の新窓でパーク・復元が成立したのは前のビルドで 1 回のみ。拡張入りの最終バッチは 1 回がタイムアウト、もう 1 回は新窓と同時期に出た「Change back to Google?」を試験ハーネスが選んだため対象窓を確定できなかった。その試行で A は blur と focus を記録した（イベント受信時刻の差は約 573 ms）。変化がメニューの表示中だけだったとは確認できない。作成後の Chrome 窓で変換中の操作を試す段階もセットアップで止まった。製品の自動プールは未実装。
+- **`tabs.create({windowId:B, active:false})`:** 合成プロファイルで 2/2、C が同一 PID の仮想側 B に追加されて未選択。B の active-key appearance 要求なし、A はフォーカスを保ち Return で「か」を確定。Chromium 159 の `OpenTabHelper` は背景タブの disposition を選び、`browser_navigator.cc` では `ADD_ACTIVE` が外れる。既報の CDP ⌘クリックは同じく未選択タブを作ったのに A を中断した。新しいタブを選ぶことは中断の必要条件ではなく、クリック経路とこの API 経路は同一ではない。ネイティブキー要求への正確な呼び出し元は未特定。
+- **`windows.create({focused:false,left,top})`:** 仮想側の x = −1210 を指定しても 2/2 で返却値・窓一覧とも物理側の (60, 110)。新窓の active-key appearance 要求なし、A は blur せず Return で「か」を確定。`WindowsCreateFunction` は指定位置を検証し `initial_bounds` を設定して `ShowInactive` を使う。一方、CDP は `Navigate` 後に `SetBounds` を呼ぶ。拡張の呼び出しで実際の初期位置が合わなかった下流経路は未特定。仮想側での補充に使える結果ではない。
+- **物理画素の計測は未成立:** メニュー作成後の物理画面との矩形交差は Safari の各試行で 8・9 サンプル、TextEdit で 10・20 サンプル。物理 SCStream は最小間隔の指定なしで動作（モードの報告値は 60 Hz）。complete/idle は Chrome 79/508・43/40、Safari 37/43・30/35、TextEdit 26/21・29/87。全試行にコールバック時刻の間隔が開く箇所があり、静止による省略と欠測を区別できていない。Chrome のマゼンタ新規タブ画像はウィンドウ内で描画を確認できず、Safari/TextEdit の作成直後の窓もマーカーで検証できていない。マーカー陽性 0 は露出 0 を意味しない。通常の自動パーク経路の画素計測も未実施。
+
+生ログ: `~/.devin-files/parachute-virtual-windows/new-menu-{extension,smoke-2,smoke-final}.log` と `new-menu-smoke-yrvgxln1/`。
+
 ## 純正クライアントの利用可否
 
 VM は arm64、macOS 26.6.2。アプリ一覧・Spotlight に ChatGPT.app / Codex.app なし、PATH とグローバル npm に Codex CLI なし。公式デスクトップの DMG URL は HTTP 200（ダウンロード応答まで確認。未インストール）。[Skydive の提供条件](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac)は、Mac 版 ChatGPT に対象の Pro プランまたは Business Premium でサインインすること（地域条件あり）。[Codex のネイティブ Computer Use](https://openai.com/index/codex-for-almost-everything/) も ChatGPT ログインを案内しており、対象機能が有効なアカウント／ワークスペースと macOS の通常権限が必要。**Skydive、Codex Computer Use はどちらも操作試験未実施**。CLI で API キー認証が使えても、純正デスクトップのネイティブ配送経路を使える証拠はない。
