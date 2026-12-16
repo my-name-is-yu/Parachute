@@ -20,3 +20,10 @@ parachute: $(OBJECTS) Info.plist
 	clang++ -std=c++17 -O2 -Wall -Wextra -fobjc-arc -MMD -MP -c $< -o $@
 
 -include $(OBJECTS:.o=.d)
+
+.PHONY: test-dock
+test-dock:
+	@set -e; tmp=$$(mktemp -d); trap 'rm -f "$$tmp/check"; rmdir "$$tmp"' EXIT; \
+	clang++ -std=c++17 -Wall -Wextra -O1 -fobjc-arc -I. -fsanitize=address,undefined \
+	    -fno-sanitize-recover=all Tests/DockRaster.mm -framework CoreGraphics -framework CoreFoundation -o "$$tmp/check"; \
+	"$$tmp/check"

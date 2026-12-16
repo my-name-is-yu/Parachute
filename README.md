@@ -49,3 +49,7 @@ Choose **Show in Dock** from the menu bar to opt in. This also makes Parachute a
 Each live camera counts once, regardless of preview visibility. The two empty displays do not count. The current app supports two streams. The renderer accepts a total window count and shows **10+** from ten onward. It does not inspect other apps' windows.
 
 At zero the original icon returns and the animation timer stops. With Reduce Motion on, the count changes without animation.
+
+On Apple silicon the renderer can composite directly into a 256 × 256, half-float, extended Display P3 Dock bitmap. Other drawing targets use Quartz. The cloud positions follow elapsed time, including after a screen wake. Updates pause while the screens sleep or the user session is inactive.
+
+Run `make test-dock` to check bitmap format selection, clipping and compositing under AddressSanitizer and UndefinedBehaviorSanitizer on supported hardware. This test does not launch the app or start a camera.
