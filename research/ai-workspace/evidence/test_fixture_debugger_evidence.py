@@ -4,6 +4,74 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_chrome_foreground_window_birth(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "chrome-foreground-dialogs.jsonl").read_text().splitlines()]
+        anchor = next(row for row in rows if row["arm"] == "anchor")
+        self.assertEqual(anchor["firstOnScreen"]["spaces"], [42])
+        self.assertEqual(anchor["appearance"], [])
+        windows = [row for row in rows if row["arm"] == "window"]
+        for op, count, space in (("unfocusedWindow", 4, 1), ("boundedWindow", 4, 42),
+                                 ("spawnBlank", 2, None), ("spawnPopup", 2, 42)):
+            trials = [row for row in windows if row["operation"] == op]
+            self.assertEqual(len(trials), count)
+            for row in trials:
+                with self.subTest(run=row["run"]):
+                    self.assertLess(row["markedNs"], row["observerReadyNs"])
+                    self.assertLess(row["observerReadyNs"], row["issuedNs"])
+                    self.assertEqual(row["initialAX"], 963)
+                    self.assertGreater(row["physicalCapture"]["complete"], 0)
+                    self.assertEqual(row["physicalCapture"]["markerFrames"], 0)
+                    self.assertEqual([sample["spaces"] for sample in row["firstOnScreen"]],
+                                     [] if space is None else [[space]])
+                    if op.startswith("spawn"):
+                        self.assertIn("compositionend", row["aStops"])
+                        self.assertEqual({request[2] for request in row["appearance"]},
+                                         {"key", "main"})
+                        routed = next(event for event in row["api"] if event.get("event") == "tabRouted")
+                        created = next(event for event in row["api"] if event.get("event") == "tabCreated")
+                        self.assertLess(created["ns"], routed["ns"])
+                        if op == "spawnPopup":
+                            self.assertLess(routed["ns"], row["firstNontransparent"][0]["ns"])
+                    else:
+                        self.assertEqual(row["appearance"], [])
+                        self.assertEqual(row["aStops"], [])
+        self.assertGreater(next(row["markerFrames"] for row in rows if row["arm"] == "marker-control"), 0)
+
+    def test_chrome_dialogs_and_proxy(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "chrome-foreground-dialogs.jsonl").read_text().splitlines()]
+        for mode in ("native", "managed"):
+            for op in ("alert", "confirm", "beforeunload", "openFile", "savePanel"):
+                trials = [row for row in rows if row["arm"] == mode and row["operation"] == op]
+                self.assertEqual(len(trials), 2)
+                for row in trials:
+                    with self.subTest(mode=mode, run=row["run"]):
+                        self.assertLess(row["markedNs"], row["issuedNs"])
+                        interrupted = op == "beforeunload" or (mode == "native" and op in ("openFile", "savePanel"))
+                        self.assertEqual("compositionend" in row["aStops"], interrupted)
+                        if interrupted:
+                            self.assertIn("key", [request[2] for request in row["appearance"]])
+                        if mode == "managed":
+                            events = [event.get("event") for event in row["api"]]
+                            if op in ("openFile", "savePanel"):
+                                self.assertIn("Page.fileChooserOpened", events)
+                                self.assertEqual(row["firstOnScreen"], [])
+                                if op == "savePanel":
+                                    self.assertEqual(row["page"][0]["error"], "AbortError")
+                            else:
+                                self.assertIn("handledDialog", events)
+        download = next(row for row in rows if row["arm"] == "download-command")
+        self.assertTrue(download["errors"])
+        self.assertTrue(all("-32601" in error for error in download["errors"]))
+        proxy = next(row for row in rows if row["arm"] == "proxy")
+        self.assertLess(proxy["markedNs"], proxy["issuedNs"])
+        self.assertEqual(proxy["aStops"], [])
+        self.assertEqual(proxy["acknowledgments"], 10)
+        self.assertEqual((proxy["clicks"], proxy["buttons"], proxy["text"], proxy["scroll"]),
+                         ([1], [1, 1, 1, 0], ["代理入力"], [95]))
+        self.assertEqual(proxy["committed"], "か")
+
     def test_silent_debugger_trials(self):
         rows = [json.loads(line) for line in Path(__file__).with_name(
             "silent-debugger.jsonl").read_text().splitlines()]

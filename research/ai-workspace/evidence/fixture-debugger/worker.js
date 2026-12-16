@@ -10,12 +10,48 @@ async function operate(tab, origin, signal) {
   let attached = false;
   let backgroundTab;
   let frames = [];
+  let dialogMode;
+  let spawnMode;
+  const spawnURL = origin + "/trial?role=N";
+  const windowBounds = {left:-1170, top:135, width:640, height:540};
   const onEvent = (source, method, params) => {
-    if (source.tabId !== tab.id || method !== "Page.screencastFrame") return;
-    send("Page.screencastFrameAck", {sessionId: params.sessionId}).catch(() => {});
-    if (frames.length < 120) frames.push(params.data);
+    if (source.tabId !== tab.id) return;
+    if (method === "Page.screencastFrame") {
+      send("Page.screencastFrameAck", {sessionId:params.sessionId}).catch(() => {});
+      if (frames.length < 120) frames.push(params.data);
+    } else if (["Page.javascriptDialogOpening", "Page.javascriptDialogClosed", "Page.fileChooserOpened"].includes(method)) {
+      report(origin, {event:method, params}).catch(console.error);
+      if (method === "Page.javascriptDialogOpening" && dialogMode === "managed") {
+        handleDialog().catch(console.error);
+      }
+    }
+  };
+  const handleDialog = async () => {
+    await send("Page.handleJavaScriptDialog", {accept:false});
+    await report(origin, {event:"handledDialog"});
+  };
+  const onWindow = w => {
+    if (spawnMode) report(origin, {event:"windowCreated", id:w.id, type:w.type}).catch(console.error);
+  };
+  const onTab = async t => {
+    const mode = spawnMode;
+    if (!mode || (t.pendingUrl !== spawnURL && t.url !== spawnURL && t.openerTabId !== tab.id)) return;
+    const reported = report(origin, {event:"tabCreated", id:t.id, windowId:t.windowId, active:t.active, mode});
+    try {
+      if (mode === "blank" && t.windowId !== tab.windowId) {
+        await chrome.tabs.move(t.id, {windowId:tab.windowId, index:-1});
+      } else if (mode === "popup" && t.windowId !== tab.windowId) {
+        await chrome.windows.update(t.windowId, {left:windowBounds.left, top:windowBounds.top});
+      }
+      const [routed] = await Promise.all([chrome.tabs.get(t.id), reported]);
+      await report(origin, {event:"tabRouted", id:t.id, windowId:routed.windowId, active:routed.active});
+    } catch (error) {
+      await report(origin, {event:"routeError", error:String(error)});
+    }
   };
   chrome.debugger.onEvent.addListener(onEvent);
+  chrome.tabs.onCreated.addListener(onTab);
+  chrome.windows.onCreated.addListener(onWindow);
   const operations = {
     attach: async () => { await chrome.debugger.attach(target, "1.3"); attached = true; },
     detach: async () => { await chrome.debugger.detach(target); attached = false; },
@@ -70,6 +106,34 @@ async function operate(tab, origin, signal) {
     },
     minimizedWindow: () => createWindow({state:"minimized"}, "M"),
     unfocusedWindow: () => createWindow({focused:false}, "F"),
+    boundedWindow: () => createWindow({focused:false, ...windowBounds}, "F"),
+    anchorWindow: () => createWindow({focused:false, ...windowBounds}, "H"),
+    spawnBlank: () => spawn("blank"),
+    spawnPopup: () => spawn("popup"),
+    cleanupSpawn: async () => {
+      spawnMode = null;
+      const tabs = await chrome.tabs.query({url:[spawnURL, origin + "/trial?role=F"]});
+      if (tabs.length) await chrome.tabs.remove(tabs.map(t => t.id));
+    },
+    dialogNative: async () => {
+      dialogMode = "native";
+      await send("Page.disable");
+    },
+    dialogManaged: async () => {
+      dialogMode = "managed";
+      await send("Page.enable");
+    },
+    handleDialog,
+    alert: () => startDialog("alertButton"),
+    confirm: () => startDialog("confirmButton"),
+    beforeunload: () => startDialog("leave"),
+    openFile: () => startDialog("openFile"),
+    savePanel: () => startDialog("save"),
+    download: () => clickElement("download"),
+    interceptChooser: () => send("Page.setInterceptFileChooserDialog", {enabled:true}),
+    nativeChooser: () => send("Page.setInterceptFileChooserDialog", {enabled:false}),
+    denyDownload: () => send("Browser.setDownloadBehavior", {behavior:"deny"}),
+    resetB: () => send("Page.navigate", {url:origin + "/trial?role=B"}),
     capture: async () => {
       frames = [];
       await send("Page.startScreencast", {format:"png", maxWidth:420, maxHeight:310});
@@ -81,6 +145,48 @@ async function operate(tab, origin, signal) {
   const mouse = (type, x, y, buttons) => send("Input.dispatchMouseEvent", {
     type, x, y, button:type === "mouseMoved" ? "none" : "left", buttons, clickCount:1
   });
+  const relay = async event => {
+    const current = await chrome.tabs.get(tab.id);
+    if (current.url !== tab.url) throw new Error("Relay target left the B fixture");
+    if (event.type === "text" && typeof event.text === "string") {
+      return send("Input.insertText", {text:event.text});
+    }
+    const {x, y} = event;
+    if (![x, y].every(Number.isFinite)) throw new Error("Expected viewport CSS coordinates");
+    switch (event.type) {
+      case "down": return mouse("mousePressed", x, y, 1);
+      case "drag": return mouse("mouseMoved", x, y, 1);
+      case "up": return mouse("mouseReleased", x, y, 0);
+      case "scroll": {
+        const {deltaX, deltaY} = event;
+        if (![deltaX, deltaY].every(Number.isFinite)) throw new Error("Expected wheel deltas");
+        return send("Input.dispatchMouseEvent", {type:"mouseWheel", x, y, deltaX, deltaY});
+      }
+      default: throw new Error("Unknown proxy event");
+    }
+  };
+  const clickElement = async id => {
+    const {result} = await send("Runtime.evaluate", {expression:`(() => {
+      const element = document.getElementById(${JSON.stringify(id)});
+      if (!element) return null;
+      element.scrollIntoView({block:"nearest"});
+      const r = element.getBoundingClientRect();
+      return [r.x + Math.min(25, r.width / 2), r.y + r.height / 2];
+    })()`, returnByValue:true});
+    if (!result.value) throw new Error("Missing fixture action: " + id);
+    await mouse("mousePressed", ...result.value, 1);
+    await mouse("mouseReleased", ...result.value, 0);
+  };
+  const spawn = async mode => {
+    spawnMode = mode;
+    await clickElement(mode);
+  };
+  const startDialog = id => {
+    clickElement(id).then(
+      () => report(origin, {event:"dialogClickReturned", id}),
+      error => report(origin, {event:"dialogClickError", id, error:String(error)})
+    ).catch(console.error);
+  };
   const create = newWindow => send("Target.createTarget", {
     url:origin + "/trial?role=C", newWindow, background:true
   });
@@ -92,17 +198,25 @@ async function operate(tab, origin, signal) {
   };
   try {
     await report(origin, {stage:"ready"});
-    for (let i = 0; i < 45 && !signal.aborted; i++) {
+    for (let i = 0; i < 240 && !signal.aborted; i++) {
       const response = await fetch(origin + "/debugger-next", {signal});
       const op = await response.text();
       if (op === "stop") break;
+      if (signal.aborted) break;
+      if (op.startsWith("proxy ") && attached) {
+        try { await relay(JSON.parse(op.slice(6))); await report(origin, {op, value:null}); }
+        catch (error) { await report(origin, {op, error:String(error)}); }
+        continue;
+      }
       if (!Object.hasOwn(operations, op)) continue;
-      if (!attached && !["attach", "extensionTab", "tabInput", "minimizedWindow", "unfocusedWindow"].includes(op)) continue;
+      if (!attached && !["attach", "extensionTab", "tabInput", "minimizedWindow", "unfocusedWindow", "boundedWindow", "anchorWindow", "cleanupSpawn"].includes(op)) continue;
       try { await report(origin, {op, value:await operations[op]() ?? null}); }
       catch (error) { await report(origin, {op, error:String(error)}); }
     }
   } finally {
     chrome.debugger.onEvent.removeListener(onEvent);
+    chrome.tabs.onCreated.removeListener(onTab);
+    chrome.windows.onCreated.removeListener(onWindow);
     if (attached) await chrome.debugger.detach(target).catch(() => {});
   }
 }

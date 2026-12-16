@@ -17,6 +17,17 @@ canvas{top:120px;background:#dfe}
 </style>
 <button id="counter">0</button><input id="entry" autofocus>
 <canvas id="ink" width=220 height=110></canvas>
+<div style="height:1700px"></div>
+<div id="actions" style="position:absolute;top:245px;left:12px;display:grid;gap:4px">
+<a id="blank" href="?role=N" target="_blank">Fixture new tab</a>
+<a id="popup" href="?role=N">Fixture popup</a>
+<a id="alertButton" href="#">Fixture alert</a>
+<a id="confirmButton" href="#">Fixture confirm</a>
+<a id="leave" href="?role=D">Fixture beforeunload</a>
+<label>Fixture open <input id="openFile" type="file" style="position:static"></label>
+<a id="save" href="#">Fixture save picker</a>
+<a id="download" href="/fixture-download" download>Fixture download</a>
+</div>
 <script>
 const role = new URL(location.href).searchParams.get("role");
 document.title = "Parachute Debugger " + role;
@@ -36,10 +47,31 @@ for (const kind of ["mousedown","mousemove","mouseup"])
     emit(kind,{buttons:e.buttons,x:e.offsetX,y:e.offsetY});
   });
 setInterval(()=>{ctx.clearRect(120,0,100,20);ctx.fillText(String(performance.now()),120,12);},125);
-if (role === "M" || role === "F") {
+if (["M","F","N"].includes(role)) {
   ink.style.background = "#ff00ff";
   ink.style.width = "min(500px, 90vw)";
   ink.style.height = "min(300px, 80vh)";
+}
+if (role !== "B") actions.remove();
+else {
+  popup.onclick = e => { e.preventDefault(); window.open(popup.href, "", "popup,width=500,height=380"); };
+  alertButton.onclick = e => { e.preventDefault(); alert("Fixture alert"); emit("dialog-return",{type:"alert"}); };
+  confirmButton.onclick = e => { e.preventDefault(); emit("dialog-return",{type:"confirm",accepted:confirm("Fixture confirm")}); };
+  let leaving = false;
+  leave.onclick = () => { leaving = true; };
+  addEventListener("beforeunload", e => {
+    if (!leaving) return;
+    leaving = false;
+    emit("beforeunload", {stickyActivation:navigator.userActivation.hasBeenActive});
+    e.preventDefault();
+    e.returnValue = true;
+  });
+  save.onclick = async e => {
+    e.preventDefault();
+    try { await showSaveFilePicker({suggestedName:"parachute-fixture.txt"}); emit("save-return",{accepted:true}); }
+    catch (error) { emit("save-return",{error:error.name}); }
+  };
+  addEventListener("scroll", () => emit("scroll",{y:scrollY}), {passive:true});
 }
 emit("load",{url:location.href,bounds:[screenX,screenY,outerWidth,outerHeight]});
 </script>"""
@@ -60,6 +92,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/trial?role="):
             self.reply(HTML, "text/html")
+        elif self.path == "/fixture-download":
+            self.reply("Parachute synthetic download")
         elif self.path == "/debugger-next":
             try:
                 command = self.server.commands.get(timeout=6)
@@ -90,7 +124,7 @@ def main():
     port = int(sys.argv[2]) if len(sys.argv) > 2 else 0
     with output.open("x") as log, ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
         server.commands = Queue()
-        server.record = lambda channel, row: print(json.dumps({"ns": time.monotonic_ns(),
+        server.record = lambda channel, row: print(json.dumps({"ns": time.clock_gettime_ns(time.CLOCK_UPTIME_RAW),
             "channel": channel, **row}), file=log, flush=True)
         Thread(target=server.serve_forever, daemon=True).start()
         print(f"http://127.0.0.1:{server.server_port}/trial?role=A", flush=True)
