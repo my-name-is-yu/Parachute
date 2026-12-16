@@ -65,6 +65,18 @@ if args.count == 4, let wid = UInt32(args[3]),
     matchingWindow = windows.first { string($0, kAXTitleAttribute).hasPrefix("Parachute Takeover B") }
 }
 guard let window = matchingWindow else { exit(3) }
+if ["fixture-selected-text", "fixture-value"].contains(args[2]) {
+    guard string(window, kAXTitleAttribute).hasPrefix("Parachute Takeover B"),
+          let field = descendants(window, 14).first(where: { node in
+        string(node, kAXRoleAttribute) == kAXTextFieldRole &&
+            [kAXTitleAttribute, kAXDescriptionAttribute].contains { key in string(node, key) == "Fixture text" }
+    }) else { exit(23) }
+    let key = args[2] == "fixture-selected-text" ? kAXSelectedTextAttribute : kAXValueAttribute
+    let expected = "にほんご比較"
+    let result = AXUIElementSetAttributeValue(field, key as CFString, expected as CFString)
+    print("status=\(result.rawValue) exact=\(string(field, kAXValueAttribute) == expected)")
+    exit(result == .success ? 0 : 24)
+}
 if args[2] == "minimize" {
     let status = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
     Thread.sleep(forTimeInterval: 0.45)

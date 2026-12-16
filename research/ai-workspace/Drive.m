@@ -87,7 +87,7 @@ static BOOL ParseCombo(NSString *combo, CGKeyCode *key, CGEventFlags *flags) {
 }
 
 static void Event(void *sky, CGEventRef e, pid_t pid, CGWindowID wid, int mode, CGPoint local, NSInteger phase,
-                  NSInteger clicks, int64_t group) {
+                  NSInteger clicks, int64_t group, BOOL compareDragFields) {
     if (mode == 0) {
         CGEventPost(kCGHIDEventTap, e);
         return;
@@ -108,6 +108,33 @@ static void Event(void *sky, CGEventRef e, pid_t pid, CGWindowID wid, int mode, 
             for (NSUInteger i = 0; i < sizeof(fields)/sizeof(fields[0]); i++) stamp(e, fields[i], values[i]);
         }
         location(e, local.x, local.y);
+        if (compareDragFields) {
+            CGEventType type = CGEventGetType(e);
+            CGEventSetIntegerValueField(e, kCGMouseEventNumber, 0);
+            CGEventSetIntegerValueField(e, kCGMouseEventClickState, 1);
+            CGEventSetDoubleValueField(e, kCGMouseEventPressure, type == kCGEventLeftMouseUp ? 0 : 1);
+            CGEventSetIntegerValueField(e, kCGMouseEventButtonNumber, kCGMouseButtonLeft);
+            CGEventSetIntegerValueField(e, kCGMouseEventSubtype, kCGEventMouseSubtypeDefault);
+            const CGEventFlags observedSessionTapFlags = 0x20000000;
+            CGEventSetFlags(e, observedSessionTapFlags);
+            printf("{\"type\":%u,\"number\":%lld,\"clickState\":%lld,\"pressure\":%.1f,"
+                   "\"button\":%lld,\"dx\":%lld,\"dy\":%lld,\"instant\":%lld,\"subtype\":%lld,"
+                   "\"window\":%lld,\"handlingWindow\":%lld,\"flags\":%llu,"
+                   "\"hidLeft\":%s,\"sessionLeft\":%s}\n", type,
+                   (long long)CGEventGetIntegerValueField(e,kCGMouseEventNumber),
+                   (long long)CGEventGetIntegerValueField(e,kCGMouseEventClickState),
+                   CGEventGetDoubleValueField(e,kCGMouseEventPressure),
+                   (long long)CGEventGetIntegerValueField(e,kCGMouseEventButtonNumber),
+                   (long long)CGEventGetIntegerValueField(e,kCGMouseEventDeltaX),
+                   (long long)CGEventGetIntegerValueField(e,kCGMouseEventDeltaY),
+                   (long long)CGEventGetIntegerValueField(e,kCGMouseEventInstantMouser),
+                   (long long)CGEventGetIntegerValueField(e,kCGMouseEventSubtype),
+                   (long long)CGEventGetIntegerValueField(e,kCGMouseEventWindowUnderMousePointer),
+                   (long long)CGEventGetIntegerValueField(e,kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent),
+                   (unsigned long long)CGEventGetFlags(e),
+                   CGEventSourceButtonState(kCGEventSourceStateHIDSystemState,kCGMouseButtonLeft) ? "true" : "false",
+                   CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonLeft) ? "true" : "false");
+        }
         post(pid, e);
     } else {
         CGEventPostToPid(pid, e);
@@ -126,7 +153,12 @@ int main(int argc, const char **argv) {
             [@[@"Parachute Route B",@"Parachute IME B"] containsObject:@(argv[6])];
         BOOL sameMouse=[op hasPrefix:@"same-"] && argc==10 &&
             [@[@"Parachute Lab B",@"Parachute Route B",@"Parachute IME B"] containsObject:@(argv[6])];
-        if (mode < 0 || mode > 7 || pid < 2 || front < 2 || (mode == 0 || routeProbe || sameMouse ? pid != front : pid == front) ||
+        BOOL fixture = argc == 10 && [@"Parachute Takeover B" isEqual:@(argv[6])];
+        BOOL sameText = fixture && [op isEqual:@"same-window-unicode"] && (mode == 1 || mode == 2);
+        BOOL compareDragFields = fixture && [op isEqual:@"drag-fields"] && mode == 7;
+        if (sameText) op = @"unicode";
+        if (compareDragFields) op = @"drag";
+        if (mode < 0 || mode > 7 || pid < 2 || front < 2 || (mode == 0 || routeProbe || sameMouse || sameText ? pid != front : pid == front) ||
             (human && mode != 0 && argc != 9)) return 2;
         if ([op isEqual:@"route-probe"] && (!routeProbe || mode>3)) return 2;
         NSString *variant = (sameMouse || (routeProbe && argc==10)) ? @(argv[9]) : @"";
@@ -239,6 +271,7 @@ int main(int argc, const char **argv) {
                            [op isEqual:@"scroll"] && !phasedWheel ? 2 : 3;
         int status = 0;
         for (NSUInteger i = 0; i < steps; i++) {
+            if (compareDragFields && !i) continue;
             if (sameMouse && i==0 && !phasedWheel && ![@[@"move",@"hover",@"enter-tablet"] containsObject:variant]) continue;
             if (Front() != front || !CGRectEqualToRect(Target(pid, wid, title), box)) { status = 3; break; }
             CGEventRef e;
@@ -279,14 +312,14 @@ int main(int argc, const char **argv) {
             BOOL pointerEvent = !count;
             BOOL rawKey = [op isEqual:@"unicode"] || argc == 10 || routeProbe;
             Event(sky, e, pid, wid, (int)(pointerEvent || rawKey ? mode : MIN(mode, 2)), p,
-                  i == 0 ? 2 : 3, [op isEqual:@"double"] && i >= 3 ? 2 : 1, group);
+                  i == 0 ? 2 : 3, [op isEqual:@"double"] && i >= 3 ? 2 : 1, group, compareDragFields);
             CFRelease(e);
             if ([variant isEqual:@"enter-tablet"] && !i) {
                 NSEvent *enter=[NSEvent enterExitEventWithType:NSEventTypeMouseEntered
                     location:NSMakePoint(p.x,box.size.height-p.y) modifierFlags:0
                     timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:wid
                     context:nil eventNumber:(NSInteger)group trackingNumber:0 userData:NULL];
-                if (enter.CGEvent) Event(sky,enter.CGEvent,pid,wid,(int)mode,p,2,0,group);
+                if (enter.CGEvent) Event(sky,enter.CGEvent,pid,wid,(int)mode,p,2,0,group,NO);
                 else fprintf(stderr,"MouseEntered not convertible to CGEvent\n");
                 usleep(160000);
             }
@@ -297,7 +330,7 @@ int main(int argc, const char **argv) {
                     CGEventRef primer = CGEventCreateMouseEvent(source, j ? kCGEventLeftMouseUp : kCGEventLeftMouseDown,
                                                                off, kCGMouseButtonLeft);
                     if (!primer) break;
-                    Event(sky, primer, pid, wid, (int)mode, off, j ? 2 : 1, 1, group);
+                    Event(sky, primer, pid, wid, (int)mode, off, j ? 2 : 1, 1, group, NO);
                     CFRelease(primer);
                     usleep(j ? 100000 : 1000);
                 }

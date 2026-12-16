@@ -30,3 +30,50 @@ To reproduce the coordinate comparison, build `Drive.m` as in [run.sh](run.sh). 
 | `NSEvent` via Apple Events | No generic Apple Events command that enqueues an arbitrary `NSEvent` in another app was identified. The AppKit fixture's in-process enqueue above is not an Apple Events result. | A cooperating app could explicitly implement such a command; that would be app-specific, not an unmodified-target transport. |
 
 Prior [unmodified Chrome controls](UNMODIFIED.md#フォーカスprimer-の切り分け) provide a separate complete Canvas result with stamped fields, synthetic focus and primer: **3/3** strokes, **0/3** with either focus or primer alone. They used A's ASCII typing rather than marked input. Keep the two series distinct. Next compare the same Canvas and geometry with raw-only, stamped-only, focus-only and focus-plus-primer, measure left-button state through the full stroke, and pair key-window instrumentation with front PID, AX/DOM focus, and IME logs.
+
+## Follow-up: HID fields versus window-targeted drag
+
+The listen-only [CGEventTap](evidence/DragTap.swift) sampled two successful foreground HID strokes over the disposable Canvas window. Each stroke had type 1 (down), type 6 twice (dragged), and type 2 (up). The public fields below are those seen at the session tap; the zero window fields there are not a prescription for targeting B.
+
+| Field | Down | Dragged | Up |
+|---|---|---|---|
+| Event number, button number (left), delta X/Y, instant mouser, subtype, both window-under-pointer fields | 0 | 0 | 0 |
+| Click state | 1 | 1 | 1 |
+| Pressure | 1 | 1 | 0 |
+| Flags | `0x20000000` | `0x20000000` | `0x20000000` |
+| HID left state / combined-session left state | true / true | true / true | false / false |
+| Canvas `MouseEvent.buttons` | 1 | 1 | 0 |
+
+Mode 7 `drag-fields` sends down, two real `leftMouseDragged` events, and up; it retains the window target and samples the public fields and global button state immediately before posting. Reproduce with `.work/drive 7 drag-fields B_PID B_CGWID A_PID "Parachute Takeover B" 56 412 100,10` at the measured 640×540 fixture geometry. Keep HID posting as a foreground control only. For the tap, run `swiftc evidence/DragTap.swift -o .work/drag-tap && .work/drag-tap` from this directory and park no other windows in the tap's physical fixture region while sampling.
+
+Chromium 159's `components/input/web_input_event_builders_mac.mm` maps `NSEventTypeLeftMouseDragged` to a mouse move with a left button, while `ModifiersFromEvent(NSEvent*)` independently adds the held-left modifier from AppKit's `[NSEvent pressedMouseButtons]`. A down/drag/up type sequence and matching pressure are therefore not evidence that Chromium inferred a held button. The global button states sampled by the sender are supporting evidence, not a direct observation of AppKit's state in B.
+
+The marked-IME batch is inconclusive: A received plain `ka` even after the input source reported Kotoeri Japanese and A's fixture field was focused. The guarded HID composition helper and a desktop-keyboard attempt did not establish marked `か` either. No new gesture was dispatched in any of those setup failures. Neither zero early blur events nor a held move in a non-IME control would count toward the two required A-composing trials.
+
+### What reached B with A on ABC
+
+This is a delivery control, **not** a simultaneous-IME result. Counts below are per route, with two trials for each measured effect. AXPress is a semantic action, not a drag, wheel, or text transport; its text alternatives are compared separately. The [synthetic trial records](evidence/proxy-input-followup.jsonl) include the HID dump, both drag variants, and the text delivery comparison.
+
+| B target | Coordinate → AXPress click / drag / scroll / text | SkyLight click | SkyLight drag | SkyLight scroll | SkyLight Unicode |
+|---|---|---|---|---|---|
+| Same-PID Chrome | Not run / N/A / N/A / N/A | Not run | Not run | Not run | B **0/2**; A's field changed **2/2** |
+| Shadow Chrome | **2/2** fixture button / N/A / N/A / N/A | **2/2** fixture button | See Canvas | **2/2**, page moved 220 px | **2/2**, prepared field |
+| Electron | Not run / N/A / N/A / N/A | Not run | Not run | Not run | Not run |
+| TextEdit | Not run / N/A / N/A / N/A | Not run | Not run | Not run | Not run |
+| SwiftUI custom view | Not run / N/A / N/A / N/A | Not run | Not run | Not run | Not run |
+| Canvas in shadow Chrome | No AX element for the Canvas gesture / N/A / N/A / N/A | No independent click trial | Held move **0/2** with the observed HID flag, and **0/2** with the initial non-coalesced flag | Page-scroll result above; no Canvas-specific wheel handler measured | No Canvas text field; fixture field measured above |
+
+| Text route | Shadow Chrome B | Same-PID Chrome B |
+|---|---|---|
+| `AXSelectedText` | **0/2** observed B input, despite status 0 | **0/2** observed B input, despite status 0 |
+| `AXValue` | **2/2** exact B page input | **2/2** exact B page input; A remained the AX input recipient |
+| PID Unicode | **2/2** exact B page input to the prepared field | B **0/2**; A received input **2/2** |
+| SkyLight window-targeted Unicode (mode 2) | **2/2** exact B page input to the prepared field | B **0/2**; A received input **2/2** despite B's window ID |
+
+The text payload was `にほんご比較`, delivered with ABC selected; this verifies that successful B delivery did not need the Japanese IME. It does **not** verify that A can compose concurrently. For all these controls the sampled front PID and A's AX focused-window title matched A; B's external AX readback returned `window=none`, so AppKit key-window state was **unmeasured**. The separate page and AX logs locate the input effect: the click hit B's button, the partial drag moved B's AX descendant focus to the web area, and same-PID raw Unicode went to A's field. An immediate AX readback of the new `AXValue` showed `exact=false` even where the page reported exact input afterward; AX status alone would misclassify the result.
+
+To reproduce the text comparison with disposable windows, build `swiftc evidence/NeverKeyLink.swift -o .work/never-key-link`, then run `.work/never-key-link B_PID fixture-selected-text B_CGWID` and `.work/never-key-link B_PID fixture-value B_CGWID` against the reset fixture field. For raw Unicode, prepare B's field, re-focus A, and use `.work/drive MODE unicode B_PID B_CGWID A_PID "Parachute Takeover B" X Y 'にほんご比較'` (mode 1 or 2; use `same-window-unicode` instead of `unicode` only when both windows are in the same disposable Chrome PID). Verify the actual A/B page recipient after each invocation.
+
+With the observed HID flag, the sender posted all four events in both trials, with both window fields set to B and the remaining listed fields matching the tap. B observed down, two moves, up in trial 1 and down, one move, up in trial 2. All observed moves had `buttons=0`. The sender sampled both global left states as false throughout. This rules out the public fields tested here as a sufficient fix; it does not prove what AppKit reported inside B or rule out all other delivery routes.
+
+Re-signed LSUIElement Chrome was not retried in this loop: the [previous side probe](SHADOW-ACTIVATION-POLICY.md) did not yield a usable window.
