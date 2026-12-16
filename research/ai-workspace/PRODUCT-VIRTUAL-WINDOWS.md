@@ -104,6 +104,31 @@ The bottom clamp is not the earlier push down to the menu-bar boundary: this tim
 
 See [post-reboot trial evidence](evidence/targeted-title-drag-reboot.jsonl). The VM runner and raw logs are `window-strip-loop.py`, `title-drag-reboot.log`, and `title-drag-retry.log` under `~/.devin-files/parachute-virtual-windows/`.
 
+#### Minimal side exposure and backdrop shield
+
+The 1× VM used 640 × 540 previously selected Chrome B windows. Each placement started only after A reported fresh marked `か`. The overlap dimensions below are from WindowServer readback, not from the AX request.
+
+| Placement | Requested → actual origin | Actual physical / virtual overlap | Result (two trials each) | Distinct complete SCWindow frames |
+|---|---|---|---|---|
+| 2 px side | (1598, 200) → unchanged | 2 × 540 / 638 × 1 | Stayed on Space 1; A committed on Return | 25, 25 |
+| Equal area | (1560, 235) → unchanged | 40 × 540 / 600 × 36 | Stayed on Space 1; A committed on Return | 25, 24 |
+| 1 px side | (1599, 200) → (1599, 769) | 1 × 431 / 639 × 540 | Moved to virtual Space 24; A blurred and composition ended early | 26, 25 |
+| Zero physical side | (1600, 200) → (1600, 769) | 0 / 640 × 540 | Moved to virtual Space 24; A blurred and composition ended early | 26, 25 |
+| Bottom corner | (1599, 1199) → (1599, 1230) | 0 / 1 × 540 | Moved to virtual Space 24; A blurred and composition ended early | 24, 25 |
+| One virtual pixel control | (961, 200) → unchanged | 639 × 540 / 1 × 1 | Stayed on Space 1; A committed on Return | 25, 23 |
+
+The smallest **physical area that stayed** in this batch was 1,080 px, not 2 px. Positive physical intersection was not sufficient in the final 1 px-side readbacks; area at least as large as virtual overlap is consistent with the sampled outcomes, but the clamp changes the geometry at the same time and the measurements do not establish a general assignment rule. The corner placement aimed for one physical pixel but landed with none. No trial reached a true 1 × 1 or 2 × 1 physical overlap. SCWindow stayed live with 1 × 1 virtual overlap when most of B was physical; that does not establish liveness with only 1 × 1 virtual overlap *and* negligible physical overlap.
+
+Scroll advanced B by 160 px in both 2 px-side trials. AXPress incremented the fixture counter in both one-virtual-pixel controls, but was refused in both 2 px-side trials. The guarded Command-down Canvas and AXValue requests refused before dispatch in both placements (`no validated AX target`). This does not distinguish fixture-coordinate or AX lookup failure from a placement limitation. AX focus was sampled; Chrome native key and first-responder state were not independently measured.
+
+The research-only `WindowStrip shield-excluding` panel is click-through and captures one backdrop image with B excluded before ordering itself front, so the capture cannot include the shield. It does not update with the background. In two 3 × 540 strip trials, all 1,620 bare pixels differed from the matched no-B crop (mean absolute sRGB channel error 81.77 and 81.42 of 255). With the shield, 542 pixels still differed in each trial (mean 4.80; peak 51). That is a large reduction, not an invisible strip. A cursor move over the shield and a separate AX move of A left B's sampled geometry and Space unchanged and A committed on Return in both trials.
+
+Minimizing A after Return left B on Space 1 at (1597, 200), with 26 and 25 distinct complete SCWindow frames. Fullscreen A switched the active physical Space in both trials; B's membership stayed on Space 1 but its frame returned onscreen to (60, 110) and remained there on exit. The fullscreen samples had only 4 and 2 distinct hashes out of 18 complete frames each. In a separate two-trial batch after Return, adding a second virtual display while B was at (1597, 200) likewise brought B back to (60, 110) on Space 1, and removing the added display did not put B back. These samples do not identify whether Chrome or WindowServer repositioned B. An ordinary desktop-to-desktop switch was not tested; the physical display had only one desktop Space in this run.
+
+In two IME-gated retries with three previously selected B windows, all three read back at (1597, 200) on Space 1, with no sampled AX focus loss or early composition end at the placement checkpoint. The concurrent SCWindow helpers emitted no ready or frame records before the watchdog; the trials did not reach Return. The cause of the capture timeout is unknown, and simultaneous live rendering remains unverified.
+
+See [trial evidence](evidence/minimal-side-exposure.jsonl). Raw VM logs (`micro-side.log`, `micro-shield.log`, `micro-robustness.log`, `micro-triple-retry.log`) and crops are under `~/.devin-files/parachute-virtual-windows/`. The invisibility and robustness gates failed; no product integration, installed E2E, or ZIP rebuild was done.
+
 ### Installed build: three parked windows and a physical Space switch
 
 On the VM, park the three Chrome fixture windows from the app menu before entering Japanese text in same-PID A. Move A using the existing AX position probe, then switch the physical desktop from Space 1 to Space 386 and back using Mission Control or Control–Right/Left. Keep the previews closed, sample the three B windows with `VirtualWindowProbe.swift`, and restore each from the menu.

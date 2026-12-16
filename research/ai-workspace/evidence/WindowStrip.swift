@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import ScreenCaptureKit
 
 private func emit(_ data: [String: Any]) {
@@ -64,6 +65,20 @@ private final class MarkerFrames: NSObject, SCStreamOutput {
     }
 }
 
+private func rgbImage(_ path: String) -> (width: Int, height: Int, bytes: [UInt8])? {
+    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+          let space = CGColorSpace(name: CGColorSpace.sRGB),
+          let ctx = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+                              bytesPerRow: image.width * 4, space: space,
+                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+          let bytes = ctx.data else { return nil }
+    ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    return (image.width, image.height,
+            Array(UnsafeBufferPointer(start: bytes.assumingMemoryBound(to: UInt8.self),
+                                      count: image.width * image.height * 4)))
+}
+
 @main
 struct WindowStrip {
     @MainActor static func main() async throws {
@@ -75,6 +90,22 @@ struct WindowStrip {
             emit(["display": [physical.minX, physical.minY, physical.width, physical.height],
                   "visible": [visible.minX, main.frame.maxY - visible.maxY, visible.width, visible.height],
                   "notchInset": main.safeAreaInsets.top, "scale": main.backingScaleFactor])
+            return
+        }
+        if args.first == "diff", args.count == 3 {
+            guard let a = rgbImage(args[1]), let b = rgbImage(args[2]),
+                  a.width == b.width, a.height == b.height else { exit(3) }
+            var changed = 0, sum = 0, peak = 0
+            for i in stride(from: 0, to: a.bytes.count, by: 4) {
+                let differences = (i..<i+3).map { abs(Int(a.bytes[$0]) - Int(b.bytes[$0])) }
+                let error = differences.max()!
+                changed += error > 0 ? 1 : 0
+                sum += differences.reduce(0, +)
+                peak = max(peak, error)
+            }
+            let pixels = a.width * a.height
+            emit(["pixels": pixels, "changed": changed, "peakChannelError": peak,
+                  "meanChannelError": Double(sum) / Double(pixels * 3)])
             return
         }
         if args == ["physical-marker"], CGPreflightScreenCaptureAccess() {
@@ -118,8 +149,9 @@ struct WindowStrip {
             post(.leftMouseUp, end)
             return
         }
-        if args.first == "shield", args.count == 5 {
-            let values = args.dropFirst().compactMap(Double.init)
+        if (args.first == "shield" && args.count == 5) || (args.first == "shield-excluding" && args.count == 6) {
+            let ownsBackdrop = args.first == "shield-excluding"
+            let values = args.suffix(4).compactMap(Double.init)
             guard values.count == 4, values.allSatisfy(\.isFinite) else { exit(2) }
             let rect = CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
             guard physical.contains(rect), !rect.isEmpty, rect.height <= 8 || rect.width <= 8,
@@ -133,6 +165,25 @@ struct WindowStrip {
             panel.backgroundColor = .black
             panel.hasShadow = false
             panel.ignoresMouseEvents = true
+            if ownsBackdrop {
+                guard #available(macOS 14, *), CGPreflightScreenCaptureAccess(),
+                      let wid = UInt32(args[1]), main.backingScaleFactor == 1 else { exit(2) }
+                let shareable = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                guard let display = shareable.displays.first(where: { $0.displayID == CGMainDisplayID() }),
+                      let excluded = shareable.windows.first(where: { $0.windowID == wid && $0.title == "Parachute Takeover B" })
+                else { exit(3) }
+                let filter = SCContentFilter(display: display, excludingWindows: [excluded])
+                let config = SCStreamConfiguration()
+                config.sourceRect = rect.offsetBy(dx: -physical.minX, dy: -physical.minY)
+                config.width = Int(rect.width)
+                config.height = Int(rect.height)
+                config.showsCursor = false
+                let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                let view = NSImageView(frame: NSRect(origin: .zero, size: rect.size))
+                view.imageScaling = .scaleAxesIndependently
+                view.image = NSImage(cgImage: image, size: rect.size)
+                panel.contentView = view
+            }
             panel.orderFrontRegardless()
             emit(["kind": "ready", "wid": panel.windowNumber, "level": panel.level.rawValue])
             try await Task.sleep(for: .seconds(9))
