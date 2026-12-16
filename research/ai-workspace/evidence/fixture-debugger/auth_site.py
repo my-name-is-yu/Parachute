@@ -1,14 +1,15 @@
+import argparse
 from base64 import b64encode
 from hashlib import sha1
 from http.cookies import SimpleCookie
 from http.server import ThreadingHTTPServer
 import json
 from secrets import token_urlsafe
-import sys
 from threading import Event
+import time
 from urllib.parse import parse_qs, urlsplit
 
-from lab import Handler
+from lab import Handler, add_preflight_arguments, serve_commands, validate_preflight_arguments
 
 
 PAGE = """<!doctype html><meta charset=utf-8><title>Parachute Auth Fixture</title>
@@ -135,13 +136,25 @@ class AuthHandler(Handler):
 
 
 if __name__ == "__main__":
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 49317
-    with ThreadingHTTPServer(("127.0.0.1", port), AuthHandler) as server:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("port", nargs="?", default=49317, type=int)
+    add_preflight_arguments(parser)
+    args = parser.parse_args()
+    validate_preflight_arguments(parser, args)
+    with ThreadingHTTPServer(("127.0.0.1", args.port), AuthHandler) as server:
         server.sessions = {}
         server.ended = Event()
-        server.record = lambda path, row: print(json.dumps({"path":path, **row}), flush=True)
-        print(f"http://127.0.0.1:{server.server_port}/auth/login", flush=True)
+        url = f"http://127.0.0.1:{server.server_port}/auth/login"
+        server.record = lambda path, row: print(json.dumps({
+            **({"ns": time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)} if args.preflight else {}),
+            "path":path, **row}), flush=True)
         try:
-            server.serve_forever()
+            if args.preflight:
+                serve_commands(server, args, url)
+            else:
+                print(url, flush=True)
+                server.serve_forever()
         except KeyboardInterrupt:
+            pass
+        finally:
             server.ended.set()

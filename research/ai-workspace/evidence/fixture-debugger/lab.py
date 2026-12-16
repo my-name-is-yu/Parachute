@@ -1,3 +1,4 @@
+import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -175,7 +176,11 @@ class Handler(BaseHTTPRequestHandler):
             except Empty:
                 command = "wait"
             try:
-                self.reply(command)
+                if command != "wait" and (gate := getattr(self.server, "gate", None)):
+                    if not gate(command, self.reply):
+                        self.reply("wait")
+                else:
+                    self.reply(command)
             except (BrokenPipeError, ConnectionResetError):
                 pass
         else:
@@ -194,22 +199,67 @@ class Handler(BaseHTTPRequestHandler):
         self.reply("ok")
 
 
-def main():
-    output = Path(sys.argv[1])
-    port = int(sys.argv[2]) if len(sys.argv) > 2 else 0
-    with output.open("x") as log, ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
-        server.commands = Queue()
-        server.record = lambda channel, row: print(json.dumps({"ns": time.clock_gettime_ns(time.CLOCK_UPTIME_RAW),
-            "channel": channel, **row}), file=log, flush=True)
-        Thread(target=server.serve_forever, daemon=True).start()
-        print(f"http://127.0.0.1:{server.server_port}/trial?role=A", flush=True)
+def add_preflight_arguments(parser):
+    parser.add_argument("--preflight", type=Path)
+    parser.add_argument("--inventory", type=Path)
+
+
+def serve_commands(server, args, url):
+    server.commands = Queue()
+    if args.preflight:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from chrome_trial_live import Rejected, dispatch_fixture_command
+
+        def gate(command, deliver, channel="sent"):
+            def send(raw, send_ns):
+                server.record(channel, {"op": json.loads(raw)["op"], "send_ns": send_ns})
+                deliver(raw)
+
+            try:
+                expected = json.loads(args.preflight.read_text())
+                dispatch_fixture_command(expected, args.inventory.resolve(), command, send)
+            except (BrokenPipeError, ConnectionResetError):
+                raise
+            except (Rejected, OSError, ValueError, KeyError, TypeError):
+                server.record("refused", {})
+                return False
+            return True
+
+        server.gate = gate
+    Thread(target=server.serve_forever, daemon=True).start()
+    print(url, flush=True)
+    try:
         for line in sys.stdin:
             command = line.strip()
-            server.record("issued", {"op": command})
-            server.commands.put(command)
-            if command == "stop":
-                break
+            if args.preflight:
+                if command == "stop":
+                    break
+                gate(command, server.commands.put, "issued")
+            else:
+                server.record("issued", {"op": command})
+                server.commands.put(command)
+                if command == "stop":
+                    break
+    finally:
         server.shutdown()
+
+
+def validate_preflight_arguments(parser, args):
+    if bool(args.preflight) != bool(args.inventory):
+        parser.error("--preflight and --inventory must be supplied together")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("output", type=Path)
+    parser.add_argument("port", nargs="?", default=0, type=int)
+    add_preflight_arguments(parser)
+    args = parser.parse_args()
+    validate_preflight_arguments(parser, args)
+    with args.output.open("x") as log, ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+        server.record = lambda channel, row: print(json.dumps({"ns": time.clock_gettime_ns(time.CLOCK_UPTIME_RAW),
+            "channel": channel, **row}), file=log, flush=True)
+        serve_commands(server, args, f"http://127.0.0.1:{server.server_port}/trial?role=A")
 
 
 if __name__ == "__main__":
