@@ -74,3 +74,20 @@ One scored trial per phase-3 dispatch row. The selected-text trials replaced UTF
 | B — AppKit B / single focus record, then private PID keyboard | Focus record returned `0`, but B (1026) stayed non-key. Down/up named B; A (1025) handled `x`. B's text stayed `seed`. | Fixture started and remained active; A stayed key with the same responder. Mark 5/5 before the handler, 0/14 after. No sampled cursor delta. Inactive app scenario unmeasured. |
 | C — AppKit B / private PID down/drag/up | B (1047) window number and intended locations at application receipt; `pressedMouseButtons=0` there. No B canvas drag handler or paint, so in-view held state was unmeasured. | A (1046) resigned key on down and B became key. Mark 14/14; no sampled cursor delta. |
 | D — TextEdit second document and Chrome second window | Not run: A/B failed to reach B's editor and C failed to reach the drag consumer. | Not measured. |
+
+## Inactive fixture and receiver routing follow-up
+
+| Target / route | Delivery and effect | Continuity |
+|---|---|---|
+| Inactive AppKit / private key | Tagged B receipt, fixture's formerly key A editor handled `x`; fixture had no key window and B remained `seed`. | Foreground editor H 13/13; fixture inactive. |
+| Inactive AppKit / full focus sequence then private key | Four statuses 0; B remained non-key and unchanged; fixture A handled `x`. | Foreground H 25/25; foreground PID unchanged, but target fixture reported local activation. |
+| Inactive AppKit / full focus sequence only | Same local activation, no B key transition, no keyboard dispatch. | Foreground H 26/26; foreground PID unchanged. |
+| Inactive AppKit / baseline private mouse | B's window hit the canvas, which rejected first mouse; no canvas events or paint. | Foreground H 14/14; fixture inactive. |
+| Active AppKit / baseline versus touch subtype 3 | Both hit the canvas, got first-mouse rejection and failed to paint. | A lost key in both; B became key. |
+| Active AppKit / accepts first mouse | Canvas handled down/drag/up; local-latch paint with in-handler `pressedMouseButtons=0`. | A lost key; B became key. |
+| Active AppKit / accepts first mouse, B cannot become key | Same canvas delivery and paint, B stayed non-key. | A remained key; H 14/14. Receiver-owned window policy only. |
+| Active AppKit / tracking loop | Inside accepted mouse-down, the loop dequeued drag and up, so separate drag/up callbacks did not run. | A lost key; B became key. |
+| Inactive AppKit / accepts first mouse | Local-latch paint with in-handler `pressedMouseButtons=0`; B stayed non-key. | Foreground H 13/13, fixture stayed inactive. |
+| Same-PID Chrome / private key stamped for B | Both private calls made, but only A's DOM saw trusted `x` down/up and input; A changed to `zxseed`, B logged no keys/input. | A's synthetic foreground typing was disturbed. No real IME trial. |
+
+No AppKit arm in this follow-up showed a sampled cursor delta. H denotes observed synthetic marked-text, responder, and key/active continuity in the human editor, not a physical IME trial.

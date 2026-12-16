@@ -21,7 +21,45 @@ func skySymbol<T>(_ name: String, as: T.Type) -> T? {
 }
 
 @MainActor
-func skyPost(_ event: CGEvent, pid: pid_t, target: Int32, arm: Int, windowLocation: CGPoint? = nil) -> Bool {
+func chromeKeyProbe(_ args: [String]) {
+    guard args.count == 4, let pid = pid_t(args[0]), let a = Int32(args[1]), let b = Int32(args[2]),
+          a != b, ["control", "private"].contains(args[3]),
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+          NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.google.Chrome",
+          let rows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]],
+          [(a, "A"), (b, "B")].allSatisfy({ wid, label in
+              rows.contains { row in
+                  row[kCGWindowOwnerPID as String] as? pid_t == pid
+                      && row[kCGWindowNumber as String] as? Int32 == wid
+                      && (row[kCGWindowName as String] as? String)?.hasPrefix("Universal Control Key \(label) ") == true
+              }
+          }) else {
+        emit("chrome-key-refused", ["reason": "foreground Chrome fixture window identity not verified"])
+        return
+    }
+    let privatePost = args[3] == "private"
+    guard CGPreflightPostEventAccess(),
+          let source = CGEventSource(stateID: privatePost ? .privateState : .hidSystemState) else {
+        emit("chrome-key-refused", ["reason": "posting access or event source unavailable"])
+        return
+    }
+    for down in [true, false] {
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: privatePost ? 7 : 6, keyDown: down) else {
+            emit("chrome-key-refused", ["reason": "could not create keyboard event"])
+            return
+        }
+        if privatePost {
+            guard skyPost(event, pid: pid, target: b, arm: 5) else { return }
+        } else {
+            event.post(tap: .cghidEventTap)
+        }
+        emit("chrome-key-posted", ["route": args[3], "down": down, "pid": pid])
+    }
+}
+
+@MainActor
+func skyPost(_ event: CGEvent, pid: pid_t, target: Int32, arm: Int,
+             windowLocation: CGPoint? = nil, mouseSubtype: Int64? = nil) -> Bool {
     guard let post: SkyPostToPid = skySymbol("SLEventPostToPid", as: SkyPostToPid.self) else {
         emit("pid-refused", ["reason": "SLEventPostToPid unresolved"])
         return false
@@ -39,6 +77,10 @@ func skyPost(_ event: CGEvent, pid: pid_t, target: Int32, arm: Int, windowLocati
         }
         setLocation(raw, windowLocation.x, windowLocation.y)
         set(raw, 1, 1)
+        if let mouseSubtype {
+            set(raw, 3, 0)
+            set(raw, 7, mouseSubtype)
+        }
     }
     set(raw, 40, Int64(pid))
     set(raw, 51, Int64(target))
@@ -65,7 +107,7 @@ func fixturePSN(_ pid: pid_t, window: UInt32) -> [UInt8]? {
 }
 
 @MainActor
-func skyFocusRecord(_ pid: pid_t, window: Int32) {
+func skyFocusRecord(_ pid: pid_t, window: Int32, kind: UInt8 = 0x0D, subtype: UInt8 = 0x01) {
     guard let post: SkyPostRecord = skySymbol("SLPSPostEventRecordTo", as: SkyPostRecord.self) else {
         emit("skylight-focus-unavailable", ["reason": "SLPSPostEventRecordTo unresolved"])
         return
@@ -76,12 +118,17 @@ func skyFocusRecord(_ pid: pid_t, window: Int32) {
     }
     var record = [UInt8](repeating: 0, count: 0xF8)
     record[0x04] = 0xF8
-    record[0x08] = 0x0D
+    record[0x08] = kind
     var little = window.littleEndian
     withUnsafeBytes(of: &little) { record.replaceSubrange(0x3C..<0x40, with: $0) }
-    record[0x8A] = 0x01
+    if kind == 0x0D {
+        record[0x8A] = subtype
+    } else {
+        record[0x3A] = 0x10
+        record.replaceSubrange(0x20..<0x30, with: repeatElement(UInt8(0xFF), count: 16))
+    }
     let status = psn.withUnsafeBytes { post($0.baseAddress!, record) }
-    emit("skylight-focus", ["status": status, "target": window])
+    emit("skylight-focus", ["status": status, "target": window, "kind": kind, "subtype": record[0x8A]])
 }
 
 final class ProbeApplication: NSApplication {
@@ -98,6 +145,35 @@ final class ProbeApplication: NSApplication {
                                  "globalHeld": buttons & 1 != 0, "pressedMouseButtons": buttons,
                                  "tagged": event.cgEvent?.getIntegerValueField(.eventSourceUserData)
                                      == probeMarker + Int64(arm)])
+        }
+        super.sendEvent(event)
+    }
+
+    override func nextEvent(matching mask: NSEvent.EventTypeMask, until expiration: Date?,
+                            inMode mode: RunLoop.Mode, dequeue: Bool) -> NSEvent? {
+        let event = super.nextEvent(matching: mask, until: expiration, inMode: mode, dequeue: dequeue)
+        if Self.activeProbe == 7 && mode == .eventTracking {
+            emit("application-tracking", ["kind": event?.type.rawValue ?? 0, "mask": mask.rawValue,
+                                          "dequeue": dequeue])
+        }
+        return event
+    }
+}
+
+final class ProbeWindow: NSWindow {
+    var preventKey = false
+    override var canBecomeKey: Bool { !preventKey && super.canBecomeKey }
+
+    override func sendEvent(_ event: NSEvent) {
+        if ProbeApplication.activeProbe == 7,
+           [.leftMouseDown, .leftMouseDragged, .leftMouseUp].contains(event.type),
+           let contentView {
+            let point = contentView.convert(event.locationInWindow, from: nil)
+            let hitCanvas = contentView.hitTest(point) is TrackingView
+            emit("window-mouse", ["kind": event.type.rawValue, "wid": windowNumber,
+                                  "key": isKeyWindow, "hitCanvas": hitCanvas,
+                                  "clickCount": event.clickCount, "subtype": event.subtype.rawValue,
+                                  "button": event.buttonNumber, "pressure": event.pressure])
         }
         super.sendEvent(event)
     }
@@ -123,11 +199,13 @@ extension Fixture {
                              "targetIsKey": target.isKeyWindow, "cursorChanged": CGEvent(source: nil)?.location != cursor])
     }
 
-    func pidEvents(_ arm: Int) {
+    func pidEvents(_ arm: Int, inactive: Bool = false, focusOnly: Bool = false, firstMouse: Bool = false,
+                   mouseSubtype: Int64? = nil, preventKey: Bool = false, track: Bool = false) {
         let postPermission = CGPreflightPostEventAccess()
         emit("pid-begin", ["arm": arm, "postPermission": postPermission])
         guard postPermission else { emit("pid-refused", ["reason": "post access unavailable"]); return }
-        guard let target, let counter, !target.isKeyWindow, human?.isKeyWindow == true else {
+        guard let target, let counter, let human, !target.isKeyWindow,
+              inactive ? !NSApp.isActive : human.isKeyWindow else {
             emit("pid-refused", ["reason": "wrong fixture key state"])
             return
         }
@@ -143,15 +221,30 @@ extension Fixture {
         }
         emit("pid-source-ready", ["arm": arm])
         ProbeApplication.activeProbe = arm
+        if arm == 7 {
+            canvases.first?.firstMouse = firstMouse
+            canvases.first?.track = track
+            (target as? ProbeWindow)?.preventKey = preventKey
+        }
         if arm == 6 {
+            if inactive {
+                skyFocusRecord(getpid(), window: Int32(human.windowNumber), subtype: 0x02)
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.12))
+            }
             skyFocusRecord(getpid(), window: Int32(target.windowNumber))
+            if inactive {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.12))
+                for kind: UInt8 in [1, 2] {
+                    skyFocusRecord(getpid(), window: Int32(target.windowNumber), kind: kind)
+                }
+            }
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
             emit("skylight-focus-readback", ["targetIsKey": target.isKeyWindow,
-                                               "humanIsKey": human?.isKeyWindow ?? false,
+                                               "humanIsKey": human.isKeyWindow,
                                                "active": NSApp.isActive,
                                                "frontPID": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0])
         }
-        if arm == 3 || arm == 5 || arm == 6 {
+        if !focusOnly && (arm == 3 || arm == 5 || arm == 6) {
             for down in [true, false] {
                 guard let event = CGEvent(keyboardEventSource: source, virtualKey: arm == 3 ? 17 : 7,
                                           keyDown: down) else { return }
@@ -163,7 +256,7 @@ extension Fixture {
                     event.postToPid(getpid())
                 }
             }
-        } else {
+        } else if !focusOnly {
             for (type, x) in [(CGEventType.leftMouseDown, 45), (.leftMouseDragged, 82), (.leftMouseUp, 110)] {
                 let localPoint = CGPoint(x: x, y: 31)
                 let nsPoint = target.convertPoint(toScreen: localPoint)
@@ -179,7 +272,7 @@ extension Fixture {
                 if arm == 7 {
                     let stamp = CGPoint(x: localPoint.x, y: target.frame.height - localPoint.y)
                     let posted = skyPost(event, pid: getpid(), target: Int32(target.windowNumber),
-                                         arm: arm, windowLocation: stamp)
+                                         arm: arm, windowLocation: stamp, mouseSubtype: mouseSubtype)
                     emit("skylight-mouse-post", ["kind": type.rawValue, "posted": posted])
                 } else {
                     event.postToPid(getpid())
@@ -193,6 +286,8 @@ extension Fixture {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self else { return }
             emit("pid-readback", ["arm": arm, "targetIsKey": target.isKeyWindow,
+                                  "active": NSApp.isActive, "humanIsKey": human.isKeyWindow,
+                                  "frontPID": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0,
                                   "targetText": self.probeEditor?.string ?? "",
                                   "paintPoints": self.canvases.map { $0.points.count },
                                   "cursorChanged": CGEvent(source: nil)?.location != initialCursor])

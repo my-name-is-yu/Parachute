@@ -15,6 +15,23 @@ const log = (event, data = {}) => {
   document.body.dataset.lastEvent = event;
   fetch('event', {method: 'POST', body: JSON.stringify({event, ...data})}).catch(() => {});
 };
+const keyProbe = new URLSearchParams(location.search).get('keyProbe');
+if (keyProbe && /^[AB]-[a-f0-9]+$/.test(keyProbe)) {
+  const [label, token] = keyProbe.split('-');
+  document.title = `Universal Control Key ${label} ${token}`;
+  const editor = document.querySelector('#editor');
+  const state = () => ({label, focused: document.hasFocus(), editor: document.activeElement === editor,
+                        value: editor.value});
+  editor.focus();
+  for (const event of ['focus', 'blur']) {
+    window.addEventListener(event, () => log(`key-probe-${event}`, state()));
+  }
+  for (const event of ['keydown', 'keyup', 'input']) {
+    document.addEventListener(event, e => log(`key-probe-${event}`,
+      {...state(), key: e.key, trusted: e.isTrusted}));
+  }
+  log('key-probe-ready', state());
+}
 document.querySelector('#count').onclick = () => {
   output.value = Number(output.value) + 1;
   output.style.backgroundColor = Number(output.value) % 2 ? 'tomato' : 'skyblue';

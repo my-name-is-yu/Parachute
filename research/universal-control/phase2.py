@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import time
 import uuid
+from contextlib import nullcontext
 
 from harness import (WORK, capture, continuity, emit, engine, find_node,
                      human_fixture, page, read_log, wait_for, window)
@@ -18,17 +19,73 @@ def state(output, commands):
             if not ready or not marked:
                 emit(f"fixture/{command}", setup="failed to establish key and mark")
                 continue
-            start = len(read_log(log))
-            proc.stdin.write(f"{command}\n".encode())
-            proc.stdin.flush()
-            complete = "scoped-text" if command == "scoped-text" else "pid-readback"
-            wait_for(lambda: proc.poll() is not None or any(
-                row["event"] in {complete, "pid-refused"} for row in read_log(log)[start:]
-            ), 2.0)
-            time.sleep(0.25)
-            records = read_log(log)[start:]
-            emit(f"fixture/{command}", windows=ready, human=continuity(records), exit=proc.poll(),
-                 events=[event for event in records if event["event"] != "human"])
+            inactive = command.startswith("inactive-")
+            human_log = output / f"{command}-foreground.jsonl"
+            foreground = human_fixture(human_log, "appkit") if inactive else nullcontext((None, None, True))
+            with foreground as (_, observer, observer_marked):
+                if not observer_marked or (inactive and not wait_for(
+                    lambda: any(row["event"] == "human" and not row["active"] for row in read_log(log)[-3:])
+                )):
+                    emit(f"fixture/{command}", setup="separate foreground composition or target inactivity missing")
+                    continue
+                start = len(read_log(log))
+                human_start = len(read_log(human_log)) if inactive else start
+                proc.stdin.write(f"{command}\n".encode())
+                proc.stdin.flush()
+                complete = "scoped-text" if command == "scoped-text" else "pid-readback"
+                wait_for(lambda: proc.poll() is not None or any(
+                    row["event"] in {complete, "pid-refused"} for row in read_log(log)[start:]
+                ), 2.0)
+                time.sleep(0.25)
+                records = read_log(log)[start:]
+                human_records = read_log(human_log)[human_start:] if inactive else records
+                emit(f"fixture/{command}", windows=ready, foreground=observer, human=continuity(human_records),
+                     exit=proc.poll(), events=[event for event in records if event["event"] != "human"])
+
+
+def chrome_keys(output):
+    token = uuid.uuid4().hex[:8]
+    with page() as (url, events, _), (output / "chrome.log").open("w") as chrome_log:
+        launch = [CHROME, f"--user-data-dir={output / 'profile'}", "--no-first-run", "--new-window"]
+        with subprocess.Popen([*launch, f"{url}?keyProbe=B-{token}"], stdout=chrome_log, stderr=chrome_log) as proc:
+            try:
+                def find(label):
+                    return window("Google Chrome", f"Universal Control Key {label} {token}")
+
+                b = wait_for(lambda: find("B"), 12)
+                if not b or b["pid"] != proc.pid:
+                    emit("chrome/private-keys", setup="could not verify B in disposable Chrome process", events=events)
+                    return
+                subprocess.run([*launch, f"{url}?keyProbe=A-{token}"], stdout=chrome_log, stderr=chrome_log,
+                               check=True, timeout=10)
+                a = wait_for(lambda: find("A"), 12)
+                if not a or a["pid"] != b["pid"] or a["windowID"] == b["windowID"]:
+                    emit("chrome/private-keys", setup="could not verify two distinct same-PID windows", events=events)
+                    return
+
+                if not wait_for(lambda: any(e["event"] == "key-probe-ready" and e["label"] == "A"
+                                            and e["focused"] and e["editor"] for e in events), 2):
+                    emit("chrome/private-keys", setup="A's fixture editor was not focused", a=a, b=b, events=events)
+                    return
+
+                def post(route):
+                    result = subprocess.run([WORK / "fixture", "chrome-key-probe", str(proc.pid),
+                                             str(a["windowID"]), str(b["windowID"]), route],
+                                            capture_output=True, check=True, timeout=5, text=True)
+                    return [json.loads(line) for line in result.stdout.splitlines()]
+
+                control = post("control")
+                if not wait_for(lambda: any(e["event"] == "key-probe-keyup" and e["label"] == "A"
+                                            and e["key"] == "z" and e["focused"] and e["editor"] for e in events), 2):
+                    emit("chrome/private-keys", setup="foreground typing control did not reach A",
+                         a=a, b=b, control=control, events=events)
+                    return
+                sent = post("private")
+                time.sleep(0.5)
+                (output / "dom.json").write_text(json.dumps(events, indent=2))
+                emit("chrome/private-keys", a=a, b=b, control=control, sent=sent, events=events)
+            finally:
+                proc.terminate()
 
 
 def browser(output, owner, argv):
@@ -195,7 +252,8 @@ def chrome_startup(output):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
-    parser.add_argument("mode", choices=["state", "skylight", "browser", "automation", "chrome-startup"])
+    parser.add_argument("mode", choices=["state", "skylight", "inactive", "mouse-routing",
+                                         "browser", "automation", "chrome-startup", "chrome-keys"])
     parser.add_argument("parameters", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     output = args.output.resolve()
@@ -204,6 +262,13 @@ def main():
         state(output, ["scoped-text", "pid-session", "pid-private", "pid-key"])
     elif args.mode == "skylight":
         state(output, ["skylight-key", "skylight-focus-key", "skylight-mouse"])
+    elif args.mode == "inactive":
+        state(output, ["inactive-key", "inactive-focus-key", "inactive-mouse", "inactive-focus-only"])
+    elif args.mode == "mouse-routing":
+        state(output, ["skylight-mouse", "mouse-first", "mouse-subtype", "mouse-nonkey",
+                       "mouse-tracking", "inactive-mouse-first"])
+    elif args.mode == "chrome-keys":
+        chrome_keys(output)
     elif args.mode == "browser":
         owner, *command = args.parameters
         browser(output, owner, command)

@@ -51,7 +51,7 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         human.makeFirstResponder(editor)
         NSApp.activate(ignoringOtherApps: true)
 
-        let target = NSWindow(contentRect: CGRect(x: 530, y: 98, width: 385, height: 260),
+        let target = ProbeWindow(contentRect: CGRect(x: 530, y: 98, width: 385, height: 260),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         target.title = "Universal Control Target"
         target.delegate = self
@@ -77,6 +77,15 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
                 case "skylight-key\n": self.pidEvents(5)
                 case "skylight-focus-key\n": self.pidEvents(6)
                 case "skylight-mouse\n": self.pidEvents(7)
+                case "inactive-key\n": self.pidEvents(5, inactive: true)
+                case "inactive-focus-key\n": self.pidEvents(6, inactive: true)
+                case "inactive-focus-only\n": self.pidEvents(6, inactive: true, focusOnly: true)
+                case "inactive-mouse\n": self.pidEvents(7, inactive: true)
+                case "mouse-first\n": self.pidEvents(7, firstMouse: true)
+                case "mouse-subtype\n": self.pidEvents(7, mouseSubtype: 3)
+                case "mouse-nonkey\n": self.pidEvents(7, firstMouse: true, preventKey: true)
+                case "mouse-tracking\n": self.pidEvents(7, firstMouse: true, track: true)
+                case "inactive-mouse-first\n": self.pidEvents(7, inactive: true, firstMouse: true)
                 default: break
                 }
             }
@@ -160,8 +169,16 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         emit("resign-key", ["window": (notification.object as? NSWindow)?.windowNumber ?? 0])
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        emit("become-key", ["window": (notification.object as? NSWindow)?.windowNumber ?? 0])
+    }
+
     func applicationDidResignActive(_ notification: Notification) {
         emit("resign-active")
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        emit("become-active")
     }
 }
 
@@ -176,9 +193,35 @@ final class TrackingView: NSView {
     var usesGlobalState = false
     var localHeld = false
     var points: [CGPoint] = []
+    var firstMouse = false
+    var track = false
 
-    override func mouseDown(with event: NSEvent) { localHeld = true }
-    override func mouseUp(with event: NSEvent) { localHeld = false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        emit("canvas-first-mouse", ["accepts": firstMouse, "wid": window?.windowNumber ?? 0])
+        return firstMouse
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        localHeld = true
+        if ProbeApplication.activeProbe != nil {
+            emit("canvas-down", ["wid": event.windowNumber, "pressedMouseButtons": NSEvent.pressedMouseButtons])
+        }
+        if track, let window {
+            let deadline = Date(timeIntervalSinceNow: 0.2)
+            while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: deadline,
+                                              inMode: .eventTracking, dequeue: true) {
+                emit("canvas-tracking-event", ["kind": next.type.rawValue, "wid": next.windowNumber,
+                                               "pressedMouseButtons": NSEvent.pressedMouseButtons])
+                if next.type == .leftMouseUp { break }
+            }
+            localHeld = false
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        localHeld = false
+        if ProbeApplication.activeProbe != nil { emit("canvas-up", ["wid": event.windowNumber]) }
+    }
     override func mouseDragged(with event: NSEvent) {
         let buttons = NSEvent.pressedMouseButtons
         let globalHeld = buttons & 1 != 0
@@ -221,6 +264,10 @@ struct SwiftControls: View {
 @main
 struct FixtureMain {
     static func main() {
+        if CommandLine.arguments.dropFirst().first == "chrome-key-probe" {
+            chromeKeyProbe(Array(CommandLine.arguments.dropFirst(2)))
+            return
+        }
         let app = ProbeApplication.shared
         app.setActivationPolicy(.regular)
         let fixture = Fixture()
