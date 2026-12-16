@@ -4,6 +4,31 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_installed_inactive_park_round_trips(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "cross-app-product-direct.jsonl").read_text().splitlines()]
+        for app in ("Safari", "TextEdit", "Finder"):
+            attempts = {}
+            for row in rows:
+                if row["app"] == app:
+                    attempts.setdefault((row["run"], row["rep"]), {})[row["phase"]] = row
+            self.assertEqual(len(attempts), 2)
+            for phases in attempts.values():
+                park, restore = phases["park"], phases["restore"]
+                self.assertEqual(park["wid"], restore["wid"])
+                self.assertEqual(park["before"], restore["frame"])
+                self.assertEqual(park["spaces"], list(reversed(restore["spaces"])))
+                self.assertEqual(park["spaces"][0], [1])
+                self.assertNotEqual(park["spaces"][0], park["spaces"][1])
+                self.assertGreater(park["render"][0], 0)
+                for row in (park, restore):
+                    self.assertEqual(row["menuBar"], [1])
+                    self.assertEqual(row["front"], park["front"])
+                    self.assertEqual(len(row["front"]), 1)
+                    self.assertEqual(row["appearance"], [])
+                    self.assertFalse(row["early"])
+                    self.assertIsNotNone(row["aEndMs"])
+
     def test_cross_app_native_placement(self):
         rows = [json.loads(line) for line in Path(__file__).with_name(
             "cross-app-native-placement.jsonl").read_text().splitlines()]
@@ -32,6 +57,30 @@ class FixtureDebuggerEvidence(unittest.TestCase):
             self.assertEqual(row["phases"]["scroll"]["received"], [["wheel", 36, 190, 0], ["scroll", None, 180, None]])
             self.assertEqual(row["phases"]["create"]["requests"], [])
             self.assertEqual(row["phases"]["create"]["new"][0]["frame"], [0, 73, 640, 540])
+
+    def test_cross_app_native_stroke_controls(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "cross-app-native-tracking.jsonl").read_text().splitlines()]
+        controls = ("stroke-only", "tracked-stroke", "command-down")
+        for app in ("Safari", "Electron"):
+            arms = [row for row in rows if row["app"] == app]
+            self.assertEqual(tuple(row["operation"] for row in arms), controls)
+            for row in arms:
+                self.assertEqual(row["cursorChanges"], 0)
+                self.assertFalse(row["early"])
+                self.assertEqual(row["menuBar"], [1])
+                self.assertEqual(row["appearance"], [])
+                events = row["received"]
+                command = row["operation"] == "command-down"
+                self.assertEqual(row["commandDownObserved"], command)
+                if app == "Safari" and not command:
+                    self.assertEqual(events, [])
+                else:
+                    self.assertEqual(events[0][1:], ["mousedown", 36, 165, int(app == "Electron")])
+                    self.assertEqual(events[-1][1], "click")
+                    moves = [event for event in events if event[1] == "mousemove"]
+                    self.assertTrue(moves)
+                    self.assertTrue(all(event[-1] == 0 for event in moves))
 
     def test_cdp_canvas_boundary(self):
         rows = [json.loads(line) for line in Path(__file__).with_name(

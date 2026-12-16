@@ -171,6 +171,41 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
     if (connection && move) move(connection(), (__bridge CFArrayRef)@[@(identifier)], space.unsignedLongLongValue);
 }
 
+static NSNumber *currentDisplaySpace(CGDirectDisplayID display) {
+    using Connection = uint32_t (*)();
+    using Copy = CFArrayRef (*)(uint32_t);
+    auto connection = reinterpret_cast<Connection>(skySymbol("CGSMainConnectionID"));
+    auto copy = reinterpret_cast<Copy>(skySymbol("SLSCopyManagedDisplaySpaces"));
+    if (!connection || !copy) return nil;
+    CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(display);
+    if (!uuid) return nil;
+    NSString *identifier = CFBridgingRelease(CFUUIDCreateString(nullptr, uuid));
+    CFRelease(uuid);
+    NSArray<NSDictionary *> *displays = CFBridgingRelease(copy(connection()));
+    for (NSDictionary *row in displays)
+        if ([row[@"Display Identifier"] caseInsensitiveCompare:identifier] == NSOrderedSame &&
+            row[@"Display Identifier"])
+            return row[@"Current Space"][@"id64"];
+    return nil;
+}
+
+static NSArray *inactiveParkFocus(pid_t target) {
+    pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    if (front <= 0 || front == target || front == getpid()) return nil;
+    AXUIElementRef app = AXUIElementCreateApplication(front);
+    AXUIElementSetMessagingTimeout(app, .15);
+    id focused = attribute(app, kAXFocusedWindowAttribute);
+    CFRelease(app);
+    CGWindowID identifier = focused ? windowIdentifier((__bridge AXUIElementRef)focused) : 0;
+    if (!identifier || NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != front) return nil;
+    using Connection = uint32_t (*)();
+    using Copy = CFStringRef (*)(uint32_t);
+    auto connection = reinterpret_cast<Connection>(skySymbol("CGSMainConnectionID"));
+    auto copy = reinterpret_cast<Copy>(skySymbol("SLSCopyActiveMenuBarDisplayIdentifier"));
+    NSString *menuBar = connection && copy ? CFBridgingRelease(copy(connection())) : nil;
+    return menuBar.length ? @[@(front), @(identifier), menuBar] : nil;
+}
+
 @interface ParkedWindow : NSObject
 @property(nonatomic) CGWindowID identifier;
 @property(nonatomic) pid_t pid;
@@ -185,6 +220,7 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
 @property(nonatomic) BOOL contained;
 @property(nonatomic) BOOL automatic;
 @property(nonatomic) BOOL requested;
+@property(nonatomic) NSArray *inactiveParkFocus;
 @property(nonatomic) NSNumber *hiddenAlpha;
 @property(nonatomic) NSString *spareTabReference;
 @property(nonatomic) NSString *relayRegistration;
@@ -425,9 +461,17 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     if (!AXIsProcessTrusted()) [self add:@"Allow Accessibility Access…" action:@selector(requestAccessibility:) to:menu object:nil];
     else {
         [self add:@"Park a Window" action:@selector(showPicker:) to:menu object:nil];
+        NSArray<ParkedWindow *> *choices = [self candidates];
+        pid_t foreground = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+        NSMenu *inactive = [NSMenu new];
+        for (ParkedWindow *candidate in choices)
+            if (foreground > 0 && foreground != getpid() && candidate.pid != foreground)
+                [self add:candidate.title action:@selector(parkInactive:) to:inactive object:candidate];
+        if (inactive.numberOfItems)
+            [self add:@"Park Inactive Window" action:NULL to:menu object:nil].submenu = inactive;
         if (_chromeRelay && !_chromePlacement) {
             NSMenu *chrome = [NSMenu new];
-            for (ParkedWindow *candidate in [self candidates])
+            for (ParkedWindow *candidate in choices)
                 if ([self supportsBrowserTabs:candidate])
                     [self add:candidate.title action:@selector(parkChrome:) to:chrome object:candidate];
             if (chrome.numberOfItems) [self add:@"Park Chrome Window (5s delay)" action:NULL to:menu object:nil].submenu = chrome;
@@ -1066,6 +1110,16 @@ retry:
         [_choices removeItemAtIndex:_choices.indexOfSelectedItem];
 }
 
+- (void)parkInactive:(NSMenuItem *)sender {
+    ParkedWindow *record = sender.representedObject;
+    record.inactiveParkFocus = inactiveParkFocus(record.pid);
+    if (!record.inactiveParkFocus) {
+        _status = @"Cannot verify inactive placement; use Park a Window";
+        return;
+    }
+    [self parkWindow:record afterDisplaySetup:NO];
+}
+
 - (void)createWindow:(NSMenuItem *)sender {
     if (_creation || _pending) return;
     WindowCreation *request = [WindowCreation new];
@@ -1225,7 +1279,8 @@ retry:
 - (BOOL)parkWindow:(ParkedWindow *)record afterDisplaySetup:(BOOL)afterDisplaySetup {
     _status = nil;
     if (!record || _pending || _chromePlacement || _parked[@(record.identifier)]) return NO;
-    BOOL fromPicker = !record.automatic && !record.requested;
+    BOOL direct = record.inactiveParkFocus != nil;
+    BOOL fromPicker = !record.automatic && !record.requested && !direct;
     if (fromPicker && ![self pickerHasForeground]) {
         _status = @"Click the Park a Window window and try again";
         return NO;
@@ -1233,7 +1288,9 @@ retry:
     AXUIElementRef window = (__bridge AXUIElementRef)record.element;
     CGRect currentFrame;
     NSDictionary *info = windowInfo(record.identifier);
-    if (!info || [info[(id)kCGWindowOwnerPID] intValue] != record.pid || !windowFrame(window, currentFrame) ||
+    if (!info || [info[(id)kCGWindowOwnerPID] intValue] != record.pid ||
+        (direct && (windowIdentifier(window) != record.identifier || ![info[(id)kCGWindowIsOnscreen] boolValue])) ||
+        !windowFrame(window, currentFrame) ||
         !CGRectEqualToRect(currentFrame, serverFrame(info))) {
         _status = @"Window is no longer available";
         return NO;
@@ -1246,6 +1303,9 @@ retry:
     if (!afterDisplaySetup) {
         record.original = currentFrame;
         record.spaces = spaces;
+    } else if (direct && (!CGRectEqualToRect(currentFrame, record.original) || ![spaces isEqualToArray:record.spaces])) {
+        _status = @"Window moved before inactive placement; use Park a Window";
+        return NO;
     }
     if (!_display && _observingDisplays) {
         _pending = record;
@@ -1302,6 +1362,12 @@ retry:
         _status = @"Click the Park a Window window and try again";
         return NO;
     }
+    NSNumber *destinationSpace = direct ? currentDisplaySpace(_displayID) : nil;
+    if (direct && (!destinationSpace || [spaces containsObject:destinationSpace] ||
+        ![record.inactiveParkFocus isEqualToArray:inactiveParkFocus(record.pid)])) {
+        _status = @"Cannot verify inactive placement; use Park a Window";
+        return NO;
+    }
     if (record.automatic) {
         NSNumber *alpha = info[(id)kCGWindowAlpha];
         if (!alpha || !setWindowAlpha(record.identifier, 0)) {
@@ -1316,9 +1382,13 @@ retry:
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         if (self->_parked[@(record.identifier)] != record) return;
         [self check:record];
-        if (moved != kAXErrorSuccess || !record.contained || ![self revealWindow:record]) {
-            [self restoreWindow:record];
-            self->_status = @"Could not park window on virtual display";
+        BOOL verified = !direct || ([windowSpaces(record.identifier) isEqualToArray:@[destinationSpace]] &&
+            [record.inactiveParkFocus isEqualToArray:inactiveParkFocus(record.pid)]);
+        if (moved != kAXErrorSuccess || !record.contained || !verified || ![self revealWindow:record]) {
+            BOOL restored = [self restoreWindow:record];
+            self->_status = direct ? (restored ? @"Inactive placement failed; use Park a Window" :
+                @"Inactive placement failed; use Restore Window") : @"Could not park window on virtual display";
+            if (direct && !restored) record.contained = NO;
         } else {
             [self watchWindowsOfPID:record.pid];
         }

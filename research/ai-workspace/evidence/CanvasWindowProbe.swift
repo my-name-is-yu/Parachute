@@ -109,7 +109,7 @@ private final class FrameOutput: NSObject, SCStreamOutput {
             let variant = args.count == 5 ? args[4] : "baseline"
             guard (4...5).contains(args.count),
                   ["baseline", "move-only", "drag-only", "down-only", "click-only", "scroll-only",
-                   "no-handler", "pid", "psn", "command-down"].contains(variant),
+                   "no-handler", "pid", "psn", "command-down", "stroke-only", "tracked-stroke"].contains(variant),
                   let library = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
                   let postSymbol = dlsym(library, "SLEventPostToPid"),
                   let locateSymbol = dlsym(library, "CGEventSetWindowLocation"),
@@ -153,6 +153,10 @@ private final class FrameOutput: NSObject, SCStreamOutput {
             if variant == "down-only" { path = path.filter { $0.0 == .leftMouseDown } }
             if variant == "click-only" { path = [(.leftMouseDown, 36, 165), (.leftMouseUp, 36, 165)] }
             if variant == "scroll-only" { path = [(.scrollWheel, 36, 165)] }
+            if variant == "stroke-only" || variant == "tracked-stroke" {
+                path = path.filter { $0.0 != .mouseMoved }
+                if variant == "tracked-stroke" { path.insert((.mouseMoved, 36, 165), at: 0) }
+            }
             for (type, x, y) in path {
                 let global = CGPoint(x: content.minX + Double(x), y: content.minY + Double(y))
                 guard content.contains(global) else { exit(5) }
