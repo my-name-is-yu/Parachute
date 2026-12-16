@@ -1,0 +1,10 @@
+{"event":"relay-ready","fps":15,"front":5642,"height":292.6829268292683,"physicalIntersection":false,"prime":"both","screens":[{"height":1200,"id":1,"overlapHeight":0,"overlapWidth":0,"scale":1,"width":1600,"x":0,"y":0},{"height":720,"id":2,"overlapHeight":650,"overlapWidth":1066,"scale":1,"width":1280,"x":-1280,"y":0}],"targetHeight":650,"targetWidth":1066,"time":1275.1471243333335,"width":480,"window":717}
+{"cursorX":-865,"cursorY":256,"event":"relay-post","kind":5,"pointerOverB":false,"sharedLeft":false,"time":1275.742734125,"x":240,"y":344.6266544576709}
+{"enter":true,"event":"relay-proximity-post","id":59041,"time":1276.17467175}
+{"cursorX":-865,"cursorY":256,"event":"relay-post","kind":1,"pointerOverB":false,"sharedLeft":false,"time":1276.6175084583333,"x":270,"y":324.64829767751604}
+{"cursorX":-865,"cursorY":256,"event":"relay-post","kind":6,"pointerOverB":false,"sharedLeft":false,"time":1277.0584716666667,"x":285,"y":359.61042204278698}
+{"cursorX":-865,"cursorY":256,"event":"relay-post","kind":6,"pointerOverB":false,"sharedLeft":false,"time":1277.4981445000001,"x":310,"y":342.62881877965538}
+{"cursorX":-865,"cursorY":256,"event":"relay-post","kind":6,"pointerOverB":false,"sharedLeft":false,"time":1277.9421343333333,"x":325,"y":364.60501123782569}
+{"cursorX":-865,"cursorY":256,"event":"relay-post","kind":6,"pointerOverB":false,"sharedLeft":false,"time":1278.375454,"x":475,"y":364.60501123782569}
+{"cursorX":-865,"cursorY":256,"event":"relay-post","kind":2,"pointerOverB":false,"sharedLeft":false,"time":1279.3375051666667,"x":475,"y":364.60501123782569}
+{"enter":false,"event":"relay-proximity-post","id":59041,"time":1279.7845931250001}

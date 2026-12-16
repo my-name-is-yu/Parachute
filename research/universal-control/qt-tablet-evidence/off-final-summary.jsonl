@@ -1,0 +1,2 @@
+{"held_phase": 6, "changed_pixels": 209, "reroute": true, "executed_plan": [["hover", 240, 345], ["tablet-enter", 270, 325], ["down", 270, 325], ["move", 285, 360], ["move", 310, 343], ["move", 325, 365], ["move", 475, 365], ["move", 425, 410], ["move", 392, 425], ["up", 392, 425], ["tablet-leave", 392, 425], ["hover", 510, 470], ["down", 510, 470], ["up", 510, 470]]}
+{"posted": [5, 1, 6, 6, 6, 6, 6, 6, 2, 5, 1, 2], "target_bounds": {"Height": 650, "Width": 1066, "X": -1190, "Y": 48}, "overlap": true}

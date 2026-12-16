@@ -31,11 +31,13 @@ private final class RelaySender {
     let set: ControlSkyInteger
     let locate: ControlSkyLocation
     let tabletPoint: Bool
+    let tabletTrial: Bool?
+    private var proximityEntered = false
     private var primed = false
     private var held: CGPoint?
     private var previous: CGPoint?
 
-    init?(target: Target, tabletPoint: Bool) {
+    init?(target: Target, tabletPoint: Bool, tabletTrial: Bool?) {
         guard let front = NSWorkspace.shared.frontmostApplication, let receiver = NSRunningApplication(processIdentifier: target.pid),
               front.processIdentifier != target.pid, front.processIdentifier != getpid(), !receiver.isActive,
               CGPreflightPostEventAccess(), let bounds = windowBounds(target), !bounds.isEmpty,
@@ -52,6 +54,7 @@ private final class RelaySender {
         self.set = set
         self.locate = locate
         self.tabletPoint = tabletPoint
+        self.tabletTrial = tabletTrial
     }
 
     private func identity() -> Bool { !receiver.isTerminated && windowBounds(target) == bounds }
@@ -78,6 +81,12 @@ private final class RelaySender {
             relayLog("relay-refused", ["phase": phase, "reason": "identity or foreground changed"])
             return
         }
+        if tabletTrial != nil, held == nil, phase == "tablet-enter" || phase == "tablet-leave" {
+            let entering = phase == "tablet-enter"
+            if !entering || tabletTrial == true { proximity(entering, at: point) }
+            previous = point
+            return
+        }
         let kind: CGEventType
         switch (phase, held) {
         case ("hover", nil): kind = .mouseMoved
@@ -97,7 +106,28 @@ private final class RelaySender {
     func end() {
         if let held, identity() { _ = send(.leftMouseUp, held) }
         held = nil
+        if proximityEntered, identity(), let previous { proximity(false, at: previous) }
         primed = false
+    }
+
+    private func proximity(_ entering: Bool, at point: CGPoint) {
+        let global = CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y)
+        guard let event = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
+                                  mouseCursorPosition: global, mouseButton: .left)
+        else { relayLog("relay-refused", ["reason": "proximity event unavailable"]); return }
+        event.type = .tabletProximity
+        event.setIntegerValueField(.tabletProximityEventDeviceID, value: 0xe6a1)
+        event.setIntegerValueField(.tabletProximityEventVendorPointerType, value: 2)
+        event.setIntegerValueField(.tabletProximityEventVendorUniqueID, value: 0x504352540001)
+        event.setIntegerValueField(.tabletProximityEventPointerType, value: 1)
+        event.setIntegerValueField(.tabletProximityEventEnterProximity, value: entering ? 1 : 0)
+        let raw = Unmanaged.passUnretained(event).toOpaque()
+        locate(raw, point.x, point.y)
+        set(raw, 40, Int64(target.pid))
+        for field: UInt32 in [51, 52, 91, 92] { set(raw, field, Int64(target.windowID)) }
+        post(target.pid, raw)
+        proximityEntered = entering
+        relayLog("relay-proximity-post", ["enter": entering, "id": 0xe6a1])
     }
 
     private func send(_ kind: CGEventType, _ point: CGPoint) -> Bool {
@@ -108,7 +138,14 @@ private final class RelaySender {
         event.flags = []
         event.setIntegerValueField(.mouseEventClickState, value: 1)
         event.setIntegerValueField(.mouseEventNumber, value: 17)
-        event.setDoubleValueField(.mouseEventPressure, value: kind == .leftMouseDown || kind == .leftMouseDragged ? 1 : 0)
+        let pressure: Double = kind == .leftMouseDown || kind == .leftMouseDragged ? (tabletTrial == nil ? 1 : 0.5) : 0
+        event.setDoubleValueField(.mouseEventPressure, value: pressure)
+        let subtype: Int64 = tabletPoint && (tabletTrial == nil || kind != .mouseMoved) ? 1 : 0
+        if tabletTrial != nil, subtype == 1 {
+            set(Unmanaged.passUnretained(event).toOpaque(), 7, subtype)
+            event.setIntegerValueField(.tabletEventDeviceID, value: 0xe6a1)
+            event.setDoubleValueField(.tabletEventPointPressure, value: pressure)
+        }
         let delta = CGPoint(x: point.x.rounded() - old.x.rounded(), y: point.y.rounded() - old.y.rounded())
         let cursor = CGEvent(source: nil)?.location
         let shared = CGEventSource.buttonState(.combinedSessionState, button: .left)
@@ -123,7 +160,7 @@ private final class RelaySender {
         }
         let overB = top?[kCGWindowNumber as String] as? CGWindowID == target.windowID
         controlCoordinate(event, pid: target.pid, window: target.windowID, location: point, delta: delta,
-                          post: post, set: set, setLocation: locate, mouseSubtype: tabletPoint ? 1 : 0)
+                          post: post, set: set, setLocation: locate, mouseSubtype: subtype)
         previous = point
         relayLog("relay-post", ["kind": kind.rawValue, "x": point.x, "y": point.y,
                                 "sharedLeft": shared, "cursorX": cursor?.x ?? -1, "cursorY": cursor?.y ?? -1,
@@ -257,14 +294,18 @@ struct CoordinateRelay {
         let flags = Set(args.dropFirst(3))
         let rates = flags.filter { $0.hasPrefix("--fps=") }
         let modes = flags.filter { $0.hasPrefix("--prime=") }
+        let tablets = flags.intersection(["--tablet-trial=enter", "--tablet-trial=no-enter"])
+        let tabletTrial = tablets.first.map { $0 == "--tablet-trial=enter" }
         let rate = rates.first.flatMap { Int32($0.dropFirst(6)) } ?? 15
         let mode = modes.first.map { String($0.dropFirst(8)) } ?? "both"
-        guard args.count >= 3, rates.count <= 1, modes.count <= 1, [1, 15, 60].contains(rate),
+        guard args.count >= 3, rates.count <= 1, modes.count <= 1, tablets.count <= 1, [1, 15, 60].contains(rate),
               ["none", "focus", "both"].contains(mode),
-              flags.subtracting(rates).subtracting(modes).isSubset(of: ["--tablet-point", "--legacy-capture", "--legacy-preview"]),
+              flags.subtracting(rates).subtracting(modes).subtracting(tablets).isSubset(of: ["--tablet-point", "--legacy-capture", "--legacy-preview"]),
               let pid = pid_t(args[0]), let wid = CGWindowID(args[1]),
               CGPreflightScreenCaptureAccess(),
-              let sender = RelaySender(target: Target(pid: pid, windowID: wid), tabletPoint: flags.contains("--tablet-point")),
+              let sender = RelaySender(target: Target(pid: pid, windowID: wid),
+                                       tabletPoint: flags.contains("--tablet-point") || tabletTrial != nil, tabletTrial: tabletTrial),
+              tabletTrial == nil || !sender.bounds.intersects(CGDisplayBounds(CGMainDisplayID())),
               let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false),
               let window = content.windows.first(where: { $0.windowID == wid && $0.owningApplication?.processID == pid })
         else { relayLog("relay-refused", ["reason": "target, foreground, or capture unavailable"]); exit(1) }
@@ -337,8 +378,8 @@ struct CoordinateRelay {
     @MainActor
     static func main() {
         let app = NSApplication.shared
-        if CommandLine.arguments.dropFirst().first == "--human" {
-            runRelayHuman(Array(CommandLine.arguments.dropFirst(2)))
+        if ["--human", "--human-local"].contains(CommandLine.arguments.dropFirst().first ?? "") {
+            runRelayHuman(Array(CommandLine.arguments.dropFirst(2)), local: CommandLine.arguments[1] == "--human-local")
             return
         }
         if CommandLine.arguments.dropFirst().first == "--occlusion-witness" {

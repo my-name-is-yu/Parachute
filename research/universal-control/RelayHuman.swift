@@ -109,7 +109,7 @@ private final class RelayHumanView: NSView {
 }
 
 @MainActor
-func runRelayHuman(_ args: [String]) {
+func runRelayHuman(_ args: [String], local: Bool = false) {
     let placement = args.last ?? ""
     let split = args.count == 6
     guard args.count == 5 || (split && ["uncovered", "covered"].contains(placement)),
@@ -144,6 +144,7 @@ func runRelayHuman(_ args: [String]) {
               NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid(),
               owned.isKeyWindow, owned.firstResponder === view else { relayLog("human-refused"); return }
         if input.phase == "text" {
+            if local { return }
             for (code, character) in [(0, "a"), (11, "b"), (8, "c"), (2, "d")] {
                 for down in [true, false] {
                     guard let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down) else { continue }
@@ -181,7 +182,25 @@ func runRelayHuman(_ args: [String]) {
                                   mouseButton: .left) else { return }
         if kind == .leftMouseUp { view.held = nil }
         else if kind != .mouseMoved { view.held = global }
-        event.post(tap: .cghidEventTap)
+        if local {
+            let location = CGPoint(x: input.x, y: box.height - input.y)
+            let type: NSEvent.EventType = kind == .mouseMoved ? .mouseMoved : kind == .leftMouseDown ? .leftMouseDown
+                : kind == .leftMouseDragged ? .leftMouseDragged : .leftMouseUp
+            if let ownedEvent = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                                                   timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: owned.windowNumber, context: nil,
+                                                   eventNumber: 0, clickCount: 1, pressure: kind == .leftMouseUp ? 0 : 1) {
+                switch type {
+                case .mouseMoved: view.mouseMoved(with: ownedEvent)
+                case .leftMouseDown: view.mouseDown(with: ownedEvent)
+                case .leftMouseDragged: view.mouseDragged(with: ownedEvent)
+                case .leftMouseUp: view.mouseUp(with: ownedEvent)
+                default: break
+                }
+            }
+        } else {
+            event.post(tap: .cghidEventTap)
+        }
         relayLog("human-post", ["phase": input.phase, "x": input.x, "y": input.y])
     }
     Timer.scheduledTimer(withTimeInterval: 0.1, repeats: false) { _ in
@@ -200,7 +219,7 @@ func runRelayHuman(_ args: [String]) {
             DispatchQueue.main.sync { handle(input) }
         }
         DispatchQueue.main.async {
-            if let point = view.held, let source = CGEventSource(stateID: .hidSystemState),
+            if !local, let point = view.held, let source = CGEventSource(stateID: .hidSystemState),
                let event = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point,
                                    mouseButton: .left) {
                 event.post(tap: .cghidEventTap)

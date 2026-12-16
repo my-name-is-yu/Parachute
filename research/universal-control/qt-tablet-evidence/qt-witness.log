@@ -1,0 +1,28 @@
+ready pid=4396 qt=5.15.7
+native type=1 id=59041 entering=0 pressure=0.498
+qt mouse-move source=0 pos=120.0,108.0
+qt mouse-press source=0 pos=120.0,108.0
+native type=6 id=59041 entering=0 pressure=0.498
+qt mouse-move source=0 pos=150.0,108.0
+native type=2 id=59041 entering=0 pressure=0.000
+qt mouse-release source=0 pos=150.0,108.0
+native type=24 id=59041 entering=0 pressure=0.000
+qt tablet-leave uid=88250074267649 pressure=0.000 pos=0.0,0.0
+native type=1 id=59041 entering=0 pressure=0.498
+qt mouse-press source=0 pos=150.0,108.0
+native type=2 id=59041 entering=0 pressure=0.000
+qt mouse-release source=0 pos=150.0,108.0
+native type=24 id=59041 entering=1 pressure=0.000
+qt tablet-enter uid=88250074267649 pressure=0.000 pos=0.0,0.0
+native type=1 id=59041 entering=0 pressure=0.498
+qt tablet-press uid=88250074267649 pressure=0.498 pos=120.0,108.0
+native type=6 id=59041 entering=0 pressure=0.498
+qt tablet-move uid=88250074267649 pressure=0.498 pos=150.0,108.0
+native type=2 id=59041 entering=0 pressure=0.000
+qt tablet-release uid=88250074267649 pressure=0.000 pos=150.0,108.0
+native type=24 id=59041 entering=0 pressure=0.000
+qt tablet-leave uid=88250074267649 pressure=0.000 pos=0.0,0.0
+native type=1 id=59041 entering=0 pressure=0.498
+qt mouse-press source=0 pos=150.0,108.0
+native type=2 id=59041 entering=0 pressure=0.000
+qt mouse-release source=0 pos=150.0,108.0

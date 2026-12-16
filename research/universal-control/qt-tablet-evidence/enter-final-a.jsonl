@@ -1,0 +1,16 @@
+{"cover":708,"coverRow":{"kCGWindowAlpha":1,"kCGWindowBounds":{"Height":650,"Width":1065,"X":-1190,"Y":48},"kCGWindowIsOnscreen":true,"kCGWindowLayer":3,"kCGWindowMemoryUsage":2368,"kCGWindowName":"","kCGWindowNumber":708,"kCGWindowOwnerName":"coordinate-relay","kCGWindowOwnerPID":5642,"kCGWindowSharingState":1,"kCGWindowStoreType":1},"event":"human-ready","height":460,"level":3,"pid":5642,"time":1274.214875375,"width":540,"window":707,"x":36,"y":80}
+{"event":"human-receipt","held":false,"phase":"hover","time":1275.3228243333333,"x":85,"y":155}
+{"event":"human-receipt","held":false,"phase":"down","time":1275.5274539166667,"x":85,"y":155}
+{"event":"human-receipt","held":false,"phase":"move","time":1275.7353977500002,"x":110,"y":170}
+{"event":"human-receipt","held":false,"phase":"move","time":1276.1715258333334,"x":122,"y":178}
+{"event":"human-receipt","held":false,"phase":"move","time":1276.6103061250001,"x":134,"y":186}
+{"event":"human-receipt","held":false,"phase":"move","time":1277.0533392916668,"x":146,"y":194}
+{"event":"human-receipt","held":false,"phase":"move","time":1277.4943896250002,"x":158,"y":202}
+{"event":"human-receipt","held":false,"phase":"move","time":1277.9357849166668,"x":170,"y":210}
+{"event":"human-receipt","held":false,"phase":"move","time":1278.3716074166668,"x":182,"y":218}
+{"event":"human-receipt","held":false,"phase":"move","time":1279.3303544166668,"x":194,"y":226}
+{"event":"human-receipt","held":false,"phase":"move","time":1279.781957875,"x":206,"y":234}
+{"event":"human-receipt","held":false,"phase":"up","time":1280.2389696666667,"x":310,"y":290}
+{"event":"human-receipt","held":false,"phase":"hover","time":1280.4405065000001,"x":320,"y":300}
+{"event":"human-receipt","held":false,"phase":"down","time":1280.6468434166668,"x":320,"y":300}
+{"event":"human-receipt","held":false,"phase":"up","time":1280.8537116666666,"x":320,"y":300}
