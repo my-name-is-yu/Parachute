@@ -7,7 +7,8 @@ import {StrokeGate} from "./stop_probe.mjs";
 
 const [portFile, fixture, native, pid, extension, ...args] = process.argv.slice(2);
 const position=args.slice(0,4).map(Number);
-const [fixtureA,bin,display,fullChain]=args.slice(4);
+const [fixtureA,bin,display,fullChain,diagnostic]=args.slice(4);
+const measured=diagnostic==="1";
 const out=dirname(dirname(portFile));
 const [port,endpoint] = readFileSync(portFile,"utf8").trim().split(/\r?\n/);
 const ws = new WebSocket(`ws://127.0.0.1:${port}${endpoint}`);
@@ -63,6 +64,7 @@ function helper(binary,trace,...args) {
 }
 const rows=path=>readFileSync(path,"utf8").split("\n").slice(0,-1).map(row=>JSON.parse(row));
 const now=()=>Number(process.hrtime.bigint())/1e6;
+const wall=()=>performance.timeOrigin+performance.now();
 function snapshot() {
   return JSON.parse(execFileSync(native,["windows"],{encoding:"utf8"}));
 }
@@ -113,6 +115,10 @@ try {
   };
   let prior=await until(binding,"B native window and CDP mapping disagree");
   const original=prior.bounds;
+  const order=()=>snapshot().rows.filter(w=>w.kCGWindowOwnerPID===Number(pid) &&
+    w.kCGWindowLayer===0 && w.kCGWindowIsOnscreen).map(w=>({
+      wid:w.kCGWindowNumber,name:w.kCGWindowName,bounds:w.kCGWindowBounds,
+    }));
   log("bound",prior);
   const job=(id,source,destination)=>({id,chromeWindow:source.windowId,source:source.bounds,destination});
   const invoke=(placement,change="async()=>{}")=>ext(
@@ -140,7 +146,23 @@ try {
     }`;
     let settled;
     const move=invoke(work,change).then(value=>{settled={value};},error=>{settled={error};});
-    const state=await until(async()=>settled || await ext("phase3Ready"),"placement checkpoint absent");
+    const trace=measured && phase!=="restore" && phase.endsWith("restore");
+    let observed=0;
+    async function checkpoint() {
+      return until(async()=>{
+        if (settled) return settled;
+        const step=trace && await ext("phase3Trace.at(-1)");
+        if (step && await ext("phase3Trace.length")>observed) {
+          const nativeOrder=order();
+          const browserOrder=await ext("chrome.windows.getAll({windowTypes:['normal']})");
+          log("order-step",{phase,step,nativeOrder,focused:browserOrder.filter(w=>w.focused).map(w=>w.id)});
+          observed++;
+          await ext("phase3Resume()");
+        }
+        return await ext("phase3Ready && !!phase3Continue");
+      },"placement checkpoint absent");
+    }
+    const state=await checkpoint();
     if (state!==true) {
       log("placement-rejected",{phase,result:state.value,error:state.error?.message});
       throw Error(phase+": placement did not reach the attachment checkpoint");
@@ -151,7 +173,9 @@ try {
       log("during-transplant",{phase,extensionRead:true,originalPageSessionRead:true});
     } finally {
       await ext("phase3Continue()");
+      if (trace) await ext("globalThis.phase3Continue=null");
     }
+    if (trace) await checkpoint();
     await move;
     if (settled.error) throw settled.error;
     assert(settled.value.chromeWindow!==undefined,JSON.stringify(settled.value));
@@ -169,6 +193,16 @@ try {
   await transplant("park",destination);
   await transplant("restore",original);
   if (fullChain==="1") {
+    const physicalTrace=join(out,"physical.jsonl");
+    const completePhysical=()=>rows(physicalTrace).filter(r=>r.kind==="physical-frame" &&
+      r.status===0 && r.captureNs>0);
+    const exposed=r=>Math.min(...r.colors.slice(0,2))>=40;
+    if (measured) {
+      helper(native,physicalTrace,"physical-frames");
+      await until(()=>rows(physicalTrace).some(r=>r.kind==="physical-ready" && !r.error) &&
+        completePhysical().length,
+      "main display capture not ready");
+    }
     const pagesA=(await targets()).filter(t=>t.type==="page" && t.url===fixtureA);
     assert.equal(pagesA.length,1,"A target not unique");
     const aSession=await attach(pagesA[0].targetId);
@@ -178,7 +212,8 @@ try {
       ...(type==="mouseMoved"?{}:{clickCount:1}),
     },id);
     let source,lastPoint;
-    for (const condition of ["cdp-ime","cdp-drag"]) for (let i=0;i<3;i++) {
+    const modeList=measured ? ["press-inflight","move-inflight","receipt-control"] : ["cdp-ime","cdp-drag"];
+    for (const condition of modeList) for (let i=0;i<3;i++) {
         const trial=condition+"-"+i;
         const trialDir=join(out,trial);
         mkdirSync(trialDir);
@@ -197,7 +232,7 @@ try {
         };
         let ticks=0;
         const tickA=async()=>{
-          if (condition==="cdp-ime") {
+          if (condition!=="cdp-drag") {
             const text="にほんご".slice(0,1+ticks%4);
             await send("Input.imeSetComposition",{text,selectionStart:text.length,
               selectionEnd:text.length},aSession);
@@ -208,21 +243,45 @@ try {
         };
         if (condition==="cdp-drag") await post(aSession,"mousePressed",100,122,1);
         await tickA();
+        if (measured) {
+          await page("physicalMarker=true; paint(); true");
+          log("physical-begin",{trial,display:Number(display)});
+        }
         const beforeA=await aState();
         log("trial-start",{trial,a:beforeA,native:interference()});
+        const oldWid=prior.wid;
+        if (measured) log("park-dispatch",{trial,oldWid});
         await transplant(trial+"-park",destination);
+        if (measured) {
+          let gone, oldWindow;
+          try {
+            gone=await until(()=>{
+              oldWindow=snapshot().rows.find(w=>w.kCGWindowNumber===oldWid);
+              if (!oldWindow) return Number(process.hrtime.bigint());
+            },"old window still listed");
+            const frame=await until(()=>completePhysical().find(r=>r.captureNs>gone && r.t>gone && !exposed(r)),
+              "post-disappearance complete marker-negative frame missing");
+            log("park-exposure-gate",{trial,oldWid,newWid:prior.wid,oldGoneObserved:gone,frame});
+          } catch (error) {
+            log("park-exposure-undetermined",{trial,oldWid,newWid:prior.wid,oldGoneObserved:gone,
+              oldWindow,reason:error.message});
+            throw error;
+          }
+        }
         await tickA();
         const parked=prior;
         const trace=join(out,trial+"-proxy.jsonl");
         const oldSource=source;
         source={wid:prior.wid,generation:trial};
         const stopProxy=helper(bin,trace,"generic",String(prior.wid),`--reuse-display=${display}`,"--video-freshness");
+        let restoreSample,finishedPark=false;
         const previewTrace=join(trialDir,"preview.jsonl");
         const closePreview=helper(native,previewTrace,"preview-samples",trialDir);
         let pressed=null;
         const gate=new StrokeGate(async(type,point)=>{
           const command={down:"mousePressed",drag:"mouseMoved",up:"mouseReleased",cleanup:"mouseReleased"}[type];
           if (type==="down") pressed=point;
+          if (measured) log("input-send",{trial,type,point,wall:wall()});
           await post(session,command,point.x,point.y,type==="up" || type==="cleanup"?0:1);
           pressed=type==="up" || type==="cleanup"?null:point;
           log("ack",{trial,type,point});
@@ -289,25 +348,49 @@ try {
           await until(()=>rows(previewTrace).findLast(
             e=>e.kind==="preview" && !e.visible && e.t>previewOn.t),"preview not closed");
           assert.equal(previewOn.key,false);
+          if (measured) {
+            let lower=-Infinity,upper=Infinity;
+            for (let n=0;n<8;n++) {
+              const sent=wall();
+              const browser=await page("performance.timeOrigin+performance.now()");
+              const received=wall();
+              lower=Math.max(lower,browser-received-.1);
+              upper=Math.min(upper,browser-sent+.1);
+            }
+            log("renderer-clock",{trial,lower,upper});
+          }
           const start=(await readB()).events.length;
           const ticket=gate.resume({t:now()});
-          assert(await gate.dispatch(ticket,"down",point));
-          await inspect(start,"pointerdown",e=>e.hit);
           const leg1={x:point.x+28,y:point.y};
-          assert(await gate.dispatch(ticket,"drag",leg1));
-          await inspect(start,"pointermove",e=>e.ink && e.x===leg1.x);
-          await tickA();
           const leg2={x:leg1.x,y:leg1.y+35};
-          log("route-change",{trial,from:leg1,to:leg2});
-          assert(await gate.dispatch(ticket,"drag",leg2));
-          await inspect(start,"pointermove",e=>e.ink && e.y===leg2.y);
+          let flight;
+          if (condition==="press-inflight") {
+            flight=gate.dispatch(ticket,"down",point);
+          } else {
+            assert(await gate.dispatch(ticket,"down",point));
+            await inspect(start,"pointerdown",e=>e.hit);
+            assert(await gate.dispatch(ticket,"drag",leg1));
+            await inspect(start,"pointermove",e=>e.ink && e.x===leg1.x);
+            await tickA();
+            log("route-change",{trial,from:leg1,to:leg2});
+            flight=gate.dispatch(ticket,"drag",leg2);
+            if (condition!=="move-inflight") {
+              assert(await flight);
+              await inspect(start,"pointermove",e=>e.ink && e.y===leg2.y);
+            }
+          }
+          if (measured) log("stop-request",{trial,wall:wall()});
           const stopping=gate.stop();
           assert.equal(await gate.dispatch(ticket,"drag",point),false);
-          await stopping;
+          assert((await Promise.all([flight,stopping]))[0]);
           await inspect(start,"pointerup");
           await inspect(start,"lostpointercapture");
-          await until(()=>pixels("ink",source)?.ink>0,"drag ink not visible on proxy");
+          if (condition!=="press-inflight")
+            await until(()=>pixels("ink",source)?.ink>0,"drag ink not visible on proxy");
           const afterStop=(await readB()).events.slice(start);
+          assert(afterStop.some(e=>e.type==="pointerdown" && e.hit));
+          if (condition==="move-inflight")
+            assert(afterStop.some(e=>e.type==="pointermove" && e.ink && e.y===leg2.y));
           const next=await rearm("02-resume");
           gate.resume({t:now()});
           assert.equal(await gate.dispatch(ticket,"down",point),false);
@@ -316,15 +399,50 @@ try {
           log("parked-effects",{trial,point,next,staleCommandRejected:true,staleSourceRejected:true,
             afterStop,previewOn,native:interference(),draft,
             bPhysicallyExposed:parked.bounds[0]+parked.bounds[2]>0});
+          if (measured) restoreSample=rows(trace).findLast(r=>r.kind==="video-freshness" &&
+            r.queued && r.origin===source.wid && r.sourceMachTime>0);
+          finishedPark=true;
         } catch (error) {
           log("trial-failure",{trial,message:error.message,pressed,b:await page("read()"),
             a:await aState(),native:interference()});
           throw error;
         } finally {
           closePreview();
-          stopProxy();
+          if (!measured || !finishedPark) stopProxy();
         }
-        await transplant(trial+"-restore",original);
+        if (measured) await ext("globalThis.phase3Trace=[]; globalThis.phase3Pause=true");
+        const restoreStarted=Number(process.hrtime.bigint());
+        try {
+          await transplant(trial+"-restore",original);
+          if (measured) {
+            const oldBinding=source;
+            source={wid:prior.wid,generation:trial+"-restored"};
+            const newTrace=join(trialDir,"restored-proxy.jsonl");
+            const closeNew=helper(bin,newTrace,"generic",String(prior.wid),`--reuse-display=${display}`,"--video-freshness");
+            try {
+              const accept=(token,sample)=>token===source && sample?.origin===source.wid &&
+                sample.sourceMachTime>0 && sample.queued;
+              const current=await until(()=>rows(newTrace).find(r=>r.kind==="video-freshness" &&
+                accept(source,r)),"restored native sample absent");
+              assert(restoreSample);
+              assert(!accept(oldBinding,restoreSample));
+              assert(!accept(source,restoreSample));
+              const afterBind=rows(trace).filter(r=>r.kind==="video-freshness" && r.t>current.t);
+              assert(afterBind.every(r=>!accept(oldBinding,r)));
+              log("generation-control",{trial,restoreStarted,injected:restoreSample,current,
+                oldCallbacksAfterFirstCurrent:afterBind,
+                acceptedCurrent:true,rejectedOld:true});
+            } finally {
+              closeNew();
+            }
+          }
+        } finally {
+          if (measured) {
+            stopProxy();
+            await ext("globalThis.phase3Trace=null; globalThis.phase3Pause=false");
+          }
+        }
+        if (measured) log("physical-end",{trial});
         assert.equal((await page("read()")).value,"draft-"+trial);
         const beforeNext=(await aState()).events.length;
         if (condition==="cdp-drag") await post(aSession,"mouseReleased",101+ticks*5,122,0);

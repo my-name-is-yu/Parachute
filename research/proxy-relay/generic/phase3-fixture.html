@@ -14,6 +14,7 @@ const canvas=document.body.appendChild(document.createElement("canvas"));
 const ctx=canvas.getContext("2d");
 const events=window.events=[];
 let target, previous;
+window.physicalMarker=false;
 window.disarm=()=>{ target=null; paint(); };
 window.arm=()=>{
   const r=crypto.getRandomValues(new Uint32Array(2));
@@ -22,14 +23,22 @@ window.arm=()=>{
   paint();
   return true;
 };
-function paint() {
+window.paint=function paint() {
   canvas.width=innerWidth; canvas.height=innerHeight;
+  if (role==="B" && window.physicalMarker) {
+    ctx.fillStyle="#e018a6";
+    ctx.fillRect(24,54,80,60);
+    ctx.fillRect(2,54,16,50);
+    ctx.fillStyle="#18be4c";
+    ctx.fillRect(104,54,80,60);
+    ctx.fillRect(2,110,16,50);
+  }
   if (!target) return;
   ctx.fillStyle="#6827b8";
   ctx.fillRect(innerWidth*target.rx-17,innerHeight*target.ry-17,34,34);
-}
-addEventListener("resize",paint);
-paint();
+};
+addEventListener("resize",window.paint);
+window.paint();
 editor.focus();
 for (const type of ["input","compositionstart","compositionupdate","compositionend","blur"])
   editor.addEventListener(type,e=>events.push({type,value:editor.value,composing:e.isComposing}));
@@ -46,7 +55,8 @@ for (const type of ["pointermove","pointerdown","pointerup","pointercancel",
       ctx.fillRect(e.clientX-5,e.clientY-5,10,10);
     }
     if (type==="click" && hit && role==="B") editor.focus();
-    events.push({type,x:e.clientX,y:e.clientY,buttons:e.buttons,hit,ink});
+    events.push({type,x:e.clientX,y:e.clientY,buttons:e.buttons,hit,ink,
+      observedWall:performance.timeOrigin+performance.now()});
   });
 window.read=()=>({events,value:editor.value,focused:document.hasFocus(),active:document.activeElement===editor});
 </script>

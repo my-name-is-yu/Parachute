@@ -23,14 +23,47 @@ class PhaseHandler(Handler):
         self.wfile.write((HERE / "phase3-fixture.html").read_bytes())
 
 
-def extension(out):
+def extension(out, instrument=False):
     out.mkdir()
     for name in ("manifest.json", "options.html", "options.js", "transplant.js", "worker.js",
                  "workspace-router.js", "workspace-main.js", "workspace-bridge.js"):
         directory = ("research/ai-workspace/evidence/fixture-debugger"
                      if name.startswith("workspace-") else "ChromeEngine")
-        (out / name).write_bytes(subprocess.check_output(
-            ["git", "show", f"{COMMIT}:{directory}/{name}"], cwd=HERE))
+        source = subprocess.check_output(
+            ["git", "show", f"{COMMIT}:{directory}/{name}"], cwd=HERE)
+        if instrument and name == "transplant.js":
+            text = source.decode()
+            helper = """\
+const phase3Step = async label => {
+  if (!globalThis.phase3Trace) return;
+  globalThis.phase3Trace.push(label);
+  if (!globalThis.phase3Pause) return;
+  await new Promise(resolve => { globalThis.phase3Resume = resolve; });
+};
+"""
+            text = helper + text
+            replacements = (
+                ("    const ids = source.tabs.map(tab => tab.id);",
+                 '    await phase3Step("source-selected");\n    const ids = source.tabs.map(tab => tab.id);'),
+                ("    destination = await chrome.windows.create",
+                 '    await phase3Step("before-create");\n    destination = await chrome.windows.create'),
+                ("    const check = await chrome.windows.get(source.id, {populate:true});",
+                 '    await phase3Step("after-create");\n    const check = await chrome.windows.get(source.id, {populate:true});'),
+                ("    await chrome.tabs.move(ids, {windowId:destination.id, index:-1});",
+                 '    await chrome.tabs.move(ids, {windowId:destination.id, index:-1});\n    await phase3Step("after-move");'),
+                ("    await chrome.tabs.remove(destination.tabs[0].id);",
+                 '    await chrome.tabs.remove(destination.tabs[0].id);\n    await phase3Step("after-placeholder-remove");'),
+                ("    if (!activeTab.active) await chrome.tabs.update(active, {active:true});",
+                 '    if (!activeTab.active) await chrome.tabs.update(active, {active:true});\n    await phase3Step("after-active");'),
+                ("    const repaired = await repair(ids, offsets);",
+                 '    const repaired = await repair(ids, offsets);\n    await phase3Step("after-repair");'),
+            )
+            for old, new in replacements:
+                if old not in text:
+                    raise RuntimeError("transplant instrumentation anchor missing: " + old)
+                text = text.replace(old, new, 1)
+            source = text.encode()
+        (out / name).write_bytes(source)
     return hashlib.sha256(str(out).encode()).hexdigest()[:32].translate(
         str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
 
@@ -48,12 +81,13 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--browser", type=Path, required=True)
     parser.add_argument("--full-chain", action="store_true", help="Run CDP-simulated A workloads")
+    parser.add_argument("--inflight", action="store_true", help="Run in-flight and order diagnostics")
     args = parser.parse_args()
     out = args.out.resolve()
     assert out.is_relative_to(HERE.parent / ".work")
     out.mkdir()
     ext, profile = out / "ChromeEngine", out / "profile"
-    ext_id = extension(ext)
+    ext_id = extension(ext, args.inflight)
     with ExitStack() as stack, ThreadingHTTPServer(("127.0.0.1", 0), PhaseHandler) as server:
         server.lock, server.generation = threading.Lock(), 0
         server.full_chain = args.full_chain
@@ -89,7 +123,7 @@ def main():
         node = stack.enter_context(lab.child(out / "probe.jsonl", "node", HERE / "phase3_live.mjs",
                                              port_file, fixture_b, NATIVE, str(chrome.pid), ext_id,
                                              *map(str, dest), fixture_a, BIN, str(held["display"]),
-                                             str(int(args.full_chain))))
+                                             str(int(args.full_chain)), str(int(args.inflight))))
         return node.wait(timeout=250)
 
 

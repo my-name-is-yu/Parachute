@@ -2,6 +2,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <IOSurface/IOSurface.h>
 #import <dlfcn.h>
+#import <mach/mach_time.h>
 
 static void Log(NSString *kind, NSDictionary *fields) {
     NSMutableDictionary *row = [fields mutableCopy];
@@ -43,6 +44,7 @@ static void Image(NSString *kind, CGImageRef image, NSInteger error, NSString *p
 }
 
 @interface Sample : NSObject <SCStreamOutput>
+@property(nonatomic) BOOL physical;
 @end
 @implementation Sample
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
@@ -52,15 +54,64 @@ static void Image(NSString *kind, CGImageRef image, NSInteger error, NSString *p
     NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sample, NO);
     NSDictionary *frame = attachments.firstObject;
     IOSurfaceRef surface = CVPixelBufferGetIOSurface(buffer);
-    if (bytes) Log(@"stream", @{@"colors": Colors(bytes,CVPixelBufferGetWidth(buffer),CVPixelBufferGetHeight(buffer),
+    uint64_t displayTime = [frame[SCStreamFrameInfoDisplayTime] unsignedLongLongValue];
+    mach_timebase_info_data_t timebase;
+    mach_timebase_info(&timebase);
+    uint64_t captureNs = (uint64_t)((long double)displayTime * timebase.numer / timebase.denom);
+    if (bytes) Log(self.physical ? @"physical-frame" : @"stream", @{@"colors": Colors(bytes,CVPixelBufferGetWidth(buffer),CVPixelBufferGetHeight(buffer),
                                                 CVPixelBufferGetBytesPerRow(buffer),YES),
                                 @"status": frame[SCStreamFrameInfoStatus] ?: @(-1),
                                 @"displayTime": frame[SCStreamFrameInfoDisplayTime] ?: @0,
+                                @"captureNs": @(captureNs),
                                 @"surface": @(surface ? IOSurfaceGetID(surface) : 0),
                                 @"seed": @(surface ? IOSurfaceGetSeed(surface) : 0)});
     CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
 }
 @end
+
+static void Physical(void) {
+    CGDirectDisplayID main = CGMainDisplayID();
+    [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
+        completionHandler:^(SCShareableContent *content, NSError *error) {
+        SCDisplay *display = nil;
+        for (SCDisplay *candidate in content.displays)
+            if (candidate.displayID == main) { display = candidate; break; }
+        if (!display) { Log(@"physical-error", @{@"error":@(error.code)}); exit(3); }
+        SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+        SCStreamConfiguration *config = [SCStreamConfiguration new];
+        config.width = display.width;
+        config.height = display.height;
+        config.showsCursor = NO;
+        config.minimumFrameInterval = CMTimeMake(1, 30);
+        config.pixelFormat = kCVPixelFormatType_32BGRA;
+        SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:nil];
+        Sample *output = [Sample new];
+        output.physical = YES;
+        NSError *addError = nil;
+        if (![stream addStreamOutput:output type:SCStreamOutputTypeScreen
+                     sampleHandlerQueue:dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0) error:&addError]) {
+            Log(@"physical-error", @{@"error":@(addError.code)});
+            exit(3);
+        }
+        [stream startCaptureWithCompletionHandler:^(NSError *startError) {
+            Log(@"physical-ready", @{@"display":@(main), @"error":@(startError.code)});
+            if (startError) exit(3);
+            dispatch_source_t keepAlive = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0,
+                                                                 dispatch_get_main_queue());
+            signal(SIGTERM, SIG_IGN);
+            dispatch_source_set_event_handler(keepAlive, ^{
+                [stream stopCaptureWithCompletionHandler:^(NSError *stopError) {
+                    Log(@"physical-stop", @{@"error":@(stopError.code)});
+                    exit(0);
+                }];
+                (void)output;
+                dispatch_source_cancel(keepAlive);
+            });
+            dispatch_resume(keepAlive);
+        }];
+    }];
+    dispatch_main();
+}
 
 static void Capture(CGWindowID wid, double seconds, NSString *prefix, BOOL screenshotsOnly) {
     [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:NO
@@ -477,6 +528,9 @@ int main(int argc, char **argv) {
             Image(@"marker", bitmap.CGImage, 0, nil);
             CGPoint target = PurpleTarget(bitmap);
             Log(@"target", @{@"x":@(target.x), @"y":@(target.y)});
+        } else if ([mode isEqual:@"physical-frames"] && argc == 2) {
+            if (!CGPreflightScreenCaptureAccess()) return 3;
+            Physical();
         } else if ([mode isEqual:@"capture"] || [mode isEqual:@"proxy"]) {
             if (argc < 4 || !CGPreflightScreenCaptureAccess()) return 3;
             Capture((CGWindowID)atoi(argv[2]), atof(argv[3]), argc > 4 ? @(argv[4]) : nil, [mode isEqual:@"proxy"]);
