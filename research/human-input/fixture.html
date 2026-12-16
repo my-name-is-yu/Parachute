@@ -15,6 +15,7 @@
   #drag { left: 180px; }
   #drop { left: 510px; }
   #tooltip { position: absolute; left: 80px; top: 190px; }
+  #capture { position: absolute; left: 80px; top: 415px; width: 145px; padding: 12px; background: #ddd; user-select: none; }
 </style>
 <div id="marker" aria-hidden="true"></div>
 <div id="text" title="Parachute title tooltip">前置き｜青い空に白い雲が流れる｜後書き</div>
@@ -28,12 +29,15 @@
 </div>
 <div id="drag" draggable="true">Drag sample</div>
 <div id="drop">Drop sample</div>
+<div id="capture">Pointer capture check</div>
 <script>
   const line = document.querySelector("#text");
   const marker = document.querySelector("#marker");
   const button = document.querySelector("#recover");
   const wheel = document.querySelector("#wheel");
   const drag = document.querySelector("#drag"), drop = document.querySelector("#drop");
+  const capture = document.querySelector("#capture");
+  capture.addEventListener("pointerdown", e => capture.setPointerCapture(e.pointerId));
   let serial = 0;
   const selection = () => {
     const s = getSelection();
@@ -61,10 +65,11 @@
   }
   [
     "mousedown", "mouseup", "mousemove", "mouseover", "mouseout", "mouseleave",
-    "pointerdown", "pointerup", "pointercancel", "lostpointercapture"
+    "pointerdown", "pointerup", "pointercancel", "gotpointercapture", "lostpointercapture"
   ].forEach(kind => document.addEventListener(kind, e => report(kind, {
     point:[e.clientX,e.clientY], screen:[e.screenX,e.screenY], buttons:e.buttons,
     target:e.target.id || e.target.nodeName, trusted:e.isTrusted,
+    captured:capture.hasPointerCapture(e.pointerId ?? 1),
     hit:document.elementFromPoint(e.clientX, e.clientY)?.id,
     ...selection()
   }), true));
@@ -73,6 +78,9 @@
   wheel.addEventListener("wheel", e => report("wheel", {dy:e.deltaY, trusted:e.isTrusted}), {passive:true});
   wheel.addEventListener("scroll", () => report("scroll", {top:wheel.scrollTop}));
   line.addEventListener("contextmenu", e => report("contextmenu", {trusted:e.isTrusted}));
+  drag.addEventListener("drag", e => report("drag", {
+    trusted:e.isTrusted, point:[e.clientX,e.clientY], target:e.target.id
+  }));
   drag.addEventListener("dragstart", e => {
     e.dataTransfer.effectAllowed = "copy";
     e.dataTransfer.setData("text/plain", "Parachute synthetic drag");
@@ -115,6 +123,7 @@
       cursors:[edge(4,false), ...Array.from(document.querySelectorAll("#cursor-zones span"), center)],
       tooltip:center(document.querySelector("#tooltip")),
       drag:[center(drag),center(drop)],
+      capture:center(capture),
       viewport:[innerWidth,innerHeight], outer:[outerWidth,outerHeight], scale:devicePixelRatio});
   });
   setInterval(() => report("sample", {...selection(), viewport:[innerWidth,innerHeight]}), 100);

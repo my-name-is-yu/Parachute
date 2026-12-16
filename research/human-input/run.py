@@ -31,6 +31,8 @@ TEXT_LAB = WORK / "text-lab"
 LAB_TARGETS = {"electron": ELECTRON_LAB, "firefox": FIREFOX_LAB, "text": TEXT_LAB}
 EXPECTED = "青い空に白い雲が流れる"
 MODES = ("native", "pid", "sky", "rewrite", "alternative", "cdp")
+COMPARISON_MODES = tuple(f"compare-{gesture}-{arm}" for gesture in ("drag", "hover", "capture", "drop")
+                         for arm in ("human", "only-ai-proxy", "only-ai-stream", "proxy", "stream"))
 EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "sky-hover-dual",
                "cdp-dual", "alternative-dual", "alternative-hover", "alternative-handover", "alternative-hover-handover",
                "sky-logical", "sky-logical-hover", "sky-dnd", "sky-dnd-sequence", "sky-dnd-after-native-start", "sky-dnd-proxy",
@@ -115,6 +117,50 @@ def stop(proc, tree=False):
 
 def only(rows, stage, kind):
     return [row for row in rows if row["stage"] == stage and row["kind"] == kind]
+
+
+def summarize_comparison(rows):
+    human = [r for r in rows if r["kind"] == "comparison-human"]
+    proxy = [r for r in rows if r["kind"] == "comparison-proxy"]
+    end = next((r for r in rows if r["kind"] == "comparison-end"), None)
+    if not end:
+        return None
+    begin = next(r["ns"] for r in rows if r["kind"] == "comparison-begin")
+    dom = sorted((r for r in rows if r["stage"] == "dom" and begin <= r["receiveNs"] < end["ns"]),
+                 key=lambda r: r["serial"])
+    kinds = {1: "mousedown", 2: "mouseup", 5: "mousemove", 6: "mousemove"}
+    claimed = set()
+    matched = []
+    for index, sent in enumerate(human):
+        cutoff = human[index+1]["sendNs"] if index+1 < len(human) else end["ns"]
+        receiver = next((r for r in dom if r["serial"] not in claimed and r["kind"] == kinds[sent["type"]]
+                         and sent["sendNs"] <= r["receiveNs"] < cutoff and r["trusted"]
+                         and math.dist(r["point"], sent["client"]) <= 1), None)
+        if receiver:
+            claimed.add(receiver["serial"])
+        matched.append({"step": sent["step"], "event": receiver and
+                        [receiver[k] for k in ("kind", "point", "target", "buttons", "captured", "focused")],
+                        "receiveMs": (receiver["receiveNs"]-sent["sendNs"])/1e6 if receiver else None})
+    drop = next((r for r in rows if r["kind"] == "comparison-drop-readback"), None)
+    return {
+        "humanTrajectory": matched,
+        "humanExactSelectionOnRelease": any(r["kind"] == "mouseup" and r["target"] == "text" and
+                                            r.get("inLine") and r["text"] == EXPECTED for r in dom),
+        "tracking": [[r["kind"], r.get("screen"), r.get("target"), r["focused"]] for r in dom
+                     if r["kind"] in {"mouseover", "mouseout", "mouseleave", "pointercancel",
+                                     "gotpointercapture", "lostpointercapture", "focus", "blur"}],
+        "sourceDrag": [[r["kind"], r.get("point"), r.get("target")] for r in dom
+                       if r["kind"] in {"dragstart", "drag", "dragend"}],
+        "humanExtraMouseEvents": sum(r["kind"] in kinds.values() and r["serial"] not in claimed for r in dom),
+        "humanNext": any(r["kind"] == "recovery-click" for r in dom),
+        "proxyNext": any(r["next"] and r["type"] == 2 and r["handled"] for r in proxy),
+        "proxyTrajectory": [[r[k] for k in ("step", "type", "local", "held", "outside", "handled", "buttons")]
+                            for r in proxy],
+        "maxProxyDisplacementPt": max((r["displacementPt"] for r in proxy), default=None),
+        "maxPostDispatchErrorPt": max((math.dist(r["system"], r["home"]) for r in proxy), default=None),
+        "proxyMedianDispatchMs": statistics.median(r["latencyMs"] for r in proxy) if proxy else None,
+        "dropPayload": drop["exactPayload"] if drop else None,
+    }
 
 
 def summarize(mode, rows, status):
@@ -273,6 +319,7 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
     setup = None
     chrome = None
     stream = None
+    textedit = None
     listener = control = shim_input = None
     with tempfile.TemporaryDirectory(prefix="chrome-", dir=WORK) as profile, output.open("a") as log:
         def record(row):
@@ -297,6 +344,22 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
 
         launch = None
         try:
+            if mode.startswith("compare-drop-"):
+                if subprocess.run(["pgrep", "-x", "TextEdit"], capture_output=True).returncode != 1:
+                    raise RuntimeError("TextEdit must be closed before the disposable inter-app probe")
+                destination = Path(profile) / "Parachute drop destination.txt"
+                destination.write_text("Parachute drop destination\n")
+                subprocess.run(["open", "-a", "TextEdit", str(destination)], check=True, timeout=5)
+                for _ in range(20):
+                    found = subprocess.run(["pgrep", "-x", "TextEdit"], capture_output=True, text=True, timeout=1)
+                    pids = found.stdout.split()
+                    if len(pids) == 1:
+                        textedit = int(pids[0])
+                        break
+                    time.sleep(.1)
+                if textedit is None:
+                    raise RuntimeError("Could not identify the disposable TextEdit process")
+                time.sleep(.5)
             url = f"http://127.0.0.1:{server.server_port}/"
             extra = ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"] if mode.startswith("cdp") else []
             executable = LAB_TARGETS.get(target, CHROME)
@@ -333,7 +396,7 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                     launch = [f"--user-data-dir={profile}", "--no-first-run",
                     "--no-default-browser-check", "--disable-sync", "--disable-background-networking",
                     "--disable-extensions", "--window-size=920,520",
-                    "--window-position=210,500" if mode.endswith("-unobstructed") else
+                    "--window-position=210,500" if mode.endswith("-unobstructed") or mode.startswith("compare-") else
                     "--window-position=330,220" if mode.endswith("-shifted") else "--window-position=210,220",
                     *extra, f"--app={url}"]
                 chrome = subprocess.Popen([str(executable), *launch],
@@ -375,6 +438,8 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
             config = {"mode": mode, "pid": chrome.pid, "display": display, "page": ready,
                       "chromiumSnapshot": bool(chromium_snapshot), "shimScreenYOffset": shim_screen_y_offset,
                       "generic": target is not None, "target": target}
+            if mode.startswith("compare-drop-"):
+                config["comparisonDropTitle"] = destination.name
             if mode.endswith("-stream"):
                 worker = "--ai-stream-zero" if stream_policy == "zero-suppression" else "--ai-stream"
                 stream = subprocess.Popen([str(WORK / "probe"), worker], text=True, stdin=subprocess.PIPE,
@@ -489,6 +554,11 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                 if connection:
                     connection.close()
             stop(chrome, tree=True)
+            if textedit is not None:
+                try:
+                    os.kill(textedit, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
             server.shutdown()
             server.server_close()
             if target == "text" and launch and Path(launch[0]).is_file():
@@ -498,6 +568,8 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
             for row in sorted(dom, key=lambda row: row["serial"]):
                 record(row)
             result = summarize(mode, probe_rows, status)
+            if mode in COMPARISON_MODES:
+                result["comparison"] = summarize_comparison(probe_rows)
             record(result)
             print(json.dumps({"trial": ordinal, **result}, ensure_ascii=False), flush=True)
     return result
@@ -507,7 +579,7 @@ def main():
     parser = argparse.ArgumentParser(description="Run only in an isolated, unlocked research VM; keep physical input idle.")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--runs", type=int, default=3)
-    parser.add_argument("--modes", nargs="+", choices=(*MODES, *EXTRA_MODES, "hold"), default=[*MODES, "hold"])
+    parser.add_argument("--modes", nargs="+", choices=(*MODES, *EXTRA_MODES, *COMPARISON_MODES, "hold"), default=[*MODES, "hold"])
     parser.add_argument("--snapshot", type=Path)
     parser.add_argument("--lab-no-sandbox", action="store_true", help="Disposable ChromeLab trials only")
     parser.add_argument("--chromium-snapshot", type=int, metavar="REVISION")
@@ -537,6 +609,8 @@ def main():
     if args.target in LAB_TARGETS and (args.lab_no_sandbox or args.chromium_snapshot is not None or
                                       not set(args.modes) <= fixture_modes):
         parser.error("Opt-in fixtures support the shim A/B routes only")
+    if set(args.modes).intersection(COMPARISON_MODES) and (args.chromium_snapshot is not None or args.lab_no_sandbox):
+        parser.error("Comparison requires unmodified stock Chrome")
     chromium_snapshot = None
     if args.chromium_snapshot is not None:
         chromium_snapshot = (Path.home() / "repos/ext" / f"chromium-{args.chromium_snapshot}" /
@@ -584,6 +658,12 @@ def main():
             return row["forcedRecoveryVerified"]
         if row["status"] != 0 or not row["normalRestore"]:
             return False
+        if mode in COMPARISON_MODES:
+            sample = row["comparison"]
+            return (sample is not None and
+                    len(sample["humanTrajectory"]) == (0 if "-only-ai-" in mode else 14) and
+                    len(sample["proxyTrajectory"]) == (0 if mode.endswith("-human") else 14) and
+                    all(event[5] for event in sample["proxyTrajectory"]))
         if args.text_widget == "filter":
             return row["queuedFiltered"] == 1 and row["exactSelection"] and row["aiClicks"] == 3
         if mode.startswith("shim-fault-"):

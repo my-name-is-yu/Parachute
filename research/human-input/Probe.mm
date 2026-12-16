@@ -374,6 +374,222 @@ struct StreamCapture {
     }
 };
 
+static NSDictionary *ButtonSample() {
+    return @{@"appKit":@(NSEvent.pressedMouseButtons),
+        @"combined":@(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft)),
+        @"hid":@(CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, kCGMouseButtonLeft))};
+}
+
+static id ReadAX(AXUIElementRef element, CFStringRef key) {
+    CFTypeRef value = nullptr;
+    return AXUIElementCopyAttributeValue(element, key, &value) == kAXErrorSuccess ? CFBridgingRelease(value) : nil;
+}
+
+static id FindAX(id element, NSString *role, int depth) {
+    if (!element) return nil;
+    auto ax = (__bridge AXUIElementRef)element;
+    if ([ReadAX(ax, kAXRoleAttribute) isEqual:role]) return element;
+    if (depth > 0) for (id child in ReadAX(ax, kAXChildrenAttribute)) {
+        id found = FindAX(child, role, depth-1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static id DropEditor(NSString *title, pid_t &pid) {
+    NSArray<NSRunningApplication *> *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.TextEdit"];
+    if (apps.count != 1) return nil;
+    pid = apps.firstObject.processIdentifier;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(app, .15);
+    id result = nil;
+    for (id window in ReadAX(app, kAXWindowsAttribute)) {
+        auto ax = (__bridge AXUIElementRef)window;
+        NSString *actual = ReadAX(ax, kAXTitleAttribute);
+        if (![actual isEqual:title] && ![actual isEqual:title.stringByDeletingPathExtension]) continue;
+        CGPoint position = CGPointMake(70,65);
+        CGSize size = CGSizeMake(450,290);
+        AXValueRef a = AXValueCreate(kAXValueTypeCGPoint, &position);
+        AXValueRef b = AXValueCreate(kAXValueTypeCGSize, &size);
+        AXError moved = AXUIElementSetAttributeValue(ax, kAXPositionAttribute, a);
+        AXError sized = AXUIElementSetAttributeValue(ax, kAXSizeAttribute, b);
+        CFRelease(a);
+        CFRelease(b);
+        Log(@"comparison-drop-window", @{@"move":@(moved), @"size":@(sized)});
+        if (moved == kAXErrorSuccess && sized == kAXErrorSuccess) result = FindAX(window, @"AXTextArea", 6);
+        break;
+    }
+    CFRelease(app);
+    return result;
+}
+
+static bool CompareGesture(NSString *mode, NSDictionary *page, const Route &sky, CGEventSourceRef source,
+                           pid_t pid, CGWindowID wid, CGRect box, CGPoint origin, CGPoint ai, Counter *counter, CGRect panel,
+                           CGRect primary, StreamCapture &stream, NSString *dropTitle) {
+    BOOL hover = [mode containsString:@"-hover-"];
+    BOOL capture = [mode containsString:@"-capture-"];
+    BOOL human = ![mode containsString:@"-only-ai-"];
+    BOOL proxy = ![mode hasSuffix:@"-human"];
+    BOOL relay = [mode hasSuffix:@"-stream"];
+    BOOL drop = dropTitle != nil;
+    auto global = [&](NSArray *p) { CGPoint q = ReadPoint(p); return CGPointMake(origin.x+q.x, origin.y+q.y); };
+    CGPoint start = global(drop ? page[@"drag"][0] : capture ? page[@"capture"] : page[@"start"]);
+    CGPoint end = capture ? CGPointMake(CGRectGetMaxX(box)+35, start.y) :
+        global(page[@"end"]);
+    CGPoint next = global(page[@"recovery"]);
+    pid_t destinationPID = 0;
+    id editor = nil;
+    auto readEditor = [&]() {
+        id value = editor ? ReadAX((__bridge AXUIElementRef)editor, kAXValueAttribute) : nil;
+        return [value isKindOfClass:NSString.class] ? (NSString *)value : (NSString *)nil;
+    };
+    if (drop) {
+        editor = DropEditor(dropTitle, destinationPID);
+        CGPoint position = {};
+        CGSize size = {};
+        auto ax = (__bridge AXUIElementRef)editor;
+        id a = editor ? ReadAX(ax, kAXPositionAttribute) : nil;
+        id b = editor ? ReadAX(ax, kAXSizeAttribute) : nil;
+        if (!a || !b || CFGetTypeID((__bridge CFTypeRef)a) != AXValueGetTypeID() ||
+            CFGetTypeID((__bridge CFTypeRef)b) != AXValueGetTypeID() ||
+            !AXValueGetValue((__bridge AXValueRef)a, kAXValueTypeCGPoint, &position) ||
+            !AXValueGetValue((__bridge AXValueRef)b, kAXValueTypeCGSize, &size) ||
+            ![[readEditor() stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]
+                isEqual:@"Parachute drop destination"]) {
+            Log(@"comparison-drop-gate", @{@"editor":@(editor != nil), @"readback":@(readEditor() != nil)});
+            return false;
+        }
+        end = CGPointMake(position.x+fmin(180,size.width/2), position.y+fmin(65,size.height/2));
+        AXUIElementRef target = AXUIElementCreateApplication(destinationPID), hit = nullptr;
+        AXUIElementSetMessagingTimeout(target, .15);
+        AXError hitStatus = AXUIElementCopyElementAtPosition(target, end.x, end.y, &hit);
+        bool verified = hit && CFEqual(hit, ax);
+        if (hit) CFRelease(hit);
+        CFRelease(target);
+        Log(@"comparison-drop-target", @{@"point":XY(end), @"verified":@(verified), @"status":@(hitStatus)});
+        if (!verified || CGRectContainsPoint(box, end)) return false;
+    }
+    if (!CGRectContainsPoint(box, start) || !CGRectContainsPoint(box, next) || !CGRectContainsPoint(primary, end))
+        return false;
+    CGPoint home = CGPointMake(round(start.x),round(start.y));
+    BOOL releasedDrop = NO;
+    auto valid = [&]() {
+        NSDictionary *window = ChromeWindow(pid);
+        pid_t front = Front();
+        return (front == pid || (drop && releasedDrop && front == destinationPID)) &&
+            WID(window) == wid && CGRectEqualToRect(Bounds(window), box);
+    };
+    if (!valid() || CGWarpMouseCursorPosition(home) != kCGErrorSuccess) return false;
+    Pump(.12);
+    Log(@"comparison-begin", @{@"human":@(human), @"proxy":@(proxy), @"relay":@(relay)});
+    BOOL humanHeld = NO, ownedHeld = NO, ok = YES;
+    int64_t group = Now();
+    auto sendHuman = [&](CGEventType type, CGPoint p, int step, bool nextAction) {
+        uint64_t sent = Now();
+        Send(@"native", sky, source, pid, wid, box, type, p, home, home, group);
+        if (drop && type == kCGEventLeftMouseUp && !nextAction) releasedDrop = YES;
+        home = p;
+        humanHeld = type == kCGEventLeftMouseDown || type == kCGEventLeftMouseDragged;
+        Pump(.085);
+        Log(@"comparison-human", @{@"step":@(step), @"type":@(type), @"point":XY(p),
+            @"client":XY(CGPointMake(p.x-origin.x,p.y-origin.y)), @"sendNs":@(sent), @"next":@(nextAction),
+            @"system":XY(Pointer()), @"buttons":ButtonSample(), @"front":@(valid())});
+    };
+    auto sendProxy = [&](CGEventType type, CGPoint p, int step, bool nextAction) {
+        if (!CGRectContainsPoint(stream.targetBounds, p) ||
+            (!CGRectContainsPoint(panel, p) && !ownedHeld)) return false;
+        uint64_t began = Now();
+        double displacement = 0;
+        if (relay) {
+            stream.home = home;
+            unsigned drops = stream.drops;
+            Log(@"ai-stream-request", @{@"type":@(type), @"target":XY(p)});
+            while (stream.drops == drops && !stream.disabled && Now() - began < 650000000) {
+                Pump(.002);
+                CGPoint point = Pointer();
+                if (CGRectContainsPoint(stream.targetBounds, point)) {
+                    displacement = fmax(displacement, hypot(point.x-home.x,point.y-home.y));
+                    CGWarpMouseCursorPosition(home);
+                }
+            }
+            if (stream.disabled || stream.drops != drops + 1 || stream.kind != type ||
+                !CGPointEqualToPoint(stream.target, p)) {
+                Log(@"ai-stream-missed", @{@"type":@(type), @"step":@(step), @"dropDelta":@(stream.drops-drops)});
+                return false;
+            }
+            displacement = fmax(displacement, hypot(stream.observed.x-home.x,stream.observed.y-home.y));
+        }
+        if (type == kCGEventLeftMouseDown) ownedHeld = YES;
+        if (type == kCGEventLeftMouseUp) ownedHeld = NO;
+        NSPoint local = NSMakePoint(p.x-panel.origin.x, CGRectGetMaxY(panel)-p.y);
+        NSEvent *event = [NSEvent mouseEventWithType:(NSEventType)type location:local
+            modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:counter.window.windowNumber
+            context:nil eventNumber:step clickCount:type == kCGEventMouseMoved ? 0 : 1 pressure:ownedHeld ? 1 : 0];
+        NSInteger previous = counter.count;
+        switch (type) {
+            case kCGEventMouseMoved: [counter mouseMoved:event]; break;
+            case kCGEventLeftMouseDown: [counter mouseDown:event]; break;
+            case kCGEventLeftMouseDragged: [counter mouseDragged:event]; break;
+            case kCGEventLeftMouseUp: [counter mouseUp:event]; break;
+            default: return false;
+        }
+        BOOL handled = counter.held == ownedHeld && (type != kCGEventLeftMouseUp || counter.count == previous+1);
+        Log(@"comparison-proxy", @{@"step":@(step), @"type":@(type), @"point":XY(p),
+            @"local":XY(event.locationInWindow), @"outside":@(!CGRectContainsPoint(panel,p)), @"handled":@(handled),
+            @"next":@(nextAction), @"held":@(ownedHeld), @"system":XY(Pointer()), @"home":XY(home),
+            @"displacementPt":@(displacement), @"latencyMs":@((Now()-began)/1e6), @"buttons":ButtonSample()});
+        Pump(.085);
+        return handled;
+    };
+    for (int i = 0; i <= 10 && ok; ++i) {
+        if (!valid()) { ok = false; break; }
+        CGEventType type = i == 0 ? kCGEventMouseMoved : i == 1 ? kCGEventLeftMouseDown :
+            i == 10 ? kCGEventLeftMouseUp : kCGEventLeftMouseDragged;
+        double fraction = fmax(0, i-1)/9.0;
+        CGPoint p = CGPointMake(round(start.x + (end.x-start.x)*fraction), round(start.y + (end.y-start.y)*fraction));
+        if (drop && i == 9) p = end;
+        if (hover) p.x = round(start.x+(end.x-start.x)*i/10.0);
+        if (human) sendHuman(hover ? kCGEventMouseMoved : type, p, i, false);
+        else Pump(.085);
+        if (proxy) ok = sendProxy(type, CGPointMake(ai.x + round(fraction*(capture ? 165 : 72)), ai.y), i, false);
+        else Pump(.085);
+        if (drop && i == 9) Pump(.55);
+    }
+    if (drop && human) {
+        Pump(.4);
+        NSString *text = readEditor();
+        NSString *payload = @"Parachute synthetic drag";
+        NSRange inserted = [text rangeOfString:payload];
+        NSString *rest = text && inserted.location != NSNotFound
+            ? [text stringByReplacingCharactersInRange:inserted withString:@""] : nil;
+        Log(@"comparison-drop-readback", @{@"available":@(text != nil),
+            @"exactPayload":@([[[rest componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]
+                componentsJoinedByString:@""] isEqual:@"Parachute drop destination"]),
+            @"length":@(text.length)});
+    }
+    if (ok && valid()) {
+        if (drop && Front() == destinationPID) {
+            NSRunningApplication *chrome = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            BOOL accepted = [chrome activateWithOptions:0];
+            Pump(.18);
+            Log(@"comparison-next-reactivation", @{@"accepted":@(accepted), @"front":@(Front() == pid)});
+        }
+        int step = 11;
+        for (CGEventType type : {kCGEventMouseMoved,kCGEventLeftMouseDown,kCGEventLeftMouseUp}) {
+            if (!valid() || Front() != pid) { ok = false; break; }
+            if (human) sendHuman(type,next,step,true);
+            else Pump(.085);
+            if (proxy && !(ok = sendProxy(type,ai,step,true))) break;
+            if (!proxy) Pump(.085);
+            ++step;
+        }
+    }
+    if (humanHeld && valid()) sendHuman(kCGEventLeftMouseUp, start, 14, false);
+    Log(@"comparison-end", @{@"healthy":@(ok), @"ownedHeld":@(ownedHeld),
+        @"buttons":ButtonSample(), @"front":@(valid())});
+    return ok && !ownedHeld && !NSEvent.pressedMouseButtons && valid();
+}
+
 static void MotionMatrix(StreamCapture &stream, CGRect chrome, CGPoint target, BOOL zeroSuppression) {
     CGPoint home = CGPointMake(NSMinX(chrome) + 105, NSMaxY(chrome) - 85);
     stream.home = home;
@@ -471,9 +687,10 @@ static int Run(NSDictionary *config) {
             @"actual":XY(Pointer()), @"expected":XY(initial)});
         return cleared && restored == kCGErrorSuccess ? 0 : 5;
     }
-    if ([config[@"target"] isEqual:@"firefox"] && Front() != pid) {
+    if (([config[@"target"] isEqual:@"firefox"] || [mode hasPrefix:@"compare-"]) && Front() != pid) {
         NSRunningApplication *target = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-        if ([target.bundleIdentifier isEqual:@"org.mozilla.firefox"]) {
+        if ([target.bundleIdentifier isEqual:@"org.mozilla.firefox"] ||
+            ([mode hasPrefix:@"compare-"] && [target.bundleIdentifier isEqual:ChromeBundle])) {
             BOOL activated = [target activateWithOptions:0];
             Log(@"target-activation", @{@"accepted":@(activated)});
         }
@@ -599,6 +816,7 @@ static int Run(NSDictionary *config) {
         CFRelease(runLoopSource);
     }
     BOOL inverse = [mode hasPrefix:@"alternative"];
+    BOOL comparison = [mode hasPrefix:@"compare-"];
     BOOL streamMode = [mode hasSuffix:@"-stream"];
     BOOL motionOnly = [mode isEqual:@"alternative-motion-stream"];
     BOOL handover = inverse && [mode hasSuffix:@"-handover"];
@@ -630,7 +848,7 @@ static int Run(NSDictionary *config) {
     CGPoint ai = CGPointMake(CGRectGetMidX(virtualBox), CGRectGetMidY(virtualBox));
     BOOL healthy = YES;
     CGPoint marker = global(page[@"marker"]);
-    MarkerStream *capture = CGPreflightScreenCaptureAccess()
+    MarkerStream *capture = !comparison && CGPreflightScreenCaptureAccess()
         ? Capture(wid, CGPointMake(marker.x - box.origin.x, marker.y - box.origin.y), box.size) : nil;
     for (int i = 0; i < 15 && capture && !capture.baseline; i++) Pump(0.1);
     if (!OnDisplay(panel, did) || !panel.visible || Front() != pid) {
@@ -641,6 +859,7 @@ static int Run(NSDictionary *config) {
     CGWindowID panelID = (CGWindowID)panel.windowNumber;
     CGRect panelBounds = CGRectMake(ai.x - 120, ai.y - 80, 240, 160);
     StreamCapture stream;
+    stream.targetBounds = virtualBox;
     if (streamMode) {
         stream.sender = [config[@"aiStreamPID"] intValue];
         stream.targetBounds = virtualBox;
@@ -650,6 +869,16 @@ static int Run(NSDictionary *config) {
     Log(@"setup", @{@"mode":mode, @"sourceState":@(sourceState), @"chromeWindow":@(wid), @"initial":XY(initial),
         @"chromeBounds":@[@(box.origin.x),@(box.origin.y),@(box.size.width),@(box.size.height)],
         @"chromeOrigin":XY(origin), @"page":page, @"ai":XY(ai), @"panelWindow":@(panelID), @"markerCalibrated":@(capture.baseline)});
+    if (comparison) {
+        BOOL ok = CompareGesture(mode, page, sky, source, pid, wid, box, origin, ai, counter, panelBounds, main, stream,
+            config[@"comparisonDropTitle"]);
+        Pump(.25);
+        [capture.stream stopCaptureWithCompletionHandler:nil];
+        CGError status = CGWarpMouseCursorPosition(initial);
+        Log(@"restored", @{@"status":@(status), @"system":XY(Pointer()), @"initial":XY(initial)});
+        CFRelease(source);
+        return ok && status == kCGErrorSuccess ? 0 : 5;
+    }
     if (motionOnly) {
         MotionMatrix(stream, box, ai, [config[@"streamPolicy"] isEqual:@"zero-suppression"]);
         [capture.stream stopCaptureWithCompletionHandler:nil];
