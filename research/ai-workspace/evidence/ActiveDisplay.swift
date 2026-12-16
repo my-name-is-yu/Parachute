@@ -34,7 +34,10 @@ private func emit(_ row: [String: Any]) {
             }
             return
         }
-        guard args.count == 3, args[1] == "watch", let wid = UInt32(args[2]),
+        guard args.count == 3 || (args.count == 4 && args[1] == "watch"),
+              ["snapshot", "watch"].contains(args[1]), let wid = UInt32(args[2]),
+              let duration = args.count == 4 ? Double(args[3]) : 12,
+              duration.isFinite, duration > 0,
               let sky = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
               let rawConnection = dlsym(sky, "CGSMainConnectionID"),
               let rawMenu = dlsym(sky, "SLSCopyActiveMenuBarDisplayIdentifier"),
@@ -79,6 +82,10 @@ private func emit(_ row: [String: Any]) {
                   "state": signature == previous && kind == "poll" ? NSNull() as Any : state])
             previous = signature
         }
+        if args[1] == "snapshot" {
+            sample("snapshot")
+            return
+        }
         let observer = center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
                                           object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { sample("active-space-change") }
@@ -87,7 +94,7 @@ private func emit(_ row: [String: Any]) {
         let timer = Timer.scheduledTimer(withTimeInterval: 0.012, repeats: true) { _ in
             MainActor.assumeIsolated { sample("poll") }
         }
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 12))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: duration))
         timer.invalidate()
         center.removeObserver(observer)
     }
