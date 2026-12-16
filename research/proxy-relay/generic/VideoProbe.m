@@ -118,6 +118,23 @@ static void Capture(CGWindowID wid, double seconds, NSString *prefix, BOOL scree
     dispatch_main();
 }
 
+static int CaptureWindow(CGWindowID wid, double seconds, NSString *prefix) {
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + seconds * NSEC_PER_SEC;
+    for (NSUInteger i = 1; clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline; ++i) @autoreleasepool {
+        NSString *path = [NSString stringWithFormat:@"%@-%03lu.png",prefix,i];
+        NSTask *task = [NSTask new];
+        task.executableURL = [NSURL fileURLWithPath:@"/usr/sbin/screencapture"];
+        task.arguments = @[@"-x", @"-o", @"-l", [@(wid) stringValue], path];
+        if (![task launchAndReturnError:NULL]) return 3;
+        [task waitUntilExit];
+        NSData *png = [NSData dataWithContentsOfFile:path];
+        NSBitmapImageRep *bitmap = png ? [NSBitmapImageRep imageRepWithData:png] : nil;
+        Image(@"screenshot", bitmap.CGImage, task.terminationStatus, nil);
+        usleep(180000);
+    }
+    return 0;
+}
+
 static void Cursor(NSString *actor, NSString *stage) {
     CGEventRef current = CGEventCreate(NULL);
     if (!current) return;
@@ -179,6 +196,43 @@ static void Drive(pid_t pid, CGWindowID wid, CGRect content, CGPoint human, NSSt
     }
 }
 
+static CGPoint InRect(CGRect rect, CGFloat x, CGFloat y) {
+    return CGPointMake(rect.origin.x + x * rect.size.width, rect.origin.y + y * rect.size.height);
+}
+
+static void Dual(pid_t pid, CGWindowID wid, CGRect proxy, CGRect human, NSString *mode) {
+    const CGFloat x[] = {.18,.21,.36,.52,.71,.91,1.08,1.13};
+    const CGFloat y[] = {.28,.30,.35,.30,.42,.48,.54,.56};
+    BOOL alone = [mode isEqual:@"a-only"];
+    BOOL aFirst = ![mode isEqual:@"b-first"];
+    CGPoint press = InRect(human,.29,.30);
+    CGPoint release = InRect(human,1.06,.56);
+    CGPoint next = InRect(human,.43,.74);
+    Mouse(@"human",0,0,kCGEventMouseMoved,press);
+    if (aFirst) Mouse(@"human",0,0,kCGEventLeftMouseDown,press);
+    for (NSUInteger i = 0; i < 8; i++) {
+        if (!aFirst && i == 2) Mouse(@"human",0,0,kCGEventLeftMouseDown,press);
+        if (i >= 3 && i <= 5)
+            Mouse(@"human",0,0,kCGEventLeftMouseDragged,InRect(human,.43 + .23*(i-3),.36 + .07*(i-3)));
+        if (!aFirst && i == 6) Mouse(@"human",0,0,kCGEventLeftMouseUp,release);
+        CGEventType type = i == 0 ? kCGEventMouseMoved : i == 1 ? kCGEventLeftMouseDown :
+            i == 7 ? kCGEventLeftMouseUp : kCGEventLeftMouseDragged;
+        if (!alone) Mouse(@"agent",pid,wid,type,InRect(proxy,x[i],y[i]));
+        usleep(230000);
+    }
+    if (aFirst) Mouse(@"human",0,0,kCGEventLeftMouseUp,release);
+    usleep(300000);
+    Mouse(@"human",0,0,kCGEventMouseMoved,next);
+    Mouse(@"human",0,0,kCGEventLeftMouseDown,next);
+    Mouse(@"human",0,0,kCGEventLeftMouseUp,next);
+    if (!alone) {
+        CGPoint bNext = InRect(proxy,.43,.74);
+        Mouse(@"agent",pid,wid,kCGEventLeftMouseDown,bNext);
+        usleep(80000);
+        Mouse(@"agent",pid,wid,kCGEventLeftMouseUp,bNext);
+    }
+}
+
 static BOOL Place(pid_t pid, NSString *name, CGPoint p, CGSize size) {
     AXUIElementRef app = AXUIElementCreateApplication(pid);
     CFArrayRef windows = NULL;
@@ -214,6 +268,8 @@ int main(int argc, char **argv) {
         } else if ([mode isEqual:@"capture"] || [mode isEqual:@"proxy"]) {
             if (argc < 4 || !CGPreflightScreenCaptureAccess()) return 3;
             Capture((CGWindowID)atoi(argv[2]), atof(argv[3]), argc > 4 ? @(argv[4]) : nil, [mode isEqual:@"proxy"]);
+        } else if ([mode isEqual:@"window-samples"] && argc == 5) {
+            return CaptureWindow((CGWindowID)atoi(argv[2]), atof(argv[3]), @(argv[4]));
         } else if ([mode isEqual:@"windows"]) {
             NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll,0));
             Log(@"windows", @{@"front": @(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier),
@@ -225,6 +281,10 @@ int main(int argc, char **argv) {
             Drive(atoi(argv[2]),(CGWindowID)atoi(argv[3]),
                   CGRectMake(atof(argv[4]),atof(argv[5]),atof(argv[6]),atof(argv[7])),
                   CGPointMake(atof(argv[8]),atof(argv[9])), argc == 11 ? @(argv[10]) : nil);
+        } else if ([mode isEqual:@"dual"] && argc == 13) {
+            Dual(atoi(argv[2]),(CGWindowID)atoi(argv[3]),
+                 CGRectMake(atof(argv[4]),atof(argv[5]),atof(argv[6]),atof(argv[7])),
+                 CGRectMake(atof(argv[8]),atof(argv[9]),atof(argv[10]),atof(argv[11])), @(argv[12]));
         } else if ([mode isEqual:@"focus"] && argc == 4) {
             Human(atof(argv[2]),atof(argv[3]),NO);
         } else return 2;

@@ -20,7 +20,9 @@ const details = e => ({seq:++seq, type:e.type, x:e.clientX, y:e.clientY, button:
   w:innerWidth, h:innerHeight});
 if (role === "A") {
   document.body.innerHTML = '<input aria-label="Human draft" autofocus><button style="position:fixed;left:280px;top:0">Human click</button>';
-  for (const type of pointer) addEventListener(type, e => report("pointer", details(e)));
+  for (const type of pointer) addEventListener(type, e => {
+    if (!params.has("dual") || !(e.target instanceof HTMLCanvasElement)) report("pointer", details(e));
+  });
   addEventListener("input", e => report("human", {value:e.target.value, inputType:e.inputType, composing:e.isComposing}));
   addEventListener("blur", e => report("blur", {draft:e.target instanceof HTMLInputElement}), true);
   for (const type of ["compositionstart", "compositionupdate", "compositionend"])
@@ -31,8 +33,13 @@ if (role === "A") {
     button.addEventListener("click", () => report("human-click"));
     addEventListener("keydown", e => report("human-key", {key:e.key, composing:e.isComposing}));
   }
-} else {
+}
+if (role === "B" || params.has("dual")) {
   const canvas = document.body.appendChild(document.createElement("canvas"));
+  if (role === "A") {
+    document.querySelector("input").style.position = "fixed";
+    canvas.addEventListener("mousedown", e => e.preventDefault());
+  }
   const ctx = canvas.getContext("2d");
   const size = () => { canvas.width = innerWidth; canvas.height = innerHeight; };
   size();
@@ -72,7 +79,7 @@ if (role === "A") {
     reset();
   }
   for (const type of pointer) canvas.addEventListener(type, e => {
-    report("pointer", details(e));
+    report("pointer", {...details(e), canvas:true});
     if (type === "pointerdown") {
       try {
         canvas.setPointerCapture(e.pointerId);
@@ -97,7 +104,8 @@ if (role === "A") {
       last = null;
     }
   });
-  addEventListener("keydown", () => report("unexpected-key"));
+  canvas.addEventListener("click", e => report("canvas-click", {x:e.clientX,y:e.clientY,buttons:e.buttons}));
+  if (role === "B") addEventListener("keydown", () => report("unexpected-key"));
 }
 if (role === "A" && params.has("marked")) {
   let generation = 0;

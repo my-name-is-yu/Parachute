@@ -213,7 +213,74 @@ def gesture_trial(out, route, layout, a, b, pid, port, target_url, display, stac
                 agentCursorDisplacement=max(displacement, default=None))
 
 
-def approved_trials(out, case, browser, base, display, server, reps):
+def dual_trial(out, mode, layout, a, b, pid, host, host_log, page, human, target):
+    px, py, pw, ph = host["content"]
+    frame = layout["frames"][b]
+    proxy = (px, py + (target[1]-frame["Y"])*ph/frame["Height"],
+             pw*target[2]/frame["Width"], ph*target[3]/frame["Height"])
+    paths = {"A": out / "human.jsonl", "B": out / "proxy.jsonl"}
+    watch = out / "watch.jsonl"
+    with ExitStack() as stack:
+        stack.enter_context(lab.child(watch, BIN, "watch", str(pid), str(host["pid"]), "Parachute Takeover A"))
+        baseline = lab.wait_for(watch, lambda r: r["kind"] == "watch" and r["aFocused"])
+        for role, wid, prefix in (("B",host["wid"],"proxy"), ("A",a,"human")):
+            path = paths[role]
+            stack.enter_context(lab.child(path, NATIVE, "window-samples", str(wid), "6", out / prefix))
+            lab.wait_for(path, lambda r: r["kind"] == "screenshot" and "colors" in r
+                         and max(r["colors"][1:4]) < 8)
+        start = now()
+        status = lab.invoke(out / "driver.jsonl", NATIVE, "dual", str(host["pid"]), str(host["wid"]),
+                            *map(str, (*proxy, *human)), mode, timeout=6)
+        time.sleep(.65)
+        end = now()
+    posts = rows(out / "driver.jsonl")
+    page_events = [r for r in rows(page) if start <= r["t"] <= end]
+    receiver = [r for r in rows(host_log) if r["kind"] == "surface-input" and start <= r["t"] <= end]
+    windows = [r for r in rows(watch) if r["kind"] == "watch" and start <= r["t"] <= end]
+    def relevant(row):
+        return [w for w in row["z"] if w[0] in (a,b,host["wid"])]
+    result = dict(status=status, start=start, end=end, receiver=receiver, watchSamples=len(windows),
+                  aFocusLost=any(not r["aFocused"] for r in windows),
+                  frontChanged=any(r["front"] != baseline["front"] for r in windows),
+                  geometryOrOrderChanged=any(relevant(r) != relevant(baseline) for r in windows),
+                  helperActivated=any(r["kind"] in ("app-will-active","app-did-active","window-key")
+                                      and start <= r["t"] <= end for r in rows(host_log)),
+                  bKeys=sum(r["kind"] == "unexpected-key" for r in page_events))
+    for role, actor, rect, content_rect in (("A","human",human,human),("B","agent",proxy,target)):
+        sent = [r for r in posts if r["kind"] == "post" and r["actor"] == actor]
+        dom = sorted((r for r in page_events if r["role"] == role and r["kind"] == "pointer"), key=lambda r:r["seq"])
+        def aligned(event, post):
+            x = (post["x"]-rect[0])*content_rect[2]/rect[2]
+            y = (post["y"]-rect[1])*content_rect[3]/rect[3]
+            return math.hypot(event["x"]-x,event["y"]-y)
+        events = [r for r in dom if r.get("canvas") and r["type"] in ("pointerdown","pointermove","pointerup")]
+        owed = {1:("pointerdown",1), 2:("pointerup",0), 5:("pointermove",0), 6:("pointermove",1)}
+        matches = [next((r for r in events if (r["type"],r["buttons"]) == owed[p["type"]]
+                         and aligned(r,p) < 3), None) for p in sent]
+        screenshots = [r for r in rows(paths[role]) if start <= r["t"] <= end and "colors" in r]
+        other = [r for r in posts if r["actor"] != actor and r["kind"] == "post"]
+        other_down = next((r["t"] for r in other if r["type"] == 1), None)
+        other_up = next((r["t"] for r in other if r["type"] == 2), None)
+        up = next((r["t"] for r in sent if r["type"] == 2), end)
+        clicks = [r for r in page_events if r["role"] == role and r["kind"] == "canvas-click"]
+        result[role] = dict(dom=dom, matched=[r["seq"] if r else None for r in matches],
+                            outsideRelease=any(r["type"] == "pointerup" and
+                                               not (0 <= r["x"] < r["w"] and 0 <= r["y"] < r["h"]) for r in events),
+                            clicks=clicks, firstPixels=[next((r["t"] for r in screenshots if r["colors"][i] > 8),None)
+                                                       for i in (1,2,3)],
+                            trailBeforeUp=sorted({r["colors"][2] for r in screenshots if r["t"] < up and r["colors"][2] > 8}),
+                            trailDuringOtherHold=sorted({r["colors"][2] for r in screenshots
+                                                        if other_down and other_down <= r["t"] < other_up
+                                                        and r["colors"][2] > 8}),
+                            unexpectedPointer=[r for r in events if r["buttons"] or r["type"] != "pointermove"
+                                               if r not in matches])
+    result["agentCursorDisplacement"] = max((math.hypot(v["x"]-u["x"],v["y"]-u["y"])
+        for u,v in zip(posts,posts[1:]) if u["actor"] == "agent" and
+        u["kind"] == "pre-cursor" and v["kind"] == "post-cursor"), default=None)
+    return result
+
+
+def approved_trials(out, case, browser, base, display, server, reps, dual=False):
     page = out / "page.jsonl"
     server.log = page
     with ExitStack() as stack:
@@ -222,6 +289,8 @@ def approved_trials(out, case, browser, base, display, server, reps):
         flags = ["--no-first-run", "--no-default-browser-check", f"--user-data-dir={profile}"]
         server.generation = 0
         url_b, url_a = base + "?role=B&reset=1", base + "?role=A&marked=1"
+        if dual:
+            url_a += "&dual=1&reset=1"
         chrome = stack.enter_context(lab.child(out / "chrome.log", browser, *flags, url_b))
         pid = chrome.pid
         wait_for(lambda: any(r["role"] == "B" and r["kind"] == "ready" for r in rows(page)), "B fixture")
@@ -263,13 +332,15 @@ def approved_trials(out, case, browser, base, display, server, reps):
         def viewport(role, frame):
             v = viewport_row(role)
             return frame["X"], frame["Y"] + frame["Height"] - v["height"], v["width"], v["height"]
-        for n in range(1, reps+2):
-            human_mode = "marked-move" if n <= reps else "marked-click"
-            trial = out / (f"drag-{n}" if n <= reps else "click-control")
+        trials = ([(f"{mode}-{rep}", mode) for mode in ("a-only","a-first","b-first")
+                   for rep in range(1,reps+1)] if dual else
+                  [(f"drag-{rep}", "marked-move") for rep in range(1,reps+1)] + [("click-control", "marked-click")])
+        for n, (name, human_mode) in enumerate(trials, 1):
+            trial = out / name
             trial.mkdir()
             server.generation = n
-            wait_for(lambda: any(r["kind"] == "canvas-reset" and r["generation"] == n for r in rows(page)),
-                     "Canvas reset")
+            wait_for(lambda: len({r["role"] for r in rows(page) if r["kind"] == "canvas-reset" and
+                                  r["generation"] == n}) == (2 if dual else 1), "Canvas reset")
             wait_for(lambda: any(r["kind"] == "draft-reset" and r["generation"] == n for r in rows(page)),
                      "draft reset")
             layout = geometry(windows(), a, b)
@@ -288,9 +359,14 @@ def approved_trials(out, case, browser, base, display, server, reps):
             except RuntimeError:
                 print("Select Hiragana and manually compose か (without Return) in A.", flush=True)
                 marker = wait_for(marked, "manual marked か", 90)
-            with ExitStack() as drag:
-                result = gesture_trial(trial, case, layout, a, b, pid, None, url_b, display, drag,
-                                       (host_log, host, ax, ay, viewport("B", layout["frames"][b]), page, human_mode))
+            target = viewport("B", layout["frames"][b])
+            if dual:
+                result = dual_trial(trial, human_mode, layout, a, b, pid, host, host_log, page,
+                                    viewport("A", layout["frames"][a]), target)
+            else:
+                with ExitStack() as drag:
+                    result = gesture_trial(trial, case, layout, a, b, pid, None, url_b, display, drag,
+                                           (host_log, host, ax, ay, target, page, human_mode))
             confirm = now()
             command(lab.BIN, "ime-key", str(pid), "confirm")
             commits = wait_for(lambda: [r for r in rows(page) if r["kind"] == "compositionend" and
@@ -299,7 +375,8 @@ def approved_trials(out, case, browser, base, display, server, reps):
                           imePreserved=len(commits) == 1 and commits[0]["t"] >= confirm and commits[0]["data"] == "か",
                           confirm=confirm, marked=marker, commits=commits)
             (trial / "result.json").write_text(json.dumps(result, indent=2) + "\n")
-            print(json.dumps(result), flush=True)
+            print(json.dumps(dict(trial=name, status=result["status"], imePreserved=result["imePreserved"])
+                             if dual else result), flush=True)
         print(json.dumps({"approvalAttempts": sum(r["kind"] == "cdp-ws-awaiting-approval" and r["t"] >= started
                                                     for r in rows(host_log)),
                           "attachments": sum(r["kind"] == "cdp-ws-attached" for r in rows(host_log))}), flush=True)
@@ -408,7 +485,10 @@ def main():
     parser.add_argument("--serve", action="store_true", help="serve only the manual pointer fixture")
     parser.add_argument("--trace", action="store_true", help="record Chromium compositor trace in capture cases")
     parser.add_argument("--approved", action="store_true", help="manual Chrome approval and marked IME; one socket per placement")
+    parser.add_argument("--dual", action="store_true", help="paired held drags and A-only control on the approved virtual route")
     args = parser.parse_args()
+    if args.dual and (not args.approved or args.cases != ["ws-virtual"]):
+        parser.error("--dual requires --approved --cases ws-virtual")
     if args.approved and any(case not in CDP_GESTURES for case in args.cases):
         parser.error("--approved requires ws-virtual or ws-covered")
     args.out = args.out.resolve()
@@ -436,7 +516,7 @@ def main():
             if args.approved:
                 out = args.out / case
                 out.mkdir()
-                approved_trials(out, case, args.browser, base, display, server, args.reps)
+                approved_trials(out, case, args.browser, base, display, server, args.reps, args.dual)
                 continue
             for n in range(1, args.reps + 1):
                 out = args.out / f"{case}-{n}"

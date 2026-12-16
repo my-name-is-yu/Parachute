@@ -484,3 +484,31 @@ Mapped errors rounded to 0.00 CSS px. The latency clock starts at host receipt o
 In one extra control per placement, the simulated human also clicked A's own button. Chrome committed `か` without blurring the draft, 1.9–2.2 ms after the human mouse-down post and 73.8–78.6 ms **before** the first agent hover was posted. B still received the full drag. This separates normal human-click behavior from agent interference; the movement-only trials do not claim survival while clicking or typing new characters.
 
 Evidence: `.work/approved-canvas-dismissed/ws-virtual/` and `.work/approved-canvas-final/ws-covered/` contain the one-attempt/one-attach logs, per-drag results, Canvas and composition events, window samples, sender traces, and external pixels. An earlier virtual set established isolation but included two drags before the bar was dismissed; it is not included in the table. A separate Space and physical-Mac/stock-Skydive behavior were not tested.
+
+### Concurrent held Canvas drags: approved WebSocket, virtual B
+
+`python3 generic/video_probe.py .work/dual-held-repro --approved --dual --cases ws-virtual --reps 3`
+
+Same setup as the approved virtual row: normal-launch Chrome, A/B in one process, manual approval with A idle, bar dismissed, one socket, and B video captured natively from the reused display. A now uses the same Canvas fixture as B (plus the marked-text editor). The probe posts A's held gesture globally with `CGEventPost(kCGHIDEventTap, ...)`; B still receives PID-targeted events at the proxy, relayed to Chrome by CDP. The probe uses three held moves in A and the original eight-event B drag, with roughly 230 ms between B posts; this is not the 32 ms/8 ms headless test. Each drag ends with an outside release and a separate inside click. The A-only control uses the same press and starts with marked `か`.
+
+All host-side times use `CLOCK_UPTIME_RAW`: sender posts in `driver.jsonl`, B proxy arrival (`surface-input`) in `host.jsonl`, DOM report receipt in `page.jsonl`, and window-screenshot observations in `human.jsonl` and `proxy.jsonl`. DOM receipt includes the fixture's loopback reporting delay; screenshot observation includes sampling and readback, not compositor presentation time.
+
+| Starts first | Trials | Matched path including next click (A / B) | Distinct growing trail sizes while **both** buttons were held (A / B) | A's IME commit after A press |
+|---|---:|---|---|---|
+| A alone | 3 | 9/9 per trial / no B posts | Not applicable; three A trail sizes before release | 15.9–17.3 ms |
+| A | 3 | 9/9 / 10/10 per trial | 2–3 / 3–5 | 8.1–16.8 ms |
+| B | 3 | 9/9 / 10/10 per trial | 2–3 / 3–4 | 1.7–1.9 ms |
+
+In all six overlaps, both Canvases drew before either released. Each Canvas gained capture with `buttons=1`, received every held move with capture and `buttons=1` (A three, B five), received an outside up and lost capture with `buttons=0`, and registered the separate next inside click. A's controls had the same capture, outside release and next click; one control also logged an extra uncaptured `buttons=1` move at its next-click position. In B-first runs `か` remained marked for 236.8–237.0 ms after the B press, then committed after A's press. The A-only control shows the A press is sufficient to commit; the paired runs do not show a B-induced commit.
+
+| Clock interval | Observed range |
+|---|---:|
+| A post → A DOM report (including A-only controls) | 1.9–63.5 ms |
+| B post → proxy arrival | 0.3–98.0 ms |
+| B proxy arrival → B DOM report | 1.9–23.6 ms |
+| A DOM press / first held move / outside up → A window pixels | 68.9–229.3 / 30.9–388.6 / 114.3–281.7 ms |
+| B DOM press / first held move / outside up → proxy window pixels | 81.2–304.5 / 71.8–433.3 / 132.8–390.1 ms |
+
+Across 138–146 watcher samples per paired trial there was no sampled A focus loss, foreground change, helper activation, or A/B/proxy reorder or geometry change. B posts displaced the sampled cursor by 0.00 pt; A's simulated moves intentionally drove it. Every paired press, held move and release matched its own path, with no unmatched button-bearing Canvas input or unexpected key in B.
+
+Evidence: `.work/dual-held-final/ws-virtual/` has all nine trials on one attachment (one approval attempt), plus raw logs and screenshots. In `a-first-1/`, compare `human-{004,007}.png` and `proxy-{005,007}.png`; both trails visibly grow during the overlap. Earlier attempts did not produce dual-drag runs: concurrent ScreenCaptureKit screenshot sampling stalled, and the legacy A capture attempt did not yield pixels. The reported run used `screencapture -l` for both external observations without changing B's native proxy-video route. Physical mouse and stock Skydive were not tested.
