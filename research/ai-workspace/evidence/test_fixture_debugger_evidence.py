@@ -4,6 +4,29 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_canvas_window_routes(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "chrome-canvas-window.jsonl").read_text().splitlines()]
+        self.assertEqual([row["route"] for row in rows], ["cdp", "native"])
+        cdp, native = rows
+        for row in rows:
+            self.assertEqual(len(set(row["windows"])), 3)
+            self.assertEqual(row["cursorChanges"], [0] * 3)
+            self.assertEqual(row["parkMarkerAfterTail"][0], 0)
+            self.assertGreater(row["parkMarkerAfterTail"][1], 0)
+            self.assertGreater(row["restoreMarkerAfterTail"][0], 0)
+            self.assertEqual(len(row["changedFrameGapMs"]), 3)
+            for changed, complete in zip(row["changedFrames"], row["completeFrames"]):
+                self.assertLess(1, changed)
+                self.assertLessEqual(changed, complete)
+        hover, drag = cdp["expected"]
+        self.assertEqual((cdp["hover"], cdp["heldDrag"]), ([hover] * 3, [drag] * 3))
+        self.assertEqual(cdp["maxOffsetCssPx"], [0] * 3)
+        self.assertEqual(cdp["imeInterrupted"], [False] * 3)
+        self.assertEqual((native["hover"], native["heldDrag"]), ([0] * 3, [0] * 3))
+        self.assertEqual(native["maxOffsetCssPx"], [None] * 3)
+        self.assertEqual(native["imeInterrupted"], [True] * 3)
+
     def test_authenticated_transplant(self):
         rows = [json.loads(line) for line in Path(__file__).with_name(
             "chrome-auth-transplant.jsonl").read_text().splitlines()]
