@@ -119,6 +119,8 @@ struct Result: Codable {
     var sharedButtonChanged: Bool? = nil
     var focusRecordsSent: Int? = nil
     var coordinateEventsSent: Int? = nil
+    var stablePixels: Int? = nil
+    var comparedPixels: Int? = nil
     var requiredReceiverState: [ReceiverState]? = nil
     var virtualizedReceiverAvailable: Bool? = nil
     var ime: String = "not observed by engine"
@@ -624,7 +626,44 @@ func controlFocus(_ pid: pid_t, window: CGWindowID, kind: UInt8, subtype: UInt8)
     return psn.withUnsafeBytes { post($0.baseAddress!, record) == 0 }
 }
 
-func controlPixels(_ window: CGWindowID, sample: () -> Void) -> Data? {
+struct WindowPixels {
+    let width: Int
+    let height: Int
+    let values: [UInt32]
+
+    func sharesLayout(with other: WindowPixels) -> Bool {
+        width == other.width && height == other.height
+    }
+}
+
+struct PixelBaseline {
+    let frame: WindowPixels
+    let stable: [Int]
+
+    init?(_ first: WindowPixels, _ second: WindowPixels, _ third: WindowPixels) {
+        guard first.sharesLayout(with: second), first.sharesLayout(with: third) else { return nil }
+        let stable = first.values.indices.filter {
+            first.values[$0] == second.values[$0] && first.values[$0] == third.values[$0]
+        }
+        guard stable.count >= first.values.count - first.values.count / 10 else { return nil }
+        self.frame = first
+        self.stable = stable
+    }
+
+    func compare(_ first: WindowPixels, _ second: WindowPixels) -> (changed: Bool, compared: Int)? {
+        guard frame.sharesLayout(with: first), frame.sharesLayout(with: second) else { return nil }
+        var compared = 0
+        var changed = false
+        for index in stable where first.values[index] == second.values[index] {
+            compared += 1
+            if first.values[index] != frame.values[index] { changed = true }
+        }
+        guard compared >= frame.values.count - frame.values.count / 10 else { return nil }
+        return (changed, compared)
+    }
+}
+
+func controlPixels(_ window: CGWindowID, sample: () -> Void) -> WindowPixels? {
     let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     do { try FileManager.default.createDirectory(at: path, withIntermediateDirectories: false,
                                                   attributes: [.posixPermissions: 0o700]) }
@@ -644,8 +683,16 @@ func controlPixels(_ window: CGWindowID, sample: () -> Void) -> Data? {
     if capture.isRunning { capture.terminate(); return nil }
     guard capture.terminationStatus == 0, let source = CGImageSourceCreateWithURL(file as CFURL, nil),
           let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-          let data = image.dataProvider?.data else { return nil }
-    return data as Data
+          image.width > 0, image.height > 0,
+          let context = CGContext(data: nil, width: image.width, height: image.height,
+                                  bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+          let data = context.data else { return nil }
+    context.setBlendMode(.copy)
+    context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    let pixels = UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt32.self), count: image.width * image.height)
+    return WindowPixels(width: image.width, height: image.height, values: Array(pixels))
 }
 
 func pointerOver(_ target: Target, at cursor: CGPoint) -> Bool {
@@ -661,7 +708,7 @@ func pointerOver(_ target: Target, at cursor: CGPoint) -> Bool {
 }
 
 func controlCoordinate(_ event: CGEvent, pid: pid_t, window: CGWindowID,
-                       location: CGPoint, post: ControlSkyPost,
+                       location: CGPoint, delta: CGPoint, post: ControlSkyPost,
                        set: ControlSkyInteger, setLocation: ControlSkyLocation) {
     let raw = Unmanaged.passUnretained(event).toOpaque()
     setLocation(raw, location.x, location.y)
@@ -671,6 +718,8 @@ func controlCoordinate(_ event: CGEvent, pid: pid_t, window: CGWindowID,
     set(raw, 40, Int64(pid))
     for field: UInt32 in [51, 52, 91, 92] { set(raw, field, Int64(window)) }
     set(raw, 101, 0x5043520E)
+    event.setIntegerValueField(.mouseEventDeltaX, value: Int64(delta.x.rounded()))
+    event.setIntegerValueField(.mouseEventDeltaY, value: Int64(delta.y.rounded()))
     post(pid, raw)
 }
 
@@ -702,6 +751,8 @@ func runCoordinateRoute(_ request: Request, id: UUID, app: AXUIElement, window: 
     var targetActivated = false
     var records = 0
     var events = 0
+    var stablePixels: Int?
+    var comparedPixels: Int?
     func sample() {
         if !focus.matches(Focus.capture()) { focusChanged = true }
         if CGEvent(source: nil)?.location != cursor { cursorChanged = true }
@@ -731,7 +782,8 @@ func runCoordinateRoute(_ request: Request, id: UUID, app: AXUIElement, window: 
                       focusChanged: focusChanged, focusNotification: watch.changed,
                       cursorChanged: cursorChanged, targetActivated: targetActivated,
                       effectObserved: changed, sharedButtonChanged: buttonChanged,
-                      focusRecordsSent: records, coordinateEventsSent: events)
+                      focusRecordsSent: records, coordinateEventsSent: events,
+                      stablePixels: stablePixels, comparedPixels: comparedPixels)
     }
     guard controlSky("SLPSPostEventRecordTo", ControlSkyRecord.self) != nil,
           controlPSN(pid: target.pid, window: target.windowID) != nil,
@@ -754,12 +806,21 @@ func runCoordinateRoute(_ request: Request, id: UUID, app: AXUIElement, window: 
         }
         wait(kind == 0x0D ? 0.12 : 0.05)
     }
-    guard ready(), let before = controlPixels(target.windowID, sample: sample),
-          before == controlPixels(target.windowID, sample: sample), ready() else {
-        return result(.unknown, "no stable primed-only baseline or continuity changed; gesture not sent")
+    func frames(_ count: Int) -> [WindowPixels]? {
+        var frames: [WindowPixels] = []
+        for index in 0..<count {
+            if index > 0 { wait(0.09) }
+            guard ready(), let frame = controlPixels(target.windowID, sample: sample), ready() else { return nil }
+            frames.append(frame)
+        }
+        return frames
     }
+    guard let before = frames(3), let baseline = PixelBaseline(before[0], before[1], before[2]) else {
+        return result(.unknown, "no stable primed-only pixel region or continuity changed; gesture not sent")
+    }
+    stablePixels = baseline.stable.count
     let drag = request.operation == .coordinateDrag
-    var previous = cursor
+    var previous = points[0]
     var last = points[0]
     var complete = true
     func send(_ type: CGEventType, _ point: CoordinatePoint) -> Bool {
@@ -770,11 +831,11 @@ func runCoordinateRoute(_ request: Request, id: UUID, app: AXUIElement, window: 
         event.setIntegerValueField(.mouseEventClickState, value: 1)
         event.setIntegerValueField(.mouseEventNumber, value: 17)
         event.setDoubleValueField(.mouseEventPressure, value: [.leftMouseDown, .leftMouseDragged].contains(type) ? 1 : 0)
-        event.setIntegerValueField(.mouseEventDeltaX, value: Int64(screen.x - previous.x))
-        event.setIntegerValueField(.mouseEventDeltaY, value: Int64(screen.y - previous.y))
-        previous = screen
+        let delta = CGPoint(x: point.x.rounded() - previous.x.rounded(),
+                            y: point.y.rounded() - previous.y.rounded())
+        previous = point
         controlCoordinate(event, pid: request.target.pid, window: request.target.windowID,
-                          location: CGPoint(x: point.x, y: point.y), post: post, set: set,
+                          location: CGPoint(x: point.x, y: point.y), delta: delta, post: post, set: set,
                           setLocation: setLocation)
         events += 1
         wait(0.034)
@@ -793,11 +854,12 @@ func runCoordinateRoute(_ request: Request, id: UUID, app: AXUIElement, window: 
         complete = complete && clear && released
     }
     wait(0.35)
-    guard sameWindow(), let after = controlPixels(target.windowID, sample: sample), sameWindow() else {
-        return result(.unknown, "effect capture unavailable or target changed")
+    guard let after = frames(2), let comparison = baseline.compare(after[0], after[1]) else {
+        return result(.unknown, "no stable post-gesture pixel region or continuity changed")
     }
-    return result(complete && after != before ? .observed : .unknown,
-                  complete ? nil : "coordinate dispatch incomplete", changed: after != before)
+    comparedPixels = comparison.compared
+    return result(complete && comparison.changed ? .observed : .unknown,
+                  complete ? nil : "coordinate dispatch incomplete", changed: comparison.changed)
 }
 
 enum Claim {

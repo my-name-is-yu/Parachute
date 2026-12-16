@@ -70,3 +70,17 @@ The [owned AppKit matrix](COMPATIBILITY.md#owned-appkit-admission-matrix-and-sto
 The [minimal-priming follow-up](COMPATIBILITY.md#primed-pointer-admission-concurrency-and-chess) separates event-window fields from native pointer admission: fields 91/92 did not restore outside-pointer hover, while the receiver's drag latch worked outside without those fields. A click in the human app did not revoke receiver-local priming in the owned pair; the receiver cleared its active/key flags after an actual foreground round-trip. Treat each domain separately: requested coordinates, effective receiver coordinates, local press latch, shared button state, key/active eligibility, cross-app capture, and the human's actual routing and composition. Blender's opposite-sign result shows why a committed drag and visually equivalent trajectory are distinct.
 
 The experimental broker requires the cursor already over the target; it does not move it. It claims the journal before priming, aborts on continuity violations or unstable primed-only pixels, and reports priming and gesture counts separately. A changed frame on a complete route is a **pixel observation**, not proof of an equivalent native gesture or of real IME continuity.
+
+### Motion consumers, not framework classes
+
+Classify the path from first press through release. A single operation can switch consumers at its drag threshold or capture transition.
+
+| Consumer | Evidence obtainable before dispatch | State the coordinate route must preserve |
+|---|---|---|
+| Event location | Matching-version source or verified receiver traces show `locationInWindow`, a scene/view position, or the event's screen position being consumed | Screen and window coordinates must identify the same waypoint; keep the same owner from press through release |
+| Event delta | The reachable motion branch reads `deltaX/Y` or CG fields 4/5, rather than merely importing their symbols | Send signed differences of successive quantized points in Quartz axes; send zero for the initial move and repeated-point down/up |
+| Queried global pointer | A reachable entry, threshold or motion branch reads `+[NSEvent mouseLocation]`, `mouseLocationOutsideOfEventStream`, or Qt `QCursor::pos()` | A fixed physical cursor is not the synthetic timeline. A getter may be needed only at admission (Tiled) or on every move (Blender cursor-warp branch). A location read from the dispatched CGEvent itself is not a global query |
+| Tracking loop or capture | Source shows an admitted down entering a particular polling mode or opening a capture session; symbols and AX roles only suggest candidates | Deliver into that actual mode/owner, preserving down, motion and release. A loop is not automatically cross-app input capture; verify routing independently |
+| Cursor grab/warp | Source plus operation/mode configuration identifies a warp branch, not just a generic app preference | Account for cursor ownership, wrapping, stale-event rejection and warp accumulation without moving the human pointer; the current broker does not virtualize these |
+
+An opaque selector or linked framework alone is not evidence of reachability. Compare matched HID and private controls and perturb one candidate input in isolation. The [motion follow-up](COMPATIBILITY.md#motion-consumption-and-matched-controls) shows why identical event paths can diverge with a different parked physical point.
