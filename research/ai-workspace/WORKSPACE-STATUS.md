@@ -4,6 +4,8 @@
 
 [同一 Chrome インスタンスでの入力追試と探索候補](SAME-INSTANCE.md)。純正クライアントの検証はユーザーが実機で行うため、VM では実施しない。
 
+[代理映像・座標中継 Phase 2](../proxy-relay/RESULTS.md)：VM の自作クライアントは、代理の AX ツリーを使わず、更新映像を読み直して Chrome B の移動ボタンを 3 回続けて操作した（タグなし PID 投稿、内部 AX 中継、accessory／regular 各 3/3）。HID／セッション投稿はカーソルを移動させ、所有アプリの明示的なアクティベーションはパネルが非キーでも A を中断した。純正 Skydive／Codex の実機所見とは別判定。[独立ヘルパーの実機検証手順](../proxy-relay/REAL-MAC.md)。
+
 以下は個別 Spaces（標準設定）の判定。共有 Spaces は実験用で、製品の前提にしない。[インストール済みアプリの測定と制約](PRODUCT-VIRTUAL-WINDOWS.md)。
 
 | 仕様の場面 | 自作エンジン／Parachute | 無改造 Skydive・Codex Computer Use |

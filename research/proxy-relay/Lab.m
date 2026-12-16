@@ -1,0 +1,331 @@
+#import <objc/runtime.h>
+
+#define main checkpointMain
+#include "../proxy-window/Proxy.m"
+#undef main
+
+static pid_t Front(void) {
+    return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+}
+
+static NSDictionary *EventState(NSEvent *event) {
+    CGEventRef raw = event.CGEvent;
+    CGPoint point = raw ? CGEventGetLocation(raw) : CGPointZero;
+    return @{@"type": @(event.type), @"window": @(event.windowNumber),
+             @"local": @[@(event.locationInWindow.x), @(event.locationInWindow.y)],
+             @"global": @[@(point.x), @(point.y)],
+             @"source": @(raw ? CGEventGetIntegerValueField(raw, kCGEventSourceUnixProcessID) : 0),
+             @"tag": @(raw ? CGEventGetIntegerValueField(raw, kCGEventSourceUserData) : 0),
+             @"under": @(raw ? CGEventGetIntegerValueField(raw, kCGMouseEventWindowUnderMousePointer) : 0),
+             @"handler": @(raw ? CGEventGetIntegerValueField(raw, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent) : 0)};
+}
+
+@interface LabApplication : ProxyApplication <NSApplicationDelegate>
+@property(nonatomic, weak) NSWindow *target;
+@property(nonatomic) pid_t human;
+@property(nonatomic) BOOL bridge;
+@property(nonatomic) BOOL yieldBack;
+@property(nonatomic) BOOL held;
+@end
+
+@implementation LabApplication
+- (void)applicationWillBecomeActive:(NSNotification *)notification {
+    Log(@"app-will-active", @{@"front": @(Front()), @"key": @(self.target.isKeyWindow)});
+}
+- (void)applicationDidBecomeActive:(NSNotification *)notification {
+    Log(@"app-did-active", @{@"front": @(Front()), @"key": @(self.target.isKeyWindow)});
+    if (_yieldBack && _human) {
+        NSRunningApplication *human = [NSRunningApplication runningApplicationWithProcessIdentifier:_human];
+        [self yieldActivationToApplication:human];
+        BOOL requested = [human activateWithOptions:0];
+        Log(@"yield", @{@"requested": @(requested), @"front": @(Front())});
+    }
+}
+- (void)applicationDidResignActive:(NSNotification *)notification {
+    Log(@"app-did-resign", @{@"front": @(Front()), @"key": @(self.target.isKeyWindow)});
+}
+- (void)sendEvent:(NSEvent *)event {
+    NSEventType type = event.type;
+    BOOL mouse = type == NSEventTypeLeftMouseDown || type == NSEventTypeLeftMouseUp ||
+                 type == NSEventTypeLeftMouseDragged || type == NSEventTypeScrollWheel;
+    if (mouse || type == NSEventTypeKeyDown || type == NSEventTypeKeyUp)
+        Log(@"lab-app-input", EventState(event));
+    NSWindow *window = _target;
+    CGEventRef raw = event.CGEvent;
+    if (!_bridge || !mouse || !raw || !window.isVisible || self.isActive ||
+        Front() != _human || window.isKeyWindow || ![window.contentView isKindOfClass:Surface.class]) {
+        [super sendEvent:event];
+        return;
+    }
+    int64_t sender = CGEventGetIntegerValueField(raw, kCGEventSourceUnixProcessID);
+    int64_t under = CGEventGetIntegerValueField(raw, kCGMouseEventWindowUnderMousePointer);
+    int64_t handler = CGEventGetIntegerValueField(raw, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent);
+    if (sender <= 1 || sender == getpid() ||
+        (under && under != window.windowNumber) || (handler && handler != window.windowNumber)) {
+        [super sendEvent:event];
+        return;
+    }
+    CGPoint point = CGEventGetLocation(raw);
+    CGPoint cursor = NSEvent.mouseLocation;
+    CGFloat top = CGRectGetMaxY(CGDisplayBounds(CGMainDisplayID()));
+    NSPoint screen = NSMakePoint(point.x, top - point.y);
+    NSPoint local = [window convertPointFromScreen:screen];
+    Surface *surface = (Surface *)window.contentView;
+    if (hypot(cursor.x - screen.x, cursor.y - screen.y) < 2 ||
+        !NSPointInRect([surface convertPoint:local fromView:nil], surface.bounds)) {
+        _held = NO;
+        [super sendEvent:event];
+        return;
+    }
+    if (type == NSEventTypeScrollWheel) {
+        [surface receipt:event];
+        int64_t delta = CGEventGetIntegerValueField(raw, kCGScrollWheelEventDeltaAxis1);
+        NSString *operation = delta < 0 ? @"AXScrollDownByPage" : @"AXScrollUpByPage";
+        Node *target = delta ? [surface.mirror hit:screen operation:operation] : nil;
+        Log(@"bridge-scroll", @{@"resolved": @(target != nil)});
+        if (target) [target relay:operation value:nil path:@"untagged-scroll"];
+        return;
+    }
+    if (type == NSEventTypeLeftMouseDown) _held = YES;
+    if (!_held) return;
+    if (type == NSEventTypeLeftMouseUp) _held = NO;
+    NSEvent *localEvent = [NSEvent mouseEventWithType:type location:local modifierFlags:event.modifierFlags
+        timestamp:event.timestamp windowNumber:window.windowNumber context:nil eventNumber:event.eventNumber
+        clickCount:event.clickCount ?: 1 pressure:event.pressure];
+    if (type == NSEventTypeLeftMouseDown) [surface mouseDown:localEvent];
+    else if (type == NSEventTypeLeftMouseUp) [surface mouseUp:localEvent];
+    else [surface mouseDragged:localEvent];
+}
+@end
+
+@interface VideoSurface : Surface
+@end
+@implementation VideoSurface
+- (NSArray *)accessibilityChildren { return @[]; }
+- (id)accessibilityHitTest:(NSPoint)point { return self; }
+@end
+
+@interface FixtureView : NSView
+@end
+@implementation FixtureView
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)drawRect:(NSRect)rect {
+    [NSColor.systemBlueColor setFill];
+    NSRectFill(rect);
+}
+- (void)mouseDown:(NSEvent *)event { Log(@"fixture-input", EventState(event)); }
+- (void)mouseUp:(NSEvent *)event { Log(@"fixture-input", EventState(event)); }
+- (void)mouseDragged:(NSEvent *)event { Log(@"fixture-input", EventState(event)); }
+- (void)scrollWheel:(NSEvent *)event { Log(@"fixture-input", EventState(event)); }
+- (void)keyDown:(NSEvent *)event { Log(@"fixture-input", EventState(event)); }
+- (void)keyUp:(NSEvent *)event { Log(@"fixture-input", EventState(event)); }
+@end
+
+static int PostEvents(NSArray<NSString *> *args) {
+    if (args.count != 8 || !CGPreflightPostEventAccess()) return 2;
+    NSString *route = args[1], *operation = args[2];
+    pid_t pid = args[3].intValue, front = args[7].intValue;
+    CGPoint point = CGPointMake(args[4].doubleValue, args[5].doubleValue);
+    CGWindowID wid = (CGWindowID)args[6].longLongValue;
+    BOOL pidRoute = [route hasPrefix:@"pid"];
+    if ((!pidRoute && ![route isEqual:@"hid"] && ![route isEqual:@"session"]) ||
+        (pidRoute && pid <= 1) || front <= 1) return 2;
+    NSArray<NSNumber *> *plan = (@{
+        @"click": @[@(kCGEventLeftMouseDown), @(kCGEventLeftMouseUp)],
+        @"drag": @[@(kCGEventLeftMouseDown), @(kCGEventLeftMouseDragged), @(kCGEventLeftMouseDragged), @(kCGEventLeftMouseUp)],
+        @"scroll": @[@(kCGEventScrollWheel)], @"key": @[@(kCGEventKeyDown), @(kCGEventKeyUp)]
+    })[operation];
+    if (!plan) return 2;
+    for (NSUInteger i = 0; i < plan.count; ++i) {
+        if (Front() != front) return 4;
+        CGEventType type = plan[i].unsignedIntValue;
+        CGPoint p = point;
+        if ([operation isEqual:@"drag"]) p.x += 12 * MIN(i, 2);
+        CGEventRef event;
+        if (type == kCGEventScrollWheel) event = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 1, -4);
+        else if (type == kCGEventKeyDown || type == kCGEventKeyUp) event = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_7, type == kCGEventKeyDown);
+        else event = CGEventCreateMouseEvent(NULL, type, p, kCGMouseButtonLeft);
+        if (!event) return 3;
+        if (type == kCGEventScrollWheel) CGEventSetLocation(event, p);
+        CGEventSetFlags(event, 0);
+        if (type == kCGEventLeftMouseDown || type == kCGEventLeftMouseUp)
+            CGEventSetIntegerValueField(event, kCGMouseEventClickState, 1);
+        if ([route isEqual:@"pid-fields"]) {
+            CGEventSetIntegerValueField(event, kCGMouseEventWindowUnderMousePointer, wid);
+            CGEventSetIntegerValueField(event, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, wid);
+        }
+        Log(@"posted", @{@"type": @(type)});
+        if (pidRoute) CGEventPostToPid(pid, event);
+        else CGEventPost([route isEqual:@"hid"] ? kCGHIDEventTap : kCGSessionEventTap, event);
+        CFRelease(event);
+        usleep(25000);
+    }
+    return 0;
+}
+
+static int Observe(pid_t human, pid_t proxy, NSString *humanTitle) {
+    if (human <= 1 || proxy <= 1 || !AXIsProcessTrusted()) return 2;
+    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+    id observer = [workspace.notificationCenter addObserverForName:NSWorkspaceDidActivateApplicationNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            NSRunningApplication *application = note.userInfo[NSWorkspaceApplicationKey];
+            Log(@"workspace-activation", @{@"front": @(application.processIdentifier)});
+        }];
+    id humanApp = CFBridgingRelease(AXUIElementCreateApplication(human));
+    AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)humanApp, 0.10);
+    NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *tick) {
+        pid_t front = Front();
+        id focused = Read((__bridge AXUIElementRef)humanApp, @"AXFocusedWindow");
+        NSString *title = Read((__bridge AXUIElementRef)focused, @"AXTitle") ?: @"";
+        BOOL a = [title isEqual:humanTitle] || [title hasPrefix:[humanTitle stringByAppendingString:@" - "]];
+        if ([humanTitle hasSuffix:@".txt"]) a |= [title isEqual:humanTitle.stringByDeletingPathExtension];
+        CGEventRef event = CGEventCreate(NULL);
+        CGPoint cursor = event ? CGEventGetLocation(event) : CGPointZero;
+        if (event) CFRelease(event);
+        NSArray *all = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
+        NSMutableArray *windows = [NSMutableArray array];
+        for (NSDictionary *item in all) {
+            pid_t owner = [item[@"kCGWindowOwnerPID"] intValue];
+            if ((owner != human && owner != proxy) || ![item[@"kCGWindowLayer"] isEqual:@0]) continue;
+            CGRect frame = WindowBounds(item);
+            [windows addObject:@[item[@"kCGWindowNumber"], @(frame.origin.x), @(frame.origin.y),
+                                 @(frame.size.width), @(frame.size.height)]];
+        }
+        Log(@"watch", @{@"front": @(front), @"focusedWindow": title, @"aFocused": @(a && front == human),
+                         @"z": windows, @"x": @(cursor.x), @"y": @(cursor.y)});
+    }];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:15]];
+    [timer invalidate];
+    [workspace.notificationCenter removeObserver:observer];
+    return 0;
+}
+
+int main(int argc, const char **argv) {
+    @autoreleasepool {
+        NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
+        if (argc < 2) return 2;
+        NSString *mode = args[1];
+        if ([mode isEqual:@"windows"] && argc == 2) {
+            if (!CGPreflightScreenCaptureAccess()) return 2;
+            NSArray *rows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+                kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+            for (NSDictionary *row in rows) {
+                if (![row[@"kCGWindowLayer"] isEqual:@0] || ![row[@"kCGWindowName"] length]) continue;
+                Log(@"window", @{@"wid": row[@"kCGWindowNumber"], @"owner": row[@"kCGWindowOwnerName"],
+                                 @"title": row[@"kCGWindowName"]});
+            }
+            return 0;
+        }
+        if ([mode isEqual:@"watch"] && argc == 5) return Observe(args[2].intValue, args[3].intValue, args[4]);
+        if ([mode isEqual:@"front"] && argc == 2) {
+            NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+            Log(@"front", @{@"front": @(front.processIdentifier), @"bundle": front.bundleIdentifier ?: @""});
+            return 0;
+        }
+        if ([mode isEqual:@"refocus"] && argc == 3) {
+            pid_t pid = args[2].intValue;
+            NSRunningApplication *chrome = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            if (![chrome.bundleIdentifier isEqual:@"com.google.Chrome"]) return 2;
+            id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
+            id found = nil;
+            for (id window in Read((__bridge AXUIElementRef)app, @"AXWindows")) {
+                NSString *title = Read((__bridge AXUIElementRef)window, @"AXTitle");
+                if (![title isEqual:@"Parachute Takeover A"] && ![title hasPrefix:@"Parachute Takeover A - "]) continue;
+                if (found) return 2;
+                found = window;
+            }
+            if (!found) return 2;
+            if (Front() != pid)
+                AXUIElementSetAttributeValue((__bridge AXUIElementRef)app, kAXFrontmostAttribute, kCFBooleanTrue);
+            return AXUIElementPerformAction((__bridge AXUIElementRef)found, kAXRaiseAction) != kAXErrorSuccess;
+        }
+        if ([mode isEqual:@"post"]) return PostEvents([args subarrayWithRange:NSMakeRange(1, args.count - 1)]);
+        if ([mode isEqual:@"activate"] && argc == 4) {
+            pid_t pid = args[2].intValue;
+            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            if (![app.bundleIdentifier isEqual:NSBundle.mainBundle.bundleIdentifier]) return 3;
+            NSString *method = args[3];
+            Log(@"activate-request", @{@"front": @(Front())});
+            if ([method isEqual:@"ax"]) {
+                AXUIElementRef element = AXUIElementCreateApplication(pid);
+                AXError status = AXUIElementSetAttributeValue(element, kAXFrontmostAttribute, kCFBooleanTrue);
+                CFRelease(element);
+                Log(@"activate-answer", @{@"status": @(status)});
+            } else {
+                BOOL result = [app activateWithOptions:[method isEqual:@"ignoring"] ? NSApplicationActivateIgnoringOtherApps : 0];
+                Log(@"activate-answer", @{@"accepted": @(result)});
+            }
+            return 0;
+        }
+        BOOL standalone = [mode isEqual:@"mirror"] && argc == 4;
+        if (!standalone && (![mode isEqual:@"host"] || argc != 6)) return 2;
+        CGWindowID origin = (CGWindowID)(standalone ? args[3] : args[4]).longLongValue;
+        pid_t human = standalone ? [Window(origin)[@"kCGWindowOwnerPID"] intValue] : args[3].intValue;
+        if (standalone && (!origin || !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() ||
+            human <= 1 || ![@[@"accessory", @"regular", @"prohibited", @"yield"] containsObject:args[2]])) {
+            fprintf(stderr, "mirror needs a valid window ID, activation policy, Accessibility and Screen Recording\n");
+            return 2;
+        }
+        NSString *kind = standalone ? @"pixels-bridge" : args[5];
+        LabApplication *app = [LabApplication sharedApplication];
+        NSString *policy = args[2];
+        [app setActivationPolicy:[policy isEqual:@"regular"] ? NSApplicationActivationPolicyRegular :
+            [policy isEqual:@"prohibited"] ? NSApplicationActivationPolicyProhibited : NSApplicationActivationPolicyAccessory];
+        app.delegate = app;
+        app.human = human;
+        app.yieldBack = [policy isEqual:@"yield"];
+        app.bridge = [kind isEqual:@"bridge"] || [kind isEqual:@"pixels-bridge"];
+        ProxySession *proxy = nil;
+        NSWindow *window = nil;
+        if (origin) {
+            proxy = OpenProxy(origin, NSScreen.mainScreen, [NSSet setWithArray:@[
+                @"--video", @"--test-input", @"--first-mouse", @"--interactive", @"--metrics"]]);
+            window = proxy.panel;
+            if ([kind hasPrefix:@"pixels-"] && window) {
+                Surface *surface = (Surface *)window.contentView;
+                if (!standalone) {
+                    NSRect source = Bounds(Ref(surface.mirror.origin));
+                    NSRect bounds = [window convertRectToScreen:[surface convertRect:surface.bounds toView:nil]];
+                    Log(@"pixel-geometry", @{@"source": NSStringFromRect(source), @"content": NSStringFromRect(bounds)});
+                }
+                object_setClass(window.contentView, VideoSurface.class);
+                proxy.panel.nativeHit = YES;
+                window.title = @"Parachute Video Proxy";
+            }
+        } else {
+            NSRect rect = NSMakeRect(NSMaxX(NSScreen.mainScreen.visibleFrame) - 315, 80, 270, 230);
+            BOOL panel = [kind isEqual:@"panel"];
+            if (panel) {
+                PassivePanel *passive = [[PassivePanel alloc] initWithContentRect:rect
+                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskNonactivatingPanel
+                    backing:NSBackingStoreBuffered defer:NO];
+                passive.hidesOnDeactivate = NO;
+                window = passive;
+            } else {
+                window = [[NSWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled
+                                                       backing:NSBackingStoreBuffered defer:NO];
+            }
+            window.title = @"Parachute AppKit Fixture";
+            window.contentView = [[FixtureView alloc] initWithFrame:NSMakeRect(0, 0, 270, 230)];
+            [window makeFirstResponder:window.contentView];
+            if ([kind isEqual:@"key"]) {
+                [app activateIgnoringOtherApps:YES];
+                [window makeKeyAndOrderFront:nil];
+            } else [window orderFrontRegardless];
+        }
+        if (!window) return 3;
+        app.target = window;
+        [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification object:window queue:nil
+            usingBlock:^(NSNotification *note) { Log(@"window-key", @{@"front": @(Front())}); }];
+        NSRect frame = window.frame;
+        CGRect bounds = CGRectMake(NSMinX(frame), CGRectGetMaxY(CGDisplayBounds(CGMainDisplayID())) - NSMaxY(frame),
+                                   NSWidth(frame), NSHeight(frame));
+        Log(@"lab-ready", @{@"wid": @(window.windowNumber), @"pid": @(getpid()), @"front": @(Front()),
+                           @"policy": @(app.activationPolicy), @"key": @(window.isKeyWindow), @"visible": @(window.isVisible),
+                           @"frame": @[@(bounds.origin.x), @(bounds.origin.y), @(bounds.size.width), @(bounds.size.height)]});
+        [app run];
+        [proxy close];
+    }
+    return 0;
+}

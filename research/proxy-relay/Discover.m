@@ -1,0 +1,202 @@
+#define main checkpointClientMain
+#include "../proxy-window/Client.m"
+#undef main
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <CoreGraphics/CoreGraphics.h>
+
+static CGRect Frame(id element) {
+    id position = Read(element, @"AXPosition"), size = Read(element, @"AXSize");
+    CGPoint p;
+    CGSize s;
+    if (!position || !size ||
+        !AXValueGetValue((__bridge AXValueRef)position, kAXValueCGPointType, &p) ||
+        !AXValueGetValue((__bridge AXValueRef)size, kAXValueCGSizeType, &s)) return CGRectNull;
+    return (CGRect){p, s};
+}
+
+static NSArray *Colors(CGImageRef image, CGRect area) {
+    CGImageRef crop = CGImageCreateWithImageInRect(image, area);
+    if (!crop) return @[];
+    size_t w = CGImageGetWidth(crop), h = CGImageGetHeight(crop);
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(NULL, w, h, 8, w * 4, rgb, (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
+    CGColorSpaceRelease(rgb);
+    if (!context) { CGImageRelease(crop); return @[]; }
+    CGContextDrawImage(context, CGRectMake(0, 0, w, h), crop);
+    uint8_t *bytes = CGBitmapContextGetData(context);
+    NSUInteger red = 0, blue = 0, dark = 0;
+    for (size_t i = 0; i < w * h * 4; i += 4) {
+        red += bytes[i] > 180 && bytes[i + 1] < 80 && bytes[i + 2] < 80;
+        blue += bytes[i + 2] > 180 && bytes[i] < 80 && bytes[i + 1] < 80;
+        dark += bytes[i] < 80 && bytes[i + 1] < 80 && bytes[i + 2] < 80;
+    }
+    CGContextRelease(context);
+    CGImageRelease(crop);
+    return @[@(red), @(blue), @(dark)];
+}
+
+static BOOL TitleMatches(NSString *actual, NSString *title) {
+    return [actual isEqual:title] || [actual hasPrefix:[title stringByAppendingString:@" - "]];
+}
+
+static void Output(NSDictionary *row) {
+    NSData *json = [NSJSONSerialization dataWithJSONObject:row options:NSJSONWritingSortedKeys error:nil];
+    printf("%s\n", [[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] UTF8String]);
+    fflush(stdout);
+}
+
+static NSArray *PixelButton(CGImageRef image, NSUInteger stage) {
+    size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, w * 4, rgb, (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
+    CGColorSpaceRelease(rgb);
+    if (!ctx) return @[];
+    CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), image);
+    const uint8_t *bytes = CGBitmapContextGetData(ctx);
+    const uint8_t colors[][3] = {{224, 24, 166}, {24, 190, 76}, {24, 122, 232}, {245, 142, 27}};
+    size_t n = 0, xs = 0, ys = 0, minX = w, minY = h, maxX = 0, maxY = 0;
+    for (size_t y = 0; y < h; ++y) for (size_t x = 0; x < w; ++x) {
+        const uint8_t *p = bytes + 4 * (y * w + x);
+        if (abs(p[0] - colors[stage][0]) > 22 || abs(p[1] - colors[stage][1]) > 22 ||
+            abs(p[2] - colors[stage][2]) > 22) continue;
+        ++n; xs += x; ys += y;
+        minX = MIN(minX, x); maxX = MAX(maxX, x); minY = MIN(minY, y); maxY = MAX(maxY, y);
+    }
+    CGContextRelease(ctx);
+    if (n < 350 || n < (maxX - minX + 1) * (maxY - minY + 1) / 2) return @[];
+    return @[@((double)xs / n / w), @((double)ys / n / h), @(n)];
+}
+
+static pid_t FrontPID(void) {
+    return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+}
+
+static void PixelStep(SCContentFilter *filter, SCStreamConfiguration *config, CGRect frame, pid_t pid,
+                      NSString *route, pid_t front, NSUInteger stage, NSUInteger retry,
+                      CGPoint previous, uint64_t posted) {
+    [SCScreenshotManager captureImageWithFilter:filter configuration:config
+        completionHandler:^(CGImageRef image, NSError *error) {
+        if (!image) { Output(@{@"stage": @"pixel screenshot", @"error": @(error.code)}); exit(6); }
+        NSArray *hit = PixelButton(image, stage);
+        CGPoint point = hit.count ? CGPointMake(frame.origin.x + frame.size.width * [hit[0] doubleValue],
+                                                frame.origin.y + frame.size.height * [hit[1] doubleValue]) : CGPointZero;
+        if (!hit.count || (stage && hypot(point.x - previous.x, point.y - previous.y) < 40)) {
+            if (!retry) { Output(@{@"stage": @"pixel timeout", @"step": @(stage)}); exit(7); }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 75 * NSEC_PER_MSEC),
+                           dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                PixelStep(filter, config, frame, pid, route, front, stage, retry - 1, previous, posted);
+            });
+            return;
+        }
+        uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        Output(@{@"stage": @"pixel", @"step": @(stage), @"point": @[@(point.x), @(point.y)],
+                 @"pixels": hit[2], @"t": @(t), @"posted": @(posted)});
+        if (stage == 3) exit(0);
+        if (FrontPID() != front) { Output(@{@"stage": @"front changed"}); exit(8); }
+        uint64_t mouseUp = 0;
+        for (int i = 0; i < 2; ++i) {
+            CGEventRef event = CGEventCreateMouseEvent(NULL, i ? kCGEventLeftMouseUp : kCGEventLeftMouseDown,
+                                                       point, kCGMouseButtonLeft);
+            if (!event) exit(8);
+            CGEventSetIntegerValueField(event, kCGMouseEventClickState, 1);
+            if (i) mouseUp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            if ([route isEqual:@"pid"]) CGEventPostToPid(pid, event);
+            else CGEventPost([route isEqual:@"hid"] ? kCGHIDEventTap : kCGSessionEventTap, event);
+            CFRelease(event);
+            if (!i) usleep(30000);
+        }
+        PixelStep(filter, config, frame, pid, route, front, stage + 1, 18, point, mouseUp);
+    }];
+}
+
+int main(int argc, const char **argv) {
+    @autoreleasepool {
+        if ((argc != 3 && argc != 4 && argc != 5) || !CGPreflightScreenCaptureAccess()) return 2;
+        NSString *appName = @(argv[1]), *windowName = @(argv[2]);
+        NSString *element = argc == 4 ? @(argv[3]) : nil;
+        NSString *route = argc == 5 ? @(argv[4]) : nil;
+        BOOL listing = argc == 3;
+        if (route && (strcmp(argv[3], "--pixels") || ![@[@"pid", @"hid", @"session"] containsObject:route] ||
+                      !CGPreflightPostEventAccess())) return 2;
+        if (!route && !AXIsProcessTrusted()) return 2;
+        NSArray *cg = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID));
+        NSDictionary *selected = nil;
+        for (NSDictionary *row in cg) {
+            if ([row[@"kCGWindowOwnerName"] isEqual:appName] &&
+                TitleMatches(row[@"kCGWindowName"], windowName) && [row[@"kCGWindowLayer"] isEqual:@0]) {
+                if (selected) return 3;
+                selected = row;
+            }
+        }
+        if (!selected) { Output(@{@"stage": @"CGWindow name not found"}); return 3; }
+        pid_t pid = [selected[@"kCGWindowOwnerPID"] intValue];
+        CGWindowID wid = [selected[@"kCGWindowNumber"] unsignedIntValue];
+        CGRect cgFrame;
+        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)selected[@"kCGWindowBounds"], &cgFrame)) return 4;
+        id app = route ? nil : CFBridgingRelease(AXUIElementCreateApplication(pid));
+        id window = nil;
+        for (id candidate in Read(app, @"AXWindows")) {
+            if (!TitleMatches(Read(candidate, @"AXTitle"), windowName)) continue;
+            if (window) return 4;
+            window = candidate;
+        }
+        id node = Find(window, @"AXButton", element);
+        CGRect nodeFrame = Frame(node);
+        if (element && (!node || CGRectIsNull(nodeFrame))) {
+            Output(@{@"stage": @"AX window or button not found", @"wid": @(wid)});
+            return 4;
+        }
+        if (element && !CGRectContainsRect(cgFrame, nodeFrame)) return 4;
+        AXUIElementRef hit = NULL;
+        AXError hitStatus = element ? AXUIElementCopyElementAtPosition((__bridge AXUIElementRef)app,
+            CGRectGetMidX(nodeFrame), CGRectGetMidY(nodeFrame), &hit) : kAXErrorNotImplemented;
+        BOOL matched = hit && CFEqual(hit, (__bridge AXUIElementRef)node);
+        if (hit) CFRelease(hit);
+        [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:NO
+            completionHandler:^(SCShareableContent *content, NSError *error) {
+            SCWindow *target = nil;
+            for (SCWindow *entry in content.windows) {
+                if (entry.windowID == wid && entry.owningApplication.processID == pid &&
+                    TitleMatches(entry.title, windowName)) target = entry;
+            }
+            if (!target) { Output(@{@"stage": @"ScreenCaptureKit window not found", @"error": @(error.code)}); exit(5); }
+            SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:target];
+            SCStreamConfiguration *config = [SCStreamConfiguration new];
+            config.width = (size_t)cgFrame.size.width;
+            config.height = (size_t)cgFrame.size.height;
+            config.ignoreShadowsSingleWindow = YES;
+            config.showsCursor = NO;
+            if (route) {
+                PixelStep(filter, config, cgFrame, pid, route, FrontPID(), 0, 18, CGPointZero, 0);
+                return;
+            }
+            if (listing) {
+                NSRunningApplication *running = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+                Output(@{@"stage": @"listing", @"wid": @(wid), @"pid": @(pid),
+                         @"workspace": @([NSWorkspace.sharedWorkspace.runningApplications containsObject:running]),
+                         @"policy": @(running.activationPolicy), @"axWindow": @(window != nil)});
+                exit(0);
+            }
+            CGRect area = CGRectMake(0, config.height * 0.76, config.width * 0.19, config.height * 0.24);
+            CGRect button = CGRectOffset(nodeFrame, -cgFrame.origin.x, -cgFrame.origin.y);
+            [SCScreenshotManager captureImageWithFilter:filter configuration:config completionHandler:^(CGImageRef first, NSError *firstError) {
+                if (!first) { Output(@{@"stage": @"before screenshot", @"error": @(firstError.code)}); exit(6); }
+                NSArray *before = Colors(first, area);
+                NSArray *buttonPixels = Colors(first, button);
+                uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                AXError pressed = AXUIElementPerformAction((__bridge AXUIElementRef)node, kAXPressAction);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC),
+                               dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    [SCScreenshotManager captureImageWithFilter:filter configuration:config completionHandler:^(CGImageRef next, NSError *nextError) {
+                        Output(@{@"stage": @"complete", @"wid": @(wid), @"pid": @(pid), @"hit": @(matched),
+                                 @"hitStatus": @(hitStatus), @"press": @(pressed), @"start": @(start),
+                                 @"beforeRGB": before, @"afterRGB": next ? Colors(next, area) : @[],
+                                 @"buttonRGB": buttonPixels, @"error": @(nextError.code)});
+                        exit(next && pressed == kAXErrorSuccess ? 0 : 7);
+                    }];
+                });
+            }];
+        }];
+        dispatch_main();
+    }
+}
