@@ -149,7 +149,7 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
 @implementation WindowCreation
 @end
 
-@interface VirtualWindows ()
+@interface VirtualWindows () <NSApplicationDelegate>
 - (void)windowCreated:(id)element observer:(id)observer retries:(NSUInteger)retries;
 @end
 
@@ -167,6 +167,8 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     NSTimer *_timer;
     NSString *_status;
     ParkedWindow *_pending;
+    NSWindow *_picker;
+    NSPopUpButton *_choices;
     WindowCreation *_creation;
     BOOL _observingDisplays;
 }
@@ -358,17 +360,15 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     [menu removeAllItems];
     if (!AXIsProcessTrusted()) [self add:@"Allow Accessibility Access…" action:@selector(requestAccessibility:) to:menu object:nil];
     else {
-        NSMenu *picker = [NSMenu new];
-        for (ParkedWindow *choice in [self candidates]) [self add:choice.title action:@selector(park:) to:picker object:choice];
-        if (!picker.numberOfItems) [self add:@"No movable windows" action:NULL to:picker object:nil];
-        [self add:@"Park a Window" action:NULL to:menu object:nil].submenu = picker;
+        [self add:@"Park a Window" action:@selector(showPicker:) to:menu object:nil];
         NSMenu *creator = [NSMenu new];
         NSArray<NSRunningApplication *> *apps = [NSWorkspace.sharedWorkspace.runningApplications
             sortedArrayUsingComparator:^NSComparisonResult(NSRunningApplication *a, NSRunningApplication *b) {
                 return [(a.localizedName ?: @"") localizedStandardCompare:(b.localizedName ?: @"")];
             }];
         for (NSRunningApplication *app in apps)
-            if (app.activationPolicy == NSApplicationActivationPolicyRegular && app.localizedName.length)
+            if (app.processIdentifier != getpid() && app.activationPolicy == NSApplicationActivationPolicyRegular &&
+                app.localizedName.length)
                 [self add:app.localizedName action:_creation ? NULL : @selector(createWindow:) to:creator object:app];
         if (!creator.numberOfItems) [self add:@"No running apps" action:NULL to:creator object:nil];
         [self add:@"New Virtual Window" action:NULL to:menu object:nil].submenu = creator;
@@ -478,8 +478,45 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt:@YES});
 }
 
-- (void)park:(NSMenuItem *)sender {
-    [self parkWindow:sender.representedObject];
+- (void)showPicker:(id)sender {
+    (void)sender;
+    if (![NSApp setActivationPolicy:NSApplicationActivationPolicyRegular]) return;
+    NSApp.delegate = self;
+    if (!_picker) {
+        _picker = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 460, 124)
+            styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+        _picker.title = @"Park a Window";
+        _picker.releasedWhenClosed = NO;
+        NSTextField *instruction = [NSTextField labelWithString:@"Click this window, select a window to park, then click Park."];
+        instruction.frame = NSMakeRect(20, 82, 420, 22);
+        [_picker.contentView addSubview:instruction];
+        _choices = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(18, 45, 424, 28) pullsDown:NO];
+        _choices.accessibilityLabel = @"Window to park";
+        [_picker.contentView addSubview:_choices];
+        NSButton *park = [NSButton buttonWithTitle:@"Park" target:self action:@selector(parkSelection:)];
+        park.frame = NSMakeRect(346, 12, 96, 30);
+        [_picker.contentView addSubview:park];
+        [_picker center];
+    }
+    [_choices removeAllItems];
+    for (ParkedWindow *choice in [self candidates]) {
+        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:choice.title action:NULL keyEquivalent:@""];
+        item.representedObject = choice;
+        [_choices.menu addItem:item];
+    }
+    if (!_choices.numberOfItems) [_choices addItemWithTitle:@"No movable windows"];
+    [_choices selectItemAtIndex:0];
+    [_picker orderFrontRegardless];
+}
+
+- (BOOL)pickerHasForeground {
+    return _picker.isKeyWindow && NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == getpid();
+}
+
+- (void)parkSelection:(id)sender {
+    (void)sender;
+    if ([self parkWindow:_choices.selectedItem.representedObject])
+        [_choices removeItemAtIndex:_choices.indexOfSelectedItem];
 }
 
 - (void)createWindow:(NSMenuItem *)sender {
@@ -641,6 +678,11 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 - (BOOL)parkWindow:(ParkedWindow *)record {
     _status = nil;
     if (!record || _pending || _parked[@(record.identifier)]) return NO;
+    BOOL fromPicker = !record.automatic && !record.requested;
+    if (fromPicker && ![self pickerHasForeground]) {
+        _status = @"Click the Park a Window window and try again";
+        return NO;
+    }
     AXUIElementRef window = (__bridge AXUIElementRef)record.element;
     CGRect original;
     NSDictionary *info = windowInfo(record.identifier);
@@ -704,6 +746,10 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     }
     if (!CGRectContainsRect(available, (CGRect){destination, size})) {
         _status = @"No room to keep another window visible on the virtual display";
+        return NO;
+    }
+    if (fromPicker && ![self pickerHasForeground]) {
+        _status = @"Click the Park a Window window and try again";
         return NO;
     }
     if (record.automatic) {
@@ -796,6 +842,11 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 - (void)quit:(id)sender {
     if ([self restoreAll]) [NSApp stop:sender];
     else _status = @"Restore parked windows before quitting";
+}
+
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    [self quit:sender];
+    return NSTerminateCancel;
 }
 
 - (void)togglePreview:(NSMenuItem *)sender {

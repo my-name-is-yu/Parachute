@@ -1,6 +1,6 @@
 # Virtual windows: first integration
 
-Use one controller owned by the existing camera app. It owns a shared, lazily created extended display and one record per parked window (AX element, CG window ID, original position and Space, optional preview). The camera displays, streams and menus continue to work independently. The Window Picker lists running windows, not apps; it deliberately does not launch or activate an app on the user's behalf.
+Use one controller owned by the existing camera app. It owns a shared, lazily created extended display and one record per parked window (AX element, CG window ID, original position and Space, optional preview). The camera displays, streams and menus continue to work independently. The Window Picker lists running windows, not apps. The user clicks the regular picker window to activate Parachute; manual parking requires that window to be key and Parachute to be foreground, including when display setup defers the move.
 
 Two placement options are worth distinguishing. The earlier 1 px straddle left nearly all of the source on the physical display, where another window had to cover it. The inverse straddle (1 px on the physical display) can change the source's Space and interrupt composition. Neither is a safe product default. Instead, place the entire source on a separate display and verify its actual WindowServer rectangle. Refuse windows that cannot fit without resizing. This avoids dependence on the position or visibility of any human window, but cross-display placement can make the target key: it is not yet a never-steal operation.
 
@@ -484,6 +484,18 @@ See [per-trial evidence](evidence/active-placement.jsonl). The VM entry point is
 
 See [retry evidence](evidence/active-placement-retry.jsonl). The same VM runner accepts `parachute:tab`, `parachute:click`, `pinned`, `textedit:tab`, `textedit:click`, `textedit:relay`, and `parachute:relay`. Run `pinned` separately to use the floating-window level rather than the standard activation window.
 
+#### Relays after an inactive park
+
+**Conditions.** Same-process Chrome with separate Spaces on macOS 26.6.2. Start a fresh Chrome profile and run the existing ABC → clear → Japanese → refocus → physical-key retry with A still unparked. It initially produced plain `ka` twice, then produced marked `か` and confirmed it on Return. Only afterward create V, make B key once, click the regular Parachute window, park B, and return to A by ⌘Tab. Run the same retry in A again.
+
+**Facts.** In two research trials, AXPress incremented B, AXValue set B to exactly `にほんご比較` in the page, SkyLight scroll moved B by 160 px, and the Canvas received a down with `metaKey=true`. A's AX focus stayed in A and it committed `か` only on the intentional Return. The desktop-independent SCWindow streams reported 22/22 and 24/24 distinct complete frames. The immediate AXValue readback was not exact; the page confirmed the value. In the diagnostic batch, scrolling before the coordinate-validated AXValue write refused the target in both trials; doing the value write before scroll avoided that failure.
+
+**Limits.** Warming up composition before parking succeeded in the tested sequence; this is not proof that it is necessary or why the earlier gate failed. The marked text is established *after* the intentional app switch, not preserved across it. Frame hashes establish live updates, not full visual equivalence. No stock client or physical Mac was exercised in these trials.
+
+**Installed app, partial E2E.** The regular picker appeared without foregrounding Parachute. The click made Parachute foreground, and the selected previously key Chrome B moved from Space 1 to the dedicated display while Parachute remained foreground. ⌘Tab returned to A, which composed and committed `か` after the same four B relays with the product preview closed. The external SCWindow probe reported 25/25 distinct complete frames. **Restore did not match the original frame**: the existing Restore Window command brought B back to Space 1 at `(60, 110)`, not the pre-park `(830, 110)`. The 640 × 540 size was unchanged. The source of the position discrepancy is unverified; the restore code was not changed.
+
+See [relay and product evidence](evidence/foreground-park-relay.jsonl). The VM runner is the same `active-placement.py` (`parachute:relay` or `installed:relay`).
+
 ### Appearance requests and background creation under separate Spaces
 
 The four matched WindowServer traces on returning to A show these client appearance requests (in order):
@@ -593,5 +605,5 @@ Evidence: `chrome-functional-watch.log`, `chrome-functional-address-v2.log`, `in
 ## Real-Mac reproduction (synthetic windows only)
 
 1. On macOS 14 or later, build and run using `make && open Parachute.app`. Open two windows of the same Chrome instance with disposable test pages: a text input for A and a changing clock plus a clickable marker for B. Keep B smaller than 1256 × 664 points.
-2. Open **Parachute → Virtual Windows → Park a Window** and select B. If Parachute reports an error, record its text and stop; do not continue a stock-client trial with B still on the physical display. If parking works, open B’s **Show Preview** and watch the clock for at least 10 seconds. Hide and reopen the preview, check that the clock advances, then use **Restore Window** and verify the original position and Space.
+2. Open **Parachute → Virtual Windows → Park a Window**, click the regular picker window, select B, then click **Park**. If Parachute reports an error, record its text and stop; do not continue a stock-client trial with B still on the physical display. If parking works, open B’s **Show Preview** and watch the clock for at least 10 seconds. Hide and reopen the preview, check that the clock advances, then use **Restore Window** and verify the original position and Space.
 3. In a separate stock-client control without Parachute, start Japanese composition in A and ask unmodified Skydive or Codex Computer Use to click only B’s marker. If Parachute successfully parks B, repeat with B parked and the Parachute preview closed. Record whether the client discovered B, whether B’s marker changed, whether A lost focus or committed marked text before your own Return, and whether B appeared on the physical screen. Repeat each eligible condition three times. Finding or clicking a preview is not evidence of operating B.
