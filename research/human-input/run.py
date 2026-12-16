@@ -701,6 +701,9 @@ def main():
         probe_frameworks.append("SkyLight")
         probe_flags.extend(("-DPARACHUTE_DRAG_INPUT", "-F", str(Path(sdk) / "System/Library/PrivateFrameworks")))
     build_binary(HERE / "Probe.mm", WORK / "probe", probe_frameworks, probe_flags)
+    if os.environ.get("PARACHUTE_DRAG_TRACE") in ("observe", "override"):
+        subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements",
+                        str(HERE / "OwnedDebug.entitlements"), str(WORK / "probe")], check=True)
     build_binary(HERE.parent / "concurrent-window-control" / "VirtualDisplay.mm", WORK / "display", ["AppKit"])
     display = subprocess.Popen([str(WORK / "display"), "--persistent"], text=True, stdout=subprocess.PIPE)
     summaries = []

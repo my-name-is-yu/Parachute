@@ -532,11 +532,15 @@ struct LogicalDragInput {
     static int Sample(CGEventRef event, uint32_t *buttons, void *context, void *) {
         auto &input = *static_cast<LogicalDragInput *>(context);
         CGPoint prior = event ? CGEventGetLocation(event) : CGPointZero;
+        CGEventType type = event ? CGEventGetType(event) : kCGEventNull;
+        if (type == kCGEventLeftMouseDragged || type == kCGEventLeftMouseUp)
+            input.down = type == kCGEventLeftMouseDragged;
         uint32_t original = *buttons;
         constexpr uint32_t left = 0x10000;
         *buttons = (original & ~left) | (input.down ? left : 0);
-        Log(@"proxy-file-input-sample", @{@"sample":@(++input.samples), @"event":@(event ? CGEventGetType(event) : 0),
-            @"prior":XY(prior), @"point":XY(input.point), @"priorButtons":@(original), @"buttons":@(*buttons)});
+        Log(@"proxy-file-input-sample", @{@"sample":@(++input.samples), @"event":@(type),
+            @"prior":XY(prior), @"point":XY(input.point), @"priorButtons":@(original), @"buttons":@(*buttons),
+            @"sourceState":@(event ? CGEventGetIntegerValueField(event,kCGEventSourceStateID) : 0)});
         return 0;
     }
 };
@@ -653,6 +657,11 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     CGPoint parked = Pointer();
     const Route *route = &sky;
     Log(@"comparison-begin", @{@"target":XY(target), @"destination":destination});
+    const char *trace = getenv("PARACHUTE_DRAG_TRACE");
+    if (trace && ([[@(trace) lowercaseString] isEqual:@"observe"] || ([@(trace) isEqual:@"override"] && input))) {
+        Log(@"proxy-file-trace-ready", @{@"pid":@(getpid())});
+        sleep(6);
+    }
     void (^drive)(NSInteger, NSInteger) = ^(NSInteger sequence, NSInteger mouseNumber) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
             CGPoint last = ai, home = parked;
@@ -694,7 +703,6 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
                         CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
                             if (delegate.ended) return;
                             logicalDrag.point = p;
-                            logicalDrag.down = step != 10;
                             void *drag = coreMotion.current();
                             int status = drag ? coreMotion.input(drag,&LogicalDragInput::Sample,&logicalDrag) : -1;
                             Log(@"proxy-file-input", @{@"step":@(step), @"active":@(drag != nullptr), @"status":@(status),

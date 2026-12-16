@@ -257,8 +257,50 @@ python3 -B run.py --runs 3 --modes \
 
 For the native stack, run just `compare-proxy-file-chrome-native` once to a fresh JSONL. After `proxy-file-session` appears, run `sudo spindump <owned-probe-pid> 1 5 -file .work/phase17-repro/native.spindump`. The elevated command is read-only sampling; the runner and destinations stay unprivileged and unmodified.
 
+## Phase 18 — source-only no-warp OS drag
+
+LLDB attached to the ad-hoc-signed owned proxy only (get-task-allow, SIP enabled). The native control hit `CoreDragStartDraggingAsync → DragInApplication → SampleMouseAndKeyboard`. From that sampler, LLDB hit `SLSCurrentInputPointerPosition` and `SLEventSourceButtonState` (including left button, combined-session state). The sampler and AppKit event callback also read event type, location and flags through `SLEventGet*`. The old launch-time replacement counters remained zero, so a zero counter did not mean the getters were absent.
+
+On arm64 build 25G83, the debugger changes two return values inside the owned source's HIServices sampler: pointer in `d0/d1` at `SampleMouseAndKeyboard + 0x30`, left button in `x0` at `+0x6f4`. The source queues ten AppKit drag events and a release on the logical path; the callback follows their drag/up state. Neither the stock destinations nor system processes are attached or modified. This is a debugger proof of mechanism, not a distributable interposer, and does not establish that a symbol import can be rebound.
+
+One Chrome solo trial per diagnostic arm isolated the early exit: observation only and location-only each consumed a single forged drag (type 6), ended with operation 0 and delivered no drop. Button-only consumed all ten forged drags and the intended release, and delivered an exact trusted drop. All three used the same forged source state 0 and zero NSEvent modifiers. In the overridden trials the live getter still returned released before the debugger supplied the logical hold. This identifies the live button result as the controlling difference in these trials; the forged event location was sufficient once the button result was overridden. No real up/move was recorded by the instrumented sampler before the failed sessions ended; the trace does not account for every AppKit event record.
+
+| Destination | AI-only native | No-warp AI only | No-warp with human hover |
+|---|---:|---:|---:|
+| Chrome — exact trusted file | **3/3** | **3/3** | **3/3** |
+| TextEdit — exact path insertion | **3/3** | **3/3** | **3/3** |
+| Finder — exact file copy | **0/1** valid; 2 setup failures | **1/2** valid; 1 setup failure | **0/2** valid; 1 setup failure |
+
+Each cell was attempted three times. All four rejected Finder trials failed before the drag at `proxy-file-destination-gate` (`window=false`); a prior matrix also stopped when Launch Services returned `-1712` opening the Finder fixture. Relaunch made Finder open again but did not make the control reliable. In the five completed Finder sessions, the source reported copy operation every time, but only one output matched the expected bytes. The readback, not the source operation, determines success. Why the other Finder copies were absent at the intended path is unverified; the native control failed too.
+
+In each Chrome arm, the ordered distinct trusted `dragover` client points were (156,250) → (300,310) → (443,371) → (587,431). On the file target itself all trials had one trusted `dragenter` at (587,431), followed by **9/9/4** native, **9/9/9** no-warp solo, and **10/10/10** no-warp overlap `dragover` callbacks. Identical waypoints do not mean identical event timing or counts. TextEdit and Finder still have only destination readback, not internal callback trajectories.
+
+| Concurrent AI destination | Human hover matches (of 11) | Maximum sampled human pointer error (pt) | Human next click | Proxy next click |
+|---|---|---|---:|---:|
+| Human-only control | 11, 11, 11 | 6, 0, 6 | 3/3 | — |
+| Chrome | 9, 10, 10 | 12, 6, 12 | 3/3 | 3/3 |
+| TextEdit | 11, 11, 11 | 0, 0, 0 | 3/3 | 3/3 |
+| Finder (two completed) | 11, 11 | 0, 0 | 1/2 | 2/2 |
+
+Each completed overlap had one `mouseout` except Finder trial 1 (none); each human-only control had one. No shared press appeared in **88/88** overlap hover samples or **176/176** no-warp driver-step samples (AppKit, combined session, HID). All **16/16** attached inputs sampled ten forged drags and one forged release; all **30/30** matrix rows restored normally, including the four setup failures. The proxy follow-up is a local click, not a second OS drag. This demonstrates Chrome/TextEdit no-warp OS drops during concurrent hover, not two independent native drags or native-equivalent Chrome hover.
+
+### Reproduction
+
+Use the unlocked disposable VM, close TextEdit, leave physical input and stock Skydive idle, and use a fresh output directory. The runner is unprivileged; only LLDB attachment to the verified owned probe uses `sudo -n`.
+
+```sh
+mkdir -p .work/phase18-repro
+python3 -B drag_lldb.py --method observe --modes compare-proxy-file-chrome-native \
+  --output .work/phase18-repro/native.jsonl
+python3 -B drag_lldb.py --method both --runs 3 --modes \
+  compare-proxy-file-finder-native compare-proxy-file-finder-input-solo compare-proxy-file-finder-input-overlap \
+  compare-proxy-file-chrome-native compare-proxy-file-chrome-input-solo compare-proxy-file-chrome-input-overlap \
+  compare-proxy-file-text-native compare-proxy-file-text-input-solo compare-proxy-file-text-input-overlap \
+  compare-proxy-file-chrome-human --output .work/phase18-repro/matrix.jsonl
+```
+
 ## Still open
 
 - Finder's in-app drag events, TextEdit's incoming-drop callbacks, TextEdit hover, selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. Native thumb tests and Chrome's explicit DOM pointer capture are distinct tests, not proof of arbitrary OS capture.
-- No simultaneous AI-originated OS file drop or no-warp route into stock Chrome, TextEdit or Finder was demonstrated. The pinned-point write test covered Chrome only. A sustained source-side override, destination callbacks in stock TextEdit/Finder, and independent concurrent native drags are still unmeasured.
+- A deployable source-only override independent of LLDB and this one OS build, destination callbacks in stock TextEdit/Finder, and independent concurrent native drags remain unverified.
 - On a real Mac: actual stock Skydive, stop/intervention, physical mouse/trackpad state and acceleration, momentum, display seams/scale, frame-level cursor visibility and real-time event collisions. Use [REAL-MAC-CHECKLIST.md](REAL-MAC-CHECKLIST.md). No visual or physical verification in this phase.
