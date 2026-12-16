@@ -4,6 +4,18 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_human_actions_end_marked_composition_without_parachute(self):
+        rows = Path(__file__).with_name("native-human-ime-controls.jsonl").read_text().splitlines()
+        trials = {row["action"]: row for row in map(json.loads, rows)}
+        self.assertEqual(set(trials), {"chrome-new", "textedit-activate"})
+        self.assertIsNotNone(trials["chrome-new"]["newWindow"])
+        self.assertIsNone(trials["textedit-activate"]["newWindow"])
+        for row in trials.values():
+            self.assertFalse(row["parachuteRunning"])
+            self.assertEqual(row["value"], "か")
+            times = [row[k] for k in ("markedNs", "dispatchNs", "blurNs", "endNs")]
+            self.assertTrue(all(a < b for a, b in zip(times, times[1:])))
+
     def test_foreground_new_controls_distinguish_native_identity_and_ime_boundaries(self):
         chrome, textedit = map(json.loads, Path(__file__).with_name(
             "foreground-new-continuity-controls.jsonl").read_text().splitlines())
