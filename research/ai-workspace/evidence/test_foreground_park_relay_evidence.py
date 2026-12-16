@@ -49,3 +49,18 @@ class ForegroundParkRelayEvidenceTest(unittest.TestCase):
         self.assertEqual(restore["expected"]["frame"], trial["before"]["frame"])
         self.assertEqual(restore["observed"]["spaces"], restore["expected"]["spaces"])
         self.assertNotEqual(restore["observed"]["frame"][:2], restore["expected"]["frame"][:2])
+
+    def test_installed_restore_matches_pre_park_state(self):
+        trial, = [row for row in self.rows if row.get("stage") == "result" and row["mode"] == "installed:relay"]
+        self.check_relays(trial)
+        before_action, = [row for row in self.rows if row.get("stage") == "before-restore-action"]
+        readback, = [row for row in self.rows if row.get("stage") == "restore-readback"]
+        after_return, = [row for row in self.rows if row.get("stage") == "restore-return"]
+        self.assertEqual(before_action["ime"], [])
+        self.assertEqual(readback["events"], [])
+        self.assertEqual(after_return["commit"], "か")
+        for state in (trial["restored"], readback["state"], after_return["state"]):
+            self.assertEqual(state["frame"], trial["before"]["frame"])
+            self.assertEqual(state["spaces"], trial["before"]["spaces"])
+            self.assertEqual(state["front"], trial["chrome"])
+            self.assertEqual(state["chromeAXFocusedWID"], trial["a"])

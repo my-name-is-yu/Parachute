@@ -263,7 +263,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     record.element = element;
     record.automatic = YES;
     record.title = [self titleForWindow:window info:info];
-    [self parkWindow:record];
+    [self parkWindow:record afterDisplaySetup:NO];
 }
 
 - (NSString *)titleForWindow:(AXUIElementRef)window info:(NSDictionary *)info {
@@ -305,7 +305,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     if (![self isolated:YES]) return;
     ParkedWindow *record = _pending;
     _pending = nil;
-    [self parkWindow:record];
+    [self parkWindow:record afterDisplaySetup:YES];
 }
 
 - (NSArray<ParkedWindow *> *)candidates {
@@ -515,7 +515,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 
 - (void)parkSelection:(id)sender {
     (void)sender;
-    if ([self parkWindow:_choices.selectedItem.representedObject])
+    if ([self parkWindow:_choices.selectedItem.representedObject afterDisplaySetup:NO])
         [_choices removeItemAtIndex:_choices.indexOfSelectedItem];
 }
 
@@ -630,7 +630,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     CGRect frame = record ? serverFrame(windowInfo(record.identifier)) : CGRectNull;
     if (record && !CGRectIsEmpty(frame) && windowFrame((__bridge AXUIElementRef)record.element, actual) &&
         CGRectEqualToRect(frame, actual)) {
-        [self parkWindow:record];
+        [self parkWindow:record afterDisplaySetup:NO];
         [self restoreFocus:request attempts:5];
     } else if (attempts) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
@@ -675,7 +675,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     });
 }
 
-- (BOOL)parkWindow:(ParkedWindow *)record {
+- (BOOL)parkWindow:(ParkedWindow *)record afterDisplaySetup:(BOOL)afterDisplaySetup {
     _status = nil;
     if (!record || _pending || _parked[@(record.identifier)]) return NO;
     BOOL fromPicker = !record.automatic && !record.requested;
@@ -684,18 +684,21 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
         return NO;
     }
     AXUIElementRef window = (__bridge AXUIElementRef)record.element;
-    CGRect original;
+    CGRect currentFrame;
     NSDictionary *info = windowInfo(record.identifier);
-    if (!info || [info[(id)kCGWindowOwnerPID] intValue] != record.pid || !windowFrame(window, original) ||
-        !CGRectEqualToRect(original, serverFrame(info))) {
+    if (!info || [info[(id)kCGWindowOwnerPID] intValue] != record.pid || !windowFrame(window, currentFrame) ||
+        !CGRectEqualToRect(currentFrame, serverFrame(info))) {
         _status = @"Window is no longer available";
         return NO;
     }
-    record.original = original;
-    record.spaces = windowSpaces(record.identifier);
-    if (record.spaces.count != 1) {
+    NSArray<NSNumber *> *spaces = windowSpaces(record.identifier);
+    if (spaces.count != 1) {
         _status = @"Cannot identify a single original Space";
         return NO;
+    }
+    if (!afterDisplaySetup) {
+        record.original = currentFrame;
+        record.spaces = spaces;
     }
     if (!_display && _observingDisplays) {
         _pending = record;
@@ -722,7 +725,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     }
     CGRect area = CGDisplayBounds(_displayID);
     if (!record.automatic && !record.requested &&
-        (original.size.width > area.size.width - 24 || original.size.height > area.size.height - 56)) {
+        (currentFrame.size.width > area.size.width - 24 || currentFrame.size.height > area.size.height - 56)) {
         _status = @"Window does not fit on the virtual display";
         return NO;
     }
@@ -739,7 +742,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
         destination.y += stride.height;
     }
     CGRect available = CGRectInset(area, 12, 12);
-    CGSize size = original.size;
+    CGSize size = currentFrame.size;
     if ((record.automatic || record.requested) && CGRectContainsPoint(available, destination)) {
         size.width = MIN(size.width, CGRectGetMaxX(available) - destination.x);
         size.height = MIN(size.height, CGRectGetMaxY(available) - destination.y);
@@ -761,7 +764,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
         record.hiddenAlpha = alpha;
     }
     _parked[@(record.identifier)] = record;
-    AXError moved = CGSizeEqualToSize(size, original.size) ? kAXErrorSuccess : resizeWindow(window, size);
+    AXError moved = CGSizeEqualToSize(size, currentFrame.size) ? kAXErrorSuccess : resizeWindow(window, size);
     if (moved == kAXErrorSuccess) moved = moveWindow(window, destination);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         if (self->_parked[@(record.identifier)] != record) return;
