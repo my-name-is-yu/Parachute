@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include "DockSky.hpp"
 
 #if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
 namespace dock {
@@ -27,80 +28,49 @@ inline Pixel *surface(CGContextRef ctx, CGRect bounds) {
     return reinterpret_cast<uintptr_t>(data)%alignof(Pixel) ? nullptr : static_cast<Pixel *>(data);
 }
 
-// Convert the original assets once, in the destination color space.
-struct Texture {
-    std::unique_ptr<Pixel[]> pixels;
-    int width = 0, height = 0;
-    int first[side] = {}, last[side] = {};
-    bool load(CGImageRef image, CGColorSpaceRef space) {
-        if (pixels) return true;
-        if (!image) return false;
-        width = (int)CGImageGetWidth(image);
-        height = (int)CGImageGetHeight(image);
-        if (width<2 || height<2 || width>side || height>side) return false;
-        auto data = std::unique_ptr<Pixel[]>(new(std::nothrow) Pixel[width*height]());
-        if (!data) return false;
-        auto ctx = CGBitmapContextCreate(data.get(),width,height,16,width*sizeof(Pixel),space,format);
-        if (!ctx) return false;
-        CGContextDrawImage(ctx,CGRectMake(0,0,width,height),image);
-        CGContextRelease(ctx);
-        pixels = std::move(data);
-        for (int y=0;y<height;y++) {
-            const Pixel *p = pixels.get()+width*y;
-            int l=0, r=width;
+// A read-only view of Dock.rgba16f. The packer and the renderer share
+// this layout. Nothing here needs a heap allocation or a color conversion.
+constexpr int glyphWidth=192, glyphHeight=144;
+struct Atlas {
+    Pixel sky[side*side];
+    Pixel canopy[side*side];
+    Pixel layers[panoramaWidth*skyHeight*2];
+    Pixel glyphs[20][glyphWidth*glyphHeight];
+
+    static const Atlas *view(const void *bytes, size_t size) {
+        if (size!=sizeof(Atlas) || reinterpret_cast<uintptr_t>(bytes)%alignof(Atlas)) return nullptr;
+        return static_cast<const Atlas *>(bytes);
+    }
+};
+
+struct Glyph {
+    const Pixel *pixels=nullptr;
+    int first[glyphHeight], last[glyphHeight];
+
+    void prepare(const Pixel *source) {
+        pixels=source;
+        for (int y=0;y<glyphHeight;y++) {
+            const Pixel *p=pixels+glyphWidth*y;
+            int l=0, r=glyphWidth;
             while (l<r && !p[l][3]) l++;
             while (r>l && !p[r-1][3]) r--;
             first[y]=l;
             last[y]=r;
         }
-        return true;
-    }
-};
-
-// Scale and rotate each cloud once. Keep the fractional position for the
-// final blend so slow motion doesn't jump from pixel to pixel.
-struct Cloud {
-    Texture image;
-    bool prepare(CGImageRef asset, CGColorSpaceRef space, double w, double angle) {
-        if (image.pixels) return true;
-        if (!asset) return false;
-        // Bounding box of the rotated sprite, plus a transparent filter border.
-        double c=std::abs(std::cos(angle)), s=std::abs(std::sin(angle));
-        int width=std::ceil(w*.5*(c+.61*s))+4, height=std::ceil(w*.5*(s+.61*c))+4;
-        if (width>side || height>side) return false;
-        auto data = std::unique_ptr<Pixel[]>(new(std::nothrow) Pixel[width*height]());
-        if (!data) return false;
-        auto ctx = CGBitmapContextCreate(data.get(),width,height,16,width*sizeof(Pixel),space,format);
-        if (!ctx) return false;
-        CGContextTranslateCTM(ctx,width*.5,height*.5);
-        CGContextRotateCTM(ctx,angle);
-        CGContextDrawImage(ctx,CGRectMake(-w*.25,-w*.1525,w*.5,w*.305),asset);
-        CGContextRelease(ctx);
-        image.width = width;
-        image.height = height;
-        image.pixels = std::move(data);
-        for (int y=1;y<height;y++) {
-            auto row = image.pixels.get()+y*width;
-            auto empty = [&](int x) { return row[x][3]==0 && row[x-width][3]==0; };
-            int l=1,r=width-1;
-            while (l<r && empty(l)) l++;
-            while (r>l && empty(r)) r--;
-            image.first[y]=l;
-            image.last[y]=std::min(width,r+2);
-        }
-        return true;
     }
 };
 
 struct Raster {
-    Texture sky, canopy, digits[20];
-    Cloud clouds[30];
+    const Atlas &art;
+    Glyph digits[20];
+    int first[skyHeight], last[skyHeight];
+    SkyRow rows[skyHeight];
     uint8_t coverage[side][side] = {};
     int left[side], right[side];
 
-    bool prepare(CGImageRef image, CGColorSpaceRef space) {
-        if (sky.pixels) return true;
-        if (!image || CGImageGetWidth(image)!=side || CGImageGetHeight(image)!=side) return false;
+    explicit Raster(const Atlas &source) : art(source) {}
+
+    bool prepare() {
         auto ctx = CGBitmapContextCreate(coverage,side,side,8,side,nullptr,kCGImageAlphaOnly);
         if (!ctx) return false;
         auto path = CGPathCreateWithRoundedRect(CGRectMake(25,25,206,206),55,55,nullptr);
@@ -116,51 +86,118 @@ struct Raster {
             left[y]=l;
             right[y]=r;
         }
-        return sky.load(image,space);
+        constexpr int w=panoramaWidth;
+        // Skip the near plane when the visible slice of this row is empty.
+        for (int y=0;y<skyHeight;y++) {
+            auto row=art.layers+(skyHeight+y)*w;
+            int l=0,r=w;
+            while (l<r && !row[l][3]) l++;
+            while (l<r && !row[r-1][3]) r--;
+            rows[y]=SkyRow(y);
+            first[y]=l;
+            last[y]=r;
+        }
+        return true;
     }
 
-    void stamp(Pixel *dst, const Cloud &cloud, double cx, double cy, double opacity) const {
-        const Texture &tex=cloud.image;
-        double x=(cx-tex.width)*.5, y=side-(cy+tex.height)*.5;
-        int x0=std::floor(x), y0=std::floor(y);
-        _Float16 fx=x-x0, fy=y-y0;
-        for (int r=std::max(1,-y0);r<std::min(tex.height,side-y0);r++) {
-            int row=y0+r;
-            int end=std::min(tex.last[r],right[row]-x0);
-            auto p=tex.pixels.get()+r*tex.width, q=p-tex.width;
-            for (int j=std::max(tex.first[r],left[row]-x0);j<end;j++) {
-                Pixel *out=dst+row*side+(x0+j);
-                auto mask=coverage[row]+(x0+j);
-                if (j+1<end && mask[0]==255 && mask[1]==255) {
-                    using Pair=_Float16 __attribute__((ext_vector_type(8)));
-                    auto load=[](const Pixel *ptr) { Pair v; memcpy(&v,ptr,sizeof(v)); return v; };
-                    Pair a=load(p+j), b=load(q+j);
-                    a+=(load(p+j-1)-a)*fx;
-                    b+=(load(q+j-1)-b)*fx;
-                    Pair src=(a+(b-a)*fy)*(_Float16)opacity;
-                    Pair alpha=__builtin_shufflevector(src,src,3,3,3,3,7,7,7,7);
-                    Pair result=src+load(out)*((_Float16)1-alpha);
-                    memcpy(out,&result,sizeof(result));
-                    j++;
-                } else {
-                    Pixel a=p[j]+(p[j-1]-p[j])*fx, b=q[j]+(q[j-1]-q[j])*fx;
-                    Pixel src=(a+(b-a)*fy)*(_Float16)(opacity*mask[0]/255.);
-                    *out=src+*out*(_Float16)(1.f-src[3]);
+    // Contiguous spans stop one pixel short of each wrap so both bilinear
+    // samples are in the same row. Keep the common cruising path horizontal.
+    template<bool foreground, bool transition>
+    static void span(Pixel *__restrict__ out,const Pixel *back,const Pixel *front,int count,
+                     _Float16 fx,_Float16 gx,_Float16 gy,_Float16 opacity) {
+        using Pair=_Float16 __attribute__((ext_vector_type(8)));
+        auto load=[](const Pixel *p){ Pair v; memcpy(&v,p,sizeof(v)); return v; };
+        auto sample=[&](const Pixel *p,_Float16 t){
+            auto a=load(p);
+            return a+(load(p+1)-a)*t;
+        };
+        #pragma clang loop unroll_count(8)
+        for (int i=0;i<count;i+=2) {
+            Pair v=sample(back+i,fx);
+            if constexpr (foreground) {
+                Pair u=sample(front+i,gx);
+                if constexpr (transition) {
+                    if (gy) u+=(sample(front+i+panoramaWidth,gx)-u)*gy;
                 }
+                Pair alpha=__builtin_shufflevector(u,u,3,3,3,3,7,7,7,7);
+                v=u+v*((_Float16)1-alpha);
+            }
+            if constexpr (transition) {
+                Pair base=load(out+i);
+                v=base+(v-base)*opacity;
+            }
+            memcpy(out+i,&v,sizeof(v));
+        }
+    }
+
+    void skyAt(Pixel *dst,Wind wind) const {
+        constexpr int w=panoramaWidth;
+        double opacity=wind.opacity();
+        Drift drift(wind.phase);
+        for (int y=0;y<skyHeight;y++) {
+            int row=y+inset, x=left[row], end=right[row];
+            double bx=drift.back(rows[y])+x, fx=drift.front(rows[y],y)+x;
+            // Both shifts are smaller than the inset. At most one wrap.
+            if (bx>=w) bx-=w;
+            if (fx>=w) fx-=w;
+            double fy=y+wind.lift(y);
+            int a=int(bx), b=int(fx), v=int(fy);
+            _Float16 dx=bx-a, gx=fx-b, gy=fy-v;
+            auto back=art.layers+y*w, front=art.layers+(skyHeight+v)*w;
+            auto out=dst+row*side;
+            while (x<end) {
+                int n=std::min({end-x,w-1-a,w-1-b});
+                while (n && coverage[row][x+n-1]!=255) n--;
+                n-=n%2;
+                if (n && coverage[row][x]==255) {
+                    if (opacity<1)
+                        span<true,true>(out+x,back+a,front+b,n,dx,gx,gy,opacity);
+                    else if (b<last[y] && b+n>=first[y])
+                        span<true,false>(out+x,back+a,front+b,n,dx,gx,0,1);
+                    else
+                        span<false,false>(out+x,back+a,front+b,n,dx,gx,0,1);
+                    x+=n; a+=n; b+=n;
+                    continue;
+                }
+                // Antialiased corners, panorama seams and odd tails.
+                int next=(b+1)%w;
+                Pixel base=back[a]+(back[(a+1)%w]-back[a])*dx;
+                Pixel cloud=front[b]+(front[next]-front[b])*gx;
+                if (gy) {
+                    Pixel below=front[b+w]+(front[next+w]-front[b+w])*gx;
+                    cloud+=(below-cloud)*gy;
+                }
+                Pixel c=cloud+base*(_Float16)(1.f-cloud[3]);
+                Pixel bg=art.sky[row*side+x];
+                out[x]=bg+(c-bg)*(_Float16)(opacity*coverage[row][x]/255.);
+                x++;
+                if (++a==w) a=0;
+                if (++b==w) b=0;
             }
         }
     }
 
     // Glyphs have no rotation. Scan just the nontransparent spans, including
     // both contributing rows and the bilinear filter's one-pixel footprint.
-    void glyph(Pixel *dst,const Texture &tex,double y,double scale,double alpha) const {
-        int w=tex.width, h=tex.height;
+    void glyph(Pixel *dst,int index,double y,double scale,double alpha) {
+        auto &tex=digits[index];
+        if (!tex.pixels) tex.prepare(art.glyphs[index]);
+        constexpr int w=glyphWidth, h=glyphHeight;
         if (scale==1 && y==0 && alpha==1) {
             for (int row=0;row<h;row++) {
-                auto p=tex.pixels.get()+w*row;
+                auto p=tex.pixels+w*row;
                 auto out=dst+((side-h)/2+row)*side+(side-w)/2;
-                for (int x=tex.first[row];x<tex.last[row];x++)
-                    out[x]=p[x]+out[x]*(_Float16)(1.f-p[x][3]);
+                int x=tex.first[row],limit=tex.last[row];
+                using Pair=_Float16 __attribute__((ext_vector_type(8)));
+                #pragma clang loop unroll_count(4)
+                for (;x+1<limit;x+=2) {
+                    Pair s,d;
+                    memcpy(&s,p+x,sizeof(s));memcpy(&d,out+x,sizeof(d));
+                    auto a=__builtin_shufflevector(s,s,3,3,3,3,7,7,7,7);
+                    auto v=s+d*((_Float16)1-a);
+                    memcpy(out+x,&v,sizeof(v));
+                }
+                if(x<limit)out[x]=p[x]+out[x]*(_Float16)(1.f-p[x][3]);
             }
             return;
         }
@@ -172,7 +209,7 @@ struct Raster {
             if (v<0 || v>=h-1) continue;
             int r=(int)v;
             _Float16 fy=v-r;
-            auto p=tex.pixels.get()+w*r, q=p+w;
+            auto p=tex.pixels+w*r, q=p+w;
             int l=std::min(tex.first[r],tex.first[r+1]), hEnd=std::max(tex.last[r],tex.last[r+1]);
             int xStart=std::max(left[j],(int)std::floor(leftEdge+(l-1)*scale));
             int xEnd=std::min(right[j],(int)std::ceil(leftEdge+(hEnd+1)*scale));
@@ -191,7 +228,7 @@ struct Raster {
 
     // Map destination pixel centers back to a premultiplied texture. The
     // caller supplies the same 512-unit, bottom-up coordinates as AppKit.
-    void blend(Pixel *dst, const Texture &tex, double cx, double cy, double w, double h,
+    void canopy(Pixel *dst, double cx, double cy, double w, double h,
                double angle, double opacity) const {
         if (opacity<=0) return;
         double cs=std::cos(angle), sn=std::sin(angle);
@@ -199,15 +236,15 @@ struct Raster {
         double x0=cx*.5-.5, y0=side-cy*.5-.5;
         int minX=std::max(0,(int)std::floor(x0-rx)), maxX=std::min(side,(int)std::ceil(x0+rx));
         int minY=std::max(0,(int)std::floor(y0-ry)), maxY=std::min(side,(int)std::ceil(y0+ry));
-        const float du=cs*tex.width*2/w, dv=sn*tex.height*2/h;
+        const float du=cs*side*2/w, dv=sn*side*2/h;
         for (int y=minY;y<maxY;y++) {
             int start=std::max(left[y],minX), end=std::min(right[y],maxX);
-            float u=(tex.width-1)*.5+du*(start-x0)-sn*tex.width*2/w*(y-y0);
-            float v=(tex.height-1)*.5+dv*(start-x0)+cs*tex.height*2/h*(y-y0);
+            float u=(side-1)*.5+du*(start-x0)-sn*side*2/w*(y-y0);
+            float v=(side-1)*.5+dv*(start-x0)+cs*side*2/h*(y-y0);
             for (int x=start;x<end;x++,u+=du,v+=dv) {
-                if (u<0 || v<0 || u>=tex.width-1 || v>=tex.height-1) continue;
+                if (u<0 || v<0 || u>=side-1 || v>=side-1) continue;
                 int col=(int)u, row=(int)v;
-                const Pixel *p=tex.pixels.get()+row*tex.width+col, *q=p+tex.width;
+                const Pixel *p=art.canopy+row*side+col, *q=p+side;
                 _Float16 fx=u-col,fy=v-row;
                 Pixel a=p[0]+(p[1]-p[0])*fx, b=q[0]+(q[1]-q[0])*fx;
                 Pixel src=(a+(b-a)*fy)*(_Float16)(opacity*coverage[y][x]/255.);

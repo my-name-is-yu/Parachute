@@ -2,7 +2,68 @@
 #include <cassert>
 #include <cstdio>
 
+static void checkMotion() {
+    using namespace dock;
+    Wind start;
+    auto middle=start.advance(launchDuration/2,true);
+    assert(middle.speed==.5 && middle.phase>start.phase);
+    auto reverse=middle.advance(0,false);
+    assert(reverse.speed==middle.speed && reverse.phase==middle.phase);
+    auto landing=middle.advance(returnDuration,false);
+    assert(landing.speed==0 && landing.phase>middle.phase);
+    assert(landing.opacity()==.37 && landing.advance(600,false).phase==landing.phase);
+    assert(landing.advance(0,true).phase==landing.phase);
+    auto cruise=start.advance(launchDuration,true);
+    assert(cruise.opacity()==1 && cruise.speed==1);
+    assert(std::abs(cruise.advance(10,true).phase-cruise.phase-10)<1.e-10);
+    assert(wrap(-1)==panoramaWidth-1 && wrap(panoramaWidth)==0);
+    assert(wrap(-1.e-18)>=0 && wrap(-1.e-18)<panoramaWidth);
+}
+
+#if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
+static void checkSky(dock::Atlas &art,dock::Raster &r,dock::Pixel *dst) {
+    using namespace dock;
+    constexpr int w=panoramaWidth,h=skyHeight;
+    auto data=art.layers;
+    for (int y=0;y<h;y++) for (int x=0;x<w;x++) {
+        _Float16 a=(x<200 || y%4==0) ? 0 : .75;
+        data[y*w+x]=Pixel{(_Float16)(x%19/19.),(_Float16)(y%11/11.),1,1};
+        data[(h+y)*w+x]=Pixel{a,(_Float16)(a*(x%7)/7.f),(_Float16)(a*(y%5)/5.f),a};
+    }
+    assert(r.prepare());
+
+    // Compare wrapped, fractional samples with a scalar reference. Include
+    // zero-coverage pixels, the last atlas row and interrupted transitions.
+    for (double phase : {0.,8.25,31.2,59.999,1204.,3600.*24*365}) {
+        for (double speed : {0.,.34,.999999999999,1.}) {
+            Wind wind{phase,speed};
+            memcpy(dst,r.art.sky,side*side*sizeof(Pixel));
+            r.skyAt(dst,wind);
+            for (int y=0;y<h;y++) {
+                auto sample=[&](int row,double u) {
+                    int k=int(u);
+                    auto p=r.art.layers+w*row;
+                    return p[k]+(p[(k+1)%w]-p[k])*(_Float16)(u-k);
+                };
+                int row=y+inset;
+                double sy=y+wind.lift(y);
+                for (int x=0;x<side;x++) {
+                    double fx=wrap(140-(y<100?22:31)*phase+4*std::sin(phase*.31+y*.033)+x);
+                    Pixel back=sample(y,wrap(251-13*phase+2*std::sin(phase*.5+y*.038)+x));
+                    Pixel front=sample(h+int(sy),fx);
+                    if (int(sy)+1<h) front+=(sample(h+int(sy)+1,fx)-front)*(_Float16)(sy-int(sy));
+                    Pixel expected=(front+back*(_Float16)(1.f-front[3]))*
+                        (_Float16)(wind.opacity()*r.coverage[row][x]/255.);
+                    for (int i=0;i<4;i++) assert(std::abs((float)(expected[i]-dst[row*side+x][i]))<.002);
+                }
+            }
+        }
+    }
+}
+#endif
+
 int main() {
+    checkMotion();
 #if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
     const auto bounds = CGRectMake(0,0,256,256);
     auto p3 = CGColorSpaceCreateWithName(kCGColorSpaceExtendedDisplayP3);
@@ -29,29 +90,25 @@ int main() {
     checkFallback(CGBitmapContextCreate(nullptr,128,128,16,1024,p3,dock::format));
 
     // Cover both filter edges, the rounded clip and the two-pixel SIMD loop.
-    dock::Raster raster;
-    assert(!raster.prepare(nullptr,p3));
-    auto sky = CGBitmapContextCreateImage(ctx);
-    assert(raster.prepare(sky,p3));
-    CGImageRelease(sky);
-    auto tex = CGBitmapContextCreate(nullptr,192,144,16,0,p3,dock::format);
-    CGContextSetRGBFillColor(tex,1,.5,1,1);
-    CGContextFillRect(tex,CGRectMake(0,0,192,144));
-    auto pic = CGBitmapContextCreateImage(tex);
-    assert(raster.digits[0].load(pic,p3));
-    assert(raster.canopy.load(pic,p3));
-    assert(raster.clouds[0].prepare(pic,p3,187,.23));
-    CGImageRelease(pic);
-    CGContextRelease(tex);
+    auto art=std::make_unique<dock::Atlas>();
+    assert(!dock::Atlas::view(nullptr,sizeof(*art)));
+    assert(!dock::Atlas::view(art.get(),sizeof(*art)-1));
+    assert(!dock::Atlas::view(reinterpret_cast<char *>(art.get())+1,sizeof(*art)));
+    assert(dock::Atlas::view(art.get(),sizeof(*art))==art.get());
+    dock::Raster raster(*art);
+    checkSky(*art,raster,dst);
 
+    for (auto &pixel:art->canopy) pixel=dock::Pixel{1,.5,1,1};
+    for (int i=0;i<20;i++) {
+        for (auto &pixel:art->glyphs[i]) pixel=dock::Pixel{1,.5,1,1};
+    }
     for (int i=0;i<=500;i++) {
         const double p=i/500.;
-        raster.glyph(dst,raster.digits[0],p*190-95,.77+p*.23,p);
-        raster.stamp(dst,raster.clouds[0],p*800-144,256+300*std::sin(i),p);
-        raster.blend(dst,raster.canopy,256+14*std::sin(i),256+p*358,512,512,.054*std::sin(i),1);
+        raster.glyph(dst,i%20,p*190-95,.77+p*.23,p);
+        raster.canopy(dst,256+14*std::sin(i),256+p*358,512,512,.054*std::sin(i),1);
     }
     assert(dst[0][3]==0 && dst[255*256+255][3]==0);
-    raster.glyph(dst,raster.digits[0],0,1,1);
+    raster.glyph(dst,19,0,1,1);
     assert(dst[128*256+128][3]==1);
     CGContextRelease(ctx);
     CGColorSpaceRelease(p3);

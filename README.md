@@ -48,8 +48,10 @@ Choose **Show in Dock** from the menu bar to opt in. This also makes Parachute a
 
 Each live camera counts once, regardless of preview visibility. The two empty displays do not count. The current app supports two streams. The renderer accepts a total window count and shows **10+** from ten onward. It does not inspect other apps' windows.
 
-At zero the original icon returns and the animation timer stops. With Reduce Motion on, the count changes without animation.
+When the first stream opens, the monitor lifts away and the clouds gather speed behind the count. When the last stream closes, the monitor lands and the clouds slow to a stop. The next launch continues from that position. The Finder icon stays unchanged.
 
-On Apple silicon the renderer can composite directly into a 256 × 256, half-float, extended Display P3 Dock bitmap. Other drawing targets use Quartz. The cloud positions follow elapsed time, including after a screen wake. Updates pause while the screens sleep or the user session is inactive.
+Motion targets 60 Hz during transitions and 8 Hz during steady drift. With Reduce Motion on, changes are immediate. The timer and display link stop while idle, while the screens sleep, or while the user session is inactive.
 
-Run `make test-dock` to check bitmap format selection, clipping and compositing under AddressSanitizer and UndefinedBehaviorSanitizer on supported hardware. This test does not launch the app or start a camera.
+On Apple silicon, the build converts the PNGs into a read-only, memory-mapped atlas for the 256 × 256 half-float extended Display P3 Dock bitmap. This adds about 7.6 MiB to the installed bundle. The renderer validates the backing before each reuse and requests a fresh AppKit drawing pass on state changes and at least every four seconds while animating. Reusing the bitmap between passes depends on AppKit behavior that may change with macOS. Other drawing targets and missing or incorrectly sized atlases use the PNGs through Quartz.
+
+Run `make test-dock` to check motion, bitmap selection, clipping, sampling, and compositing with AddressSanitizer and UndefinedBehaviorSanitizer. The bitmap checks require Apple silicon. Run `make test-dock-lifecycle` in a logged-in desktop session to exercise a real Dock tile with simulated counts, rapid reversals, Reduce Motion, and sleep and session notifications. This opens a temporary app with separate preferences. Neither test opens a camera.

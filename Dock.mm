@@ -5,6 +5,7 @@
 #include "DockRaster.hpp"
 
 namespace {
+struct ReleaseContext { void operator()(CGContextRef ctx) const { CGContextRelease(ctx); } };
 NSString *const preference = @"ShowInDock";
 double unit(double t) { return std::clamp(t,0.,1.); }
 double ease(double t) { t = unit(t); return t*t*(3-2*t); }
@@ -75,37 +76,26 @@ struct Motion {
     }
 };
 
-template<typename Draw>
-void cloudsAt(double t, Draw draw) {
-    for (int side : {-1,1}) {
-        for (int layer = 0; layer < 3; layer++) {
-            static constexpr double speed[] = {6,11,17}, width[] = {114,153,187};
-            static constexpr double offset[] = {3,27,53}, alpha[] = {.47,.69,.83};
-            double w = width[layer];
-            for (int i=0; i<5; i++) {
-                double a = std::fmod(t*speed[layer]+i*69+25*layer+side*18+345,345)-83;
-                double x = side<0 ? a : 165-a;
-                double fade = unit(std::min((x+20)/58,(221-x)/61));
-                if (!fade) continue;
-                double y = 77+.49*(std::abs(256-x)-45)-offset[layer]-5*std::sin(i*11+side+t*.53);
-                draw((side>0 ? 15 : 0)+layer*5+i,(i+layer*2+side+1)%8,side<0 ? x : 512-x,y,w,side*.23,fade*alpha[layer]);
-            }
-        }
-    }
-}
 }
 
 @implementation ParachuteDock {
     NSImage *sky, *canopy, *numbers, *clouds;
     Sprites<5,4> digits;
-    Sprites<4,2> puffs;
+    Sprites<1,2> planes;
+    id link; // CADisplayLink from macOS 14 onwards.
     NSTimer *timer;
     int current, previous, trailing;
     Pose departing, tail;
-    double changed, launched, flightStart, initial;
+    double changed, flightStart, initial;
+    dock::Wind wind;
     BOOL enabled, reduced, sleeping, inactive;
 #if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
+    NSData *artwork;
     std::unique_ptr<dock::Raster> raster;
+    std::unique_ptr<CGContext,ReleaseContext> canvas;
+    dock::Pixel *canvasPixels;
+    double acquired;
+    bool acquiring;
 #endif
 }
 
@@ -113,6 +103,8 @@ void cloudsAt(double t, Draw draw) {
     NSMenuItem *toggle = [menu addItemWithTitle:@"Show in Dock" action:@selector(toggle:) keyEquivalent:@""];
     toggle.target = self;
     if ([NSUserDefaults.standardUserDefaults boolForKey:preference]) [self toggle:toggle];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenChanged:)
+        name:NSApplicationDidChangeScreenParametersNotification object:nil];
     NSNotificationCenter *center = NSWorkspace.sharedWorkspace.notificationCenter;
     for (NSString *event in @[NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
                               NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceSessionDidBecomeActiveNotification])
@@ -138,18 +130,33 @@ void cloudsAt(double t, Draw draw) {
     [self refresh];
 }
 
-- (void)accessibilityChanged:(NSNotification *)note { [self reset]; }
+- (void)accessibilityChanged:(NSNotification *)note {
+    if (reduced!=NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) [self reset];
+}
 
 - (void)reset {
+    double now=CACurrentMediaTime();
+    if (!reduced && flightStart) wind=wind.advance(now-flightStart,current!=0);
     reduced = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     previous = trailing = 0;
     initial = current ? 1 : 0;
-    launched = CACurrentMediaTime();
-    changed = flightStart = launched-2;
+    wind.speed=initial;
+    changed=now-2;
+    flightStart=now;
     [self refresh];
 }
 
+- (void)screenChanged:(NSNotification *)note {
+#if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
+    canvas.reset();
+#endif
+    [link invalidate];
+    link=nil;
+    if (enabled) [self refresh];
+}
+
 - (void)stop {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
     [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:self];
     enabled = NO;
     [self refresh];
@@ -164,10 +171,12 @@ void cloudsAt(double t, Draw draw) {
     count = std::clamp(count,0,10);
     if (count == current) return;
     double now = CACurrentMediaTime();
-    if (!current || !count) {
+    if (reduced) {
+        wind.speed=count ? 1 : 0;
+    } else if (!current || !count) {
         initial = [self flight:now];
+        wind=wind.advance(now-flightStart,current!=0);
         flightStart = now;
-        if (!current && !initial) launched = now;
     }
     // Preserve in-flight poses if both cameras change in quick succession.
     Motion motion(current,previous,now-changed);
@@ -177,103 +186,162 @@ void cloudsAt(double t, Draw draw) {
     previous = current;
     current = count;
     changed = now;
-#if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
-    // Bound decoded glyph storage, even after cycling through all counts.
-    if (raster) for (int i=0;i<20;i++) {
-        int value=i%10+1;
-        if (value!=current && value!=previous && value!=trailing) raster->digits[i].pixels.reset();
-    }
-#endif
     [self refresh];
 }
 
-- (void)refresh {
-    double now = CACurrentMediaTime();
-    BOOL moving = !reduced && (now-changed < (previous ? .519 : .63) || now-flightStart < (current ? .53 : .91));
-    NSDockTile *tile = NSApp.dockTile;
-    if (!enabled || sleeping || inactive || (!current && !moving)) {
-        [timer invalidate];
-        timer = nil;
+- (void)stopUpdates {
+    [link invalidate];
+    link=nil;
+    [timer invalidate];
+    timer=nil;
 #if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
-        raster.reset();
+    canvas.reset();
+    raster.reset();
+    artwork=nil;
 #endif
-        if (enabled && (sleeping || inactive)) return;
-        if (tile.contentView == self) {
-            tile.contentView = nil;
-            digits.clear();
-            puffs.clear();
+    digits.clear();
+    planes.clear();
+}
+
+- (void)tick:(id)sender { [self refresh]; }
+
+- (void)schedule:(BOOL)moving {
+    if (moving) {
+        if (link) return;
+        if (@available(macOS 14.0,*)) {
+            CADisplayLink *displayLink=[NSScreen.mainScreen displayLinkWithTarget:self selector:@selector(tick:)];
+            if (displayLink) {
+                link=displayLink;
+                [timer invalidate];
+                timer=nil;
+                displayLink.preferredFrameRateRange=CAFrameRateRangeMake(60,60,60);
+                [displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+                return;
+            }
+        }
+    }
+    [link invalidate];
+    link=nil;
+    double interval=moving ? 1./60 : dock::cloudInterval;
+    if (timer.timeInterval==interval) return;
+    [timer invalidate];
+    __weak ParachuteDock *weakSelf=self;
+    timer=[NSTimer timerWithTimeInterval:interval repeats:YES block:^(NSTimer *) { [weakSelf refresh]; }];
+    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+}
+
+- (void)present:(NSDockTile *)tile at:(double)now {
+#if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
+    // AppKit clears the entire tile and walks its view hierarchy for display.
+    // Reuse only the exact backing captured during our own display call.
+    // Let AppKit reacquire it on state changes and at least every four seconds.
+    if (canvas && !reduced && acquired>=changed && now-acquired<4 &&
+        dock::surface(canvas.get(),self.bounds)==canvasPixels) {
+        auto weather=wind.advance(now-flightStart,current!=0);
+        if ([self render:canvasPixels age:now-changed flight:[self flight:now] sky:weather reuse:true]) {
+            CGContextFlush(canvas.get());
+            return;
+        }
+    }
+    canvas.reset();
+    acquiring=true;
+#endif
+    [tile display];
+#if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
+    acquiring=false;
+#endif
+}
+
+- (void)refresh {
+    NSDockTile *tile=NSApp.dockTile;
+    if (!enabled || sleeping || inactive) {
+        [self stopUpdates];
+        if (!enabled && tile.contentView==self) {
+            tile.contentView=nil;
             [tile display];
         }
         return;
     }
-    if (tile.contentView != self) {
-        sky = [NSImage imageNamed:@"Sky"];
-        canopy = [NSImage imageNamed:@"Canopy"];
-        numbers = [NSImage imageNamed:@"Counts"];
-        clouds = [NSImage imageNamed:@"Clouds"];
-        self.frame = (NSRect){NSZeroPoint,tile.size};
-        tile.contentView = self;
+    if (tile.contentView!=self) {
+#if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
+        canvas.reset();
+#endif
+        self.autoresizingMask=NSViewWidthSizable | NSViewHeightSizable;
+        self.frame=(NSRect){NSZeroPoint,tile.size};
+        tile.contentView=self;
     }
-    [tile display];
-    double interval = moving ? 1./60 : 1./8;
-    if (reduced || timer.timeInterval != interval) {
-        [timer invalidate];
-        timer = nil;
-        if (reduced) return;
-        __weak ParachuteDock *weakSelf = self;
-        timer = [NSTimer timerWithTimeInterval:interval repeats:YES block:^(NSTimer *) { [weakSelf refresh]; }];
-        [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
-    }
+    double now=CACurrentMediaTime();
+    double target=current ? 1 : 0;
+    BOOL flying=(initial!=target || wind.speed!=target) &&
+        now-flightStart < (current ? dock::launchDuration : dock::returnDuration);
+    BOOL moving=flying || now-changed < (previous ? .519 : dock::launchDuration);
+    [self present:tile at:now];
+    // Leave the landing frame installed without retaining the animation caches.
+    if (reduced || (!current && !moving)) [self stopUpdates];
+    else [self schedule:moving];
 }
 
-- (void)drawClouds:(double)t opacity:(double)opacity {
-    cloudsAt(t,[&](int, int index,double x,double y,double w,double angle,double a) {
-        [NSGraphicsContext saveGraphicsState];
-        CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
-        CGContextTranslateCTM(ctx,x,y);
-        CGContextRotateCTM(ctx,angle);
-        puffs.draw(clouds,index,NSMakeRect(-w/2,-w*.43,w,w*.61),opacity*a);
-        [NSGraphicsContext restoreGraphicsState];
-    });
+// Quartz fallback. Approximate the slow wind shear in short horizontal bands.
+- (void)drawClouds:(dock::Wind)weather {
+    auto ctx=NSGraphicsContext.currentContext.CGContext;
+    CGContextSaveGState(ctx);
+    CGContextScaleCTM(ctx,2,2);
+    CGContextSetAlpha(ctx,weather.opacity());
+    CGContextBeginTransparencyLayer(ctx,nullptr);
+    constexpr int w=dock::panoramaWidth, h=dock::skyHeight, origin=dock::inset;
+    dock::Drift drift(weather.phase);
+    for (int plane=0;plane<2;plane++) {
+        for (int y=0;y<h;y+=10) {
+            int rows=std::min(10,h-y);
+            double mid=y+(rows-1)*.5;
+            dock::SkyRow row(mid);
+            double x=dock::wrap(origin+(plane ? drift.front(row,mid) : drift.back(row)));
+            double lift=plane ? weather.lift(mid) : 0;
+            CGContextSaveGState(ctx);
+            CGContextClipToRect(ctx,CGRectMake(origin,origin+h-y-rows,h,rows));
+            planes.draw(clouds,plane,CGRectMake(origin-x,origin+lift,w,h),1);
+            if (x+h>w) planes.draw(clouds,plane,CGRectMake(origin-x+w,origin+lift,w,h),1);
+            CGContextRestoreGState(ctx);
+        }
+    }
+    CGContextEndTransparencyLayer(ctx);
+    CGContextRestoreGState(ctx);
 }
 
-- (bool)drawNumbers:(double)age draw:(bool (^)(int, double, double, double))draw {
+- (void)drawNumbers:(double)age draw:(void (^)(int, double, double, double))draw {
     Motion motion(current,previous,age);
     auto number = [&](int value, Pose p) {
-        if (!value || !p.opacity) return true;
-        if (p.blur>0 && !draw(value+9,p.y,p.scale,p.opacity*p.blur)) return false;
-        return p.blur>=1 || draw(value-1,p.y,p.scale,p.opacity*(1-p.blur));
+        if (!value || !p.opacity) return;
+        if (p.blur>0) draw(value+9,p.y,p.scale,p.opacity*p.blur);
+        if (p.blur<1) draw(value-1,p.y,p.scale,p.opacity*(1-p.blur));
     };
-    return number(trailing,motion.leaving(tail)) && number(previous,motion.leaving(departing))
-        && number(current,motion.entering());
+    number(trailing,motion.leaving(tail));
+    number(previous,motion.leaving(departing));
+    number(current,motion.entering());
 }
 
 #if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
-- (bool)render:(dock::Pixel *)dst space:(CGColorSpaceRef)space age:(double)age flight:(double)flight wind:(double)t {
-    if (!raster) raster.reset(new(std::nothrow) dock::Raster());
-    if (!raster) return false;
-    if (!raster->sky.pixels && !raster->prepare([sky CGImageForProposedRect:nullptr context:nil hints:nil],space))
-        return false;
-    auto &r = *raster;
-    memcpy(dst,r.sky.pixels.get(),dock::side*dock::side*sizeof(*dst));
-    bool ok = true;
-    if (flight>0) cloudsAt(t,[&](int key,int index,double x,double y,double w,double angle,double alpha) {
-        auto &cloud = r.clouds[key];
-        if (!cloud.prepare(puffs.get(clouds,index),space,w,angle)) { ok=false; return; }
-        r.stamp(dst,cloud,x+std::sin(angle)*w*.125,y-std::cos(angle)*w*.125,
-                alpha*unit(t/1.15)*flight);
-    });
-    if (!ok || ![self drawNumbers:age draw:^bool(int index,double y,double scale,double alpha) {
-        auto &digit = r.digits[index];
-        if (!digit.load(digits.get(numbers,index),space)) return false;
-        r.glyph(dst,digit,y,scale,alpha);
-        return true;
-    }]) return false;
+- (bool)render:(dock::Pixel *)dst age:(double)age flight:(double)flight sky:(dock::Wind)weather reuse:(bool)reuse {
+    if (!raster) {
+        NSURL *url=[NSBundle.mainBundle URLForResource:@"Dock" withExtension:@"rgba16f"];
+        if (!url) return false;
+        artwork=[NSData dataWithContentsOfURL:url options:NSDataReadingMappedAlways error:nil];
+        const auto *atlas=dock::Atlas::view(artwork.bytes,artwork.length);
+        if (!atlas) return false;
+        auto source=std::unique_ptr<dock::Raster>(new(std::nothrow) dock::Raster(*atlas));
+        if (!source || !source->prepare()) return false;
+        raster=std::move(source);
+    }
+    auto &r=*raster;
+    if (!reuse || weather.speed!=1) memcpy(dst,r.art.sky,sizeof(r.art.sky));
+    r.skyAt(dst,weather);
+    [self drawNumbers:age draw:^(int index,double y,double scale,double alpha) {
+        r.glyph(dst,index,y,scale,alpha);
+    }];
     if (flight<1) {
-        if (!r.canopy.pixels && !r.canopy.load([canopy CGImageForProposedRect:nullptr context:nil hints:nil],space)) return false;
         double sway=std::sin(flight*M_PI), size=512*(1-.18*flight);
         double angle=-.054*sway;
-        r.blend(dst,r.canopy,256+14*sway+3*std::sin(angle)*size/512,
+        r.canopy(dst,256+14*sway+3*std::sin(angle)*size/512,
                 259+358*flight-3*std::cos(angle)*size/512,size,size,angle,1);
     }
     return true;
@@ -282,23 +350,37 @@ void cloudsAt(double t, Draw draw) {
 
 - (void)drawRect:(NSRect)dirty {
     double now = CACurrentMediaTime(), age = reduced ? 2 : now-changed;
-    double flight = reduced ? 1 : [self flight:now];
+    double flight = reduced ? (current ? 1 : 0) : [self flight:now];
+    dock::Wind weather=reduced ? wind : wind.advance(now-flightStart,current!=0);
     CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
 #if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
-    if (auto *dst = reduced ? nullptr : dock::surface(ctx,self.bounds)) {
-        if ([self render:dst space:CGBitmapContextGetColorSpace(ctx) age:age flight:flight wind:now-launched]) return;
+    if (canvas && canvas.get()!=ctx) canvas.reset();
+    if (auto *dst=dock::surface(ctx,self.bounds)) {
+        if ([self render:dst age:age flight:flight sky:weather reuse:false]) {
+            if (acquiring && !reduced) {
+                canvas.reset(CGContextRetain(ctx));
+                canvasPixels=dst;
+                acquired=now;
+            }
+            return;
+        }
         CGContextClearRect(ctx,self.bounds);
     }
 #endif
     CGContextSaveGState(ctx);
     CGContextScaleCTM(ctx,self.bounds.size.width/512,self.bounds.size.height/512);
+    if (!sky) {
+        sky=[NSImage imageNamed:@"Sky"];
+        canopy=[NSImage imageNamed:@"Canopy"];
+        numbers=[NSImage imageNamed:@"Counts"];
+        clouds=[NSImage imageNamed:@"Clouds"];
+    }
     [sky drawInRect:NSMakeRect(0,0,512,512)];
     [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(50,50,412,412) xRadius:110 yRadius:110] addClip];
-    if (!reduced) [self drawClouds:now-launched opacity:unit((now-launched)/1.15)*flight];
+    [self drawClouds:weather];
     [self drawNumbers:age draw:^(int index,double y,double scale,double alpha) {
         NSRect rect = NSMakeRect(256-192*scale,256+y-144*scale,384*scale,288*scale);
         digits.draw(numbers,index,rect,alpha);
-        return true;
     }];
     if (flight<1) {
         double sway = std::sin(flight*M_PI);
