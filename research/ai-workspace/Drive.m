@@ -161,6 +161,89 @@ static void Event(void *sky, CGEventRef e, pid_t pid, CGWindowID wid, int mode, 
     }
 }
 
+static id AXRead(AXUIElementRef node, CFStringRef attribute) {
+    CFTypeRef result = NULL;
+    return AXUIElementCopyAttributeValue(node, attribute, &result) == kAXErrorSuccess
+        ? CFBridgingRelease(result) : nil;
+}
+
+static AXUIElementRef AXNode(id value) {
+    return value && CFGetTypeID((__bridge CFTypeRef)value) == AXUIElementGetTypeID()
+        ? (__bridge AXUIElementRef)value : NULL;
+}
+
+static BOOL AXInWindow(AXUIElementRef node, pid_t pid, CGWindowID wid) {
+    pid_t owner = 0;
+    CGWindowID actual = 0;
+    AXError (*windowID)(AXUIElementRef, CGWindowID *) = dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
+    __attribute__((objc_precise_lifetime)) id window = AXRead(node, kAXWindowAttribute);
+    AXUIElementRef ref = AXNode(window);
+    return windowID && ref && AXUIElementGetPid(node, &owner) == kAXErrorSuccess && owner == pid &&
+        windowID(ref, &actual) == kAXErrorSuccess && actual == wid;
+}
+
+static int RelayAX(pid_t pid, CGWindowID wid, pid_t front, NSString *title, CGRect box,
+                   CGPoint local, NSString *op, NSString *argument) {
+    if (!AXIsProcessTrusted()) return 7;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(app, 0.25);
+    int result = 7;
+    if ([op isEqual:@"relay-click"]) {
+        AXUIElementRef hit = NULL;
+        AXError hitStatus = AXUIElementCopyElementAtPosition(app, box.origin.x + local.x, box.origin.y + local.y, &hit);
+        BOOL owned = hit && AXInWindow(hit, pid, wid);
+        if (hitStatus == kAXErrorSuccess && owned &&
+            [AXRead(hit, kAXRoleAttribute) isEqual:(__bridge NSString *)kAXButtonRole] &&
+            [AXRead(hit, kAXTitleAttribute) isEqual:@"Fixture increment"] &&
+            [AXRead(hit, kAXEnabledAttribute) isEqual:@YES]) {
+            CFArrayRef names = NULL;
+            AXUIElementCopyActionNames(hit, &names);
+            BOOL pressable = [CFBridgingRelease(names) containsObject:(__bridge NSString *)kAXPressAction];
+            if (pressable && Front() == front && CGRectEqualToRect(Target(pid,wid,title),box) && AXInWindow(hit,pid,wid)) {
+                AXError status = AXUIElementPerformAction(hit, kAXPressAction);
+                printf("{\"route\":\"AXPress\",\"axStatus\":%d}\n", status);
+                result = status == kAXErrorSuccess ? 0 : 8;
+            }
+        }
+        if (result == 7 && [argument isEqual:@"canvas"] &&
+            (hitStatus == kAXErrorNoValue || (hitStatus == kAXErrorSuccess && owned &&
+             [@[@"AXCanvas", @"AXGroup", @"AXWebArea", @"AXUnknown"] containsObject:AXRead(hit,kAXRoleAttribute) ?: @""]))) {
+            result = 9;
+        }
+        if (hit) CFRelease(hit);
+    } else {
+        id windows = AXRead(app,kAXWindowsAttribute);
+        AXError (*windowID)(AXUIElementRef, CGWindowID *) = dlsym(RTLD_DEFAULT,"_AXUIElementGetWindow");
+        __attribute__((objc_precise_lifetime)) id candidate = nil;
+        if (windowID && [windows isKindOfClass:NSArray.class]) {
+            for (id element in windows) {
+                CGWindowID number = 0;
+                if (AXNode(element) && windowID(AXNode(element),&number) == kAXErrorSuccess && number == wid) {
+                    candidate = AXRead(AXNode(element),kAXFocusedUIElementAttribute);
+                    break;
+                }
+            }
+        }
+        candidate = candidate ?: AXRead(app,kAXFocusedUIElementAttribute);
+        AXUIElementRef editor = AXNode(candidate);
+        CFStringRef property = [op isEqual:@"relay-value"] ? kAXValueAttribute : kAXSelectedTextAttribute;
+        Boolean settable = false;
+        if (editor && AXInWindow(editor,pid,wid) &&
+            [@[@"AXTextField",@"AXTextArea"] containsObject:AXRead(editor,kAXRoleAttribute) ?: @""] &&
+            ![AXRead(editor,kAXSubroleAttribute) isEqual:@"AXSecureTextField"] &&
+            AXUIElementIsAttributeSettable(editor,property,&settable) == kAXErrorSuccess && settable &&
+            Front() == front && CGRectEqualToRect(Target(pid,wid,title),box) && AXInWindow(editor,pid,wid)) {
+            AXError status = AXUIElementSetAttributeValue(editor,property,(__bridge CFStringRef)argument);
+            printf("{\"route\":\"%s\",\"axStatus\":%d,\"exactReadback\":%s}\n",
+                   [(__bridge NSString *)property UTF8String],status,
+                   [AXRead(editor,property) isEqual:argument] ? "true" : "false");
+            result = status == kAXErrorSuccess ? 0 : 8;
+        }
+    }
+    CFRelease(app);
+    return result;
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if ((argc != 6 && argc != 9 && argc != 10) || !CGPreflightPostEventAccess()) return 2;
@@ -174,6 +257,12 @@ int main(int argc, const char **argv) {
         BOOL sameMouse=[op hasPrefix:@"same-"] && argc==10 &&
             [@[@"Parachute Lab B",@"Parachute Route B",@"Parachute IME B"] containsObject:@(argv[6])];
         BOOL fixture = argc == 10 && [@"Parachute Takeover B" isEqual:@(argv[6])];
+        BOOL experiment = mode == 7 && argc == 10 &&
+            [@[@"Parachute Takeover B",@"Parachute Relay B",@"Parachute Relay B.txt",
+               @"Parachute Command B"] containsObject:@(argv[6])] &&
+            [@[@"probe-command-click",@"probe-command-double",@"probe-right"] containsObject:op];
+        BOOL relay = mode == 7 && fixture && [op hasPrefix:@"relay-"];
+        NSString *argument = argc == 10 ? @(argv[9]) : @"";
         NSString *focusVariant = mode == 7 && fixture && [op isEqual:@"same-focus-probe"] ? @(argv[9]) : @"";
         BOOL focusProbe = focusVariant.length > 0;
         BOOL commandDrag = [focusVariant isEqual:@"command-down-drag"];
@@ -192,7 +281,8 @@ int main(int argc, const char **argv) {
         if (sameClick) op = @"click";
         if (focusProbe) op = @"click";
         if (compareDragFields) op = @"drag";
-        if (mode < 0 || (mode > 7 && !directDrag) || pid < 2 || front < 2 || (mode == 0 || routeProbe || sameMouse || sameText || sameClick || sameScroll || focusProbe || sameDrag ? pid != front : pid == front) ||
+        if (mode < 0 || (mode > 7 && !directDrag) || pid < 2 || front < 2 ||
+            (!experiment && !relay && (mode == 0 || routeProbe || sameMouse || sameText || sameClick || sameScroll || focusProbe || sameDrag ? pid != front : pid == front)) ||
             (human && mode != 0 && argc != 9)) return 2;
         if ([op isEqual:@"route-probe"] && (!routeProbe || mode>3)) return 2;
         NSString *variant = (sameMouse || (routeProbe && argc==10)) ? @(argv[9]) : @"";
@@ -240,6 +330,35 @@ int main(int argc, const char **argv) {
         }
         CGPoint local = CGPointMake(90, [op isEqual:@"field"] ? 300 : 120);
         if (argc >= 9) local = CGPointMake(atof(argv[7]), atof(argv[8]));
+        if (relay || experiment) {
+            for (int index = 7; index <= 8; index++) {
+                char *end;
+                double value = strtod(argv[index], &end);
+                if (end == argv[index] || *end || !isfinite(value)) return 2;
+            }
+            if (!CGRectContainsPoint((CGRect){CGPointZero,box.size},local)) return 3;
+            if (relay && [@[@"relay-click",@"relay-value",@"relay-selected-text"] containsObject:op]) {
+                if ([op isEqual:@"relay-click"] ? ![@[@"ax",@"canvas"] containsObject:argument] : argument.length > 256)
+                    return 2;
+                int routed = RelayAX(pid,wid,front,title,box,local,op,argument);
+                if (routed != 9) {
+                    if (routed == 7) puts("{\"route\":\"refused\",\"reason\":\"no validated AX target\"}");
+                    return routed;
+                }
+                op = @"click";
+                commandDown = YES;
+            } else if (relay) {
+                if ([op isEqual:@"relay-drag"]) {
+                    op = @"drag";
+                    commandDown = YES;
+                } else if ([op isEqual:@"relay-scroll"]) op = @"scroll";
+                else return 2;
+            } else {
+                commandDown = ![op isEqual:@"probe-right"];
+                op = [op isEqual:@"probe-command-double"] ? @"double" : commandDown ? @"click" : @"right";
+            }
+            modifierProbe = commandDown;
+        }
         CGEventType mouse[] = {kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseUp,
             kCGEventLeftMouseDown, kCGEventLeftMouseUp};
         NSUInteger count = 0;
@@ -319,8 +438,9 @@ int main(int argc, const char **argv) {
         }
         BOOL left = [op isEqual:@"click"] || [op isEqual:@"drag"] || (argc >= 9 && [op isEqual:@"field"]);
         BOOL prime = (mode == 4 || mode == 6) && left;
-        if (!omitFocus && (mode == 4 || mode == 5 || mode == 7) && (left || (argc >= 9 && count && !human))) {
+        if (!omitFocus && (mode == 4 || mode == 5 || mode == 7) && (left || experiment || (argc >= 9 && count && !human))) {
             focusStatus = Focus(sky, pid, focusWindow, mode==7);
+            if ((relay || experiment) && focusStatus) { CFRelease(source); dlclose(sky); return 5; }
             usleep(50000);
         }
         int64_t group = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) % 1000000000;
@@ -343,7 +463,7 @@ int main(int argc, const char **argv) {
                            [op isEqual:@"scroll"] && !phasedWheel ? 2 : 3;
         int status = 0;
         for (NSUInteger i = 0; !focusOnly && i < steps; i++) {
-            if ((compareDragFields || focusProbe) && !i) continue;
+            if ((compareDragFields || focusProbe || ((relay || experiment) && ![op isEqual:@"scroll"])) && !i) continue;
             if (sameMouse && i==0 && !phasedWheel && ![@[@"move",@"hover",@"enter-tablet"] containsObject:variant]) continue;
             if (Front() != front || !CGRectEqualToRect(Target(pid, wid, title), box)) { status = 3; break; }
             CGEventRef e;
@@ -378,7 +498,8 @@ int main(int argc, const char **argv) {
                 e = CGEventCreateMouseEvent(source, type, global, right ? kCGMouseButtonRight : kCGMouseButtonLeft);
                 CGEventSetIntegerValueField(e, kCGMouseEventClickState, [op isEqual:@"double"] && i >= 3 ? 2 : 1);
                 if (commandClick) CGEventSetFlags(e, CGEventGetFlags(e) | kCGEventFlagMaskCommand);
-                if (modifierProbe) CGEventSetFlags(e, commandDown && i==1 ? kCGEventFlagMaskCommand : 0);
+                if (modifierProbe || experiment) CGEventSetFlags(e,
+                    commandDown && (type == kCGEventLeftMouseDown) ? kCGEventFlagMaskCommand : 0);
             }
             if (!e) { status = 4; break; }
             if ([variant isEqual:@"tablet"] || ([variant isEqual:@"enter-tablet"] && i>0))
@@ -419,6 +540,7 @@ int main(int argc, const char **argv) {
         }
         CFRelease(source);
         if (sky) dlclose(sky);
+        if (relay) printf("{\"route\":\"%s\"}\n",commandDown ? "command-down" : "scroll");
         printf("{\"status\":%d,\"focusStatus\":%d,\"front\":%d,\"pointerChanged\":%s}\n", status, focusStatus, Front(),
                CGPointEqualToPoint(pointer, Pointer()) ? "false" : "true");
         return status;

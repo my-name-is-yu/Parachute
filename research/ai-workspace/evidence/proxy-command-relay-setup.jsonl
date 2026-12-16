@@ -1,0 +1,7 @@
+{"target":"same-PID Chrome","attempt":1,"usable":false,"dispatched":false,"stage":"fixture startup","reason":"condition timeout waiting for A"}
+{"target":"same-PID Chrome","attempt":2,"usable":false,"dispatched":false,"stage":"fixture startup","reason":"A stayed at the untitled loopback seed; Network service crashed or was terminated, restarting service."}
+{"target":"same-PID Chrome","attempt":3,"usable":false,"dispatched":false,"stage":"fixture startup","reason":"A stayed at the untitled loopback seed; independent loopback HTTP request returned 200"}
+{"target":"same-PID AppKit custom view","attempt":1,"usable":false,"dispatched":false,"stage":"fixture startup","reason":"condition timeout waiting for ready"}
+{"target":"same-PID AppKit custom view","attempt":2,"usable":false,"dispatched":false,"stage":"fixture startup","reason":"condition timeout waiting for ready"}
+{"target":"Electron, Safari, TextEdit","usable":false,"dispatched":false,"stage":"shared display prerequisite","reason":"condition timeout waiting for virtual display"}
+{"target":"cross-app non-key target with Chrome A","usable":false,"dispatched":false,"stage":"Chrome A prerequisite","reason":"Chrome A fixture did not load"}
