@@ -91,3 +91,9 @@ What remains is a receiver-by-receiver accounting of which state must be separat
 
 [virtual]: https://github.com/my-name-is-yu/Parachute/tree/devin/1797343259-virtual-windows/research
 [stock]: https://github.com/my-name-is-yu/Parachute/tree/yu/stock-client/research/stock-client
+
+## Shared capture is a routing owner, not a focus flag
+
+In the owned menu trials the foreground PID did not change, yet the annotated-session tap attributed the missing keys to the inactive target. That target's event-tracking loop dequeued every missing serial and its menu processed matching events. The corresponding negative control committed all 70 characters, and Script Editor's background Open panel also committed all 70. The distinction is **cross-app ownership of input**, not whether an operation is called modal, opens a panel, or even changes the key-window flag. No generalization to all sheets, native drag sessions, or all context-menu implementations follows from these tests. See the [route mutation model](STATE-MODEL.md#predict-interference-by-the-scope-of-the-routing-change) and [holdouts](COMPATIBILITY.md#cross-app-capture-and-predictive-holdouts).
+
+The [Chromium 154 AppleScript window initializer](https://github.com/chromium/chromium/blob/154.0.8037.93/chrome/browser/ui/cocoa/applescript/window_applescript.mm) explicitly creates a browser window and calls `Show()`, not an inactive-show method. The Apple Events trial exercised the exposed window constructor and verified both a new ID and foreground takeover. By contrast, NSWorkspace's `activates=false` and `open -g` delivered requests but did not produce a verified new window for Chrome or VS Code. An alternative trigger helps only if it reaches a different presentation path in the receiver; transport and receipt are not evidence of that path.

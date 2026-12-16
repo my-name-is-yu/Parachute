@@ -185,3 +185,37 @@ These interventions separate signals from causes. A notification alone did not m
 The broker thresholds and routes were unchanged. CotEditor's earlier focus notification did not recur in these two runs; the manufactured control shows a notification by itself is insufficient to break input. The user account's enabled sources listed ABC but not Kotoeri, so no input source was enabled or switched. Real IME continuity and the destination of the Safari missing presses remain unverified. Raw traces: `.work/continuity-final.jsonl` and `.work/continuity-final/*.{fixture,stream}`.
 
 The same frozen broker moved a synthetic image window in previously untouched Preview twice with exact WindowServer readback and no observed activation, focus change, or AX focus notification. In the typing arm 70/70 presses committed to the original editor; in the mark arm the synthetic composition stayed marked. Literal drag refused before dispatch in both arms with the first-mouse, key-policy and receiver-state reason. This is a result-only geometry route, not verification of native drag. Raw traces: `.work/preview-holdout.jsonl` and `.work/preview-holdout/*.{fixture,stream}`.
+
+## Cross-app capture and predictive holdouts
+
+The background owned receiver exposed an `AXShowMenu` context action and an ordinary `NSPopUpButton`. A separate AppKit editor stayed frontmost. Listen-only CG taps at HID, session, and annotated session saw **70/70 tagged keyDowns at each stage in all three arms**. Stages 1/2 carried the original human PID for the missing serials; stage 3 carried the background receiver PID. The receiver then dequeued those exact serials in `NSEventTrackingRunLoopMode` (not ordinary `NSApplication.sendEvent`), and the menu's highlight callback read matching tagged current events. Original commits resumed after menu close.
+
+| Arm | Original commits | Missing serials dequeued in target tracking | Matching menu callback serials | Foreground changed / human key resignations |
+|---|---:|---:|---:|---|
+| Idle | 70/70 | 0 | 0 | No / 0 |
+| Context menu | 35/70 | 35/35 | 25 | No / 1 |
+| Popup button | 36/70 | 34/34 | 25 | No / 1 |
+
+This establishes cross-app menu capture in the owned reproducer. A fresh Safari run with the same AXShowMenu action committed **13/70** characters. All **57/57** noncommitting serials were addressed to the foreground fixture at HID/session and to Safari's PID at annotated session; the original editor stayed frontmost. This measures the redirected process on the replay, not Safari's internal handler or a retroactive trace of the original 58. The underlying WindowServer/Carbon implementation was not instrumented. The no-menu control delivered all keys, and the panel comparison below disproves the blanket claim that all modal interactions grab the foreground keyboard. Safari traces: `.work/capture-safari*`.
+
+Predicted before dispatch and scored only when the effect was independently observed:
+
+| Previously untested app | Route and prediction | Observed |
+|---|---|---|
+| Calculator | Window geometry, no routing mutation required; continuous typing | Exact AXPosition readback; 70/70 |
+| Script Editor | Window geometry, no routing mutation required; continuous typing | Exact AXPosition readback; 70/70 |
+| Script Editor | Direct File → Open…; target-local dialog, no cross-app capture predicted | New on-screen Open panel; 70/70, no foreground change or human key resignation |
+
+Accuracy: **3/3 scorable trials across 2 apps**. All three predicted continuity; these trials do not estimate sensitivity to interference on unknown apps. An initial Print… request was refused before dispatch and excluded. The positive capture cases were owned fixtures. No real Japanese composition or visual operation effects were checked. Evidence: `.work/capture-owned*` and `.work/capture-holdout-open*`.
+
+## Inactive presentation follow-up
+
+| Receiver and trigger | New on-screen normal window | Foreground editor commits | Result |
+|---|---:|---:|---|
+| Chrome, Apple Events `make new window` (permission preflight 0) | 1 | 17/70 | Chrome took foreground; 53 sends gated |
+| Chrome, NSWorkspace open URL, `activates=false` | 0 | 12/70 | Chrome took foreground; 58 sends gated |
+| Chrome, `open -g` local URL | 0 | 12/70 | Chrome took foreground; 58 sends gated |
+| VS Code, NSWorkspace open file, `activates=false` | 0 | 70/70 | No foreground change |
+| VS Code, `open -g` local file | 0 | 70/70 | No foreground change |
+
+Both Chrome launcher arms showed the unique page title in an existing window; neither VS Code arm showed a matching document title. IDs were measured after the typing interval, not a census of off-screen windows. No Dock or Services trigger was run. Evidence: `.work/capture-presentation-final*`.

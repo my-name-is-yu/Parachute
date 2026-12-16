@@ -25,17 +25,20 @@ def fixture(path, mode):
             proc.wait(timeout=5)
 
 
-def run(output, journal, arm, mode, target, operation, args):
+def run(output, journal, arm, mode, target, operation, args, *, tap=False, invoke=None):
     prefix = output / f"{arm}-{mode}"
     fixture_log, stream_log = prefix.with_suffix(".fixture"), prefix.with_suffix(".stream")
     with fixture(fixture_log, mode) as (human, ready), stream_log.open("w") as trace:
         stream = subprocess.Popen([WORK / "fixture", "continuity-stream", str(ready["pid"]),
-                                   str(ready["human"]), mode], stdout=trace, stderr=trace)
+                                   str(ready["human"]), mode, *(["tap"] if tap else [])],
+                                  stdout=trace, stderr=trace)
         try:
             assert wait_for(lambda: any(r["event"] == "frontmost" for r in read_log(stream_log)), 3)
             time.sleep(0.24)
             start = time.clock_gettime(time.CLOCK_UPTIME_RAW)
-            if operation:
+            if invoke:
+                result = invoke()
+            elif operation:
                 result = engine(journal, target, operation, id=str(uuid.uuid4()), **args)
             elif arm == "idle":
                 result = None

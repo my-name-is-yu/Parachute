@@ -135,6 +135,7 @@ final class ProbeApplication: NSApplication {
     static var activeProbe: Int?
 
     override func sendEvent(_ event: NSEvent) {
+        traceStreamKey("app-send", event)
         if let arm = Self.activeProbe,
            [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown, .keyUp].contains(event.type) {
             let point = event.locationInWindow
@@ -154,6 +155,7 @@ final class ProbeApplication: NSApplication {
     override func nextEvent(matching mask: NSEvent.EventTypeMask, until expiration: Date?,
                             inMode mode: RunLoop.Mode, dequeue: Bool) -> NSEvent? {
         let event = super.nextEvent(matching: mask, until: expiration, inMode: mode, dequeue: dequeue)
+        if dequeue, let event { traceStreamKey("app-dequeue", event, mode: mode.rawValue) }
         if Self.activeProbe == 7 && mode == .eventTracking {
             emit("application-tracking", ["kind": event?.type.rawValue ?? 0, "mask": mask.rawValue,
                                           "dequeue": dequeue])

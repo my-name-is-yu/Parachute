@@ -39,7 +39,27 @@ final class MarkedEditor: NSTextView {
 }
 
 @MainActor
-final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate {
+func traceStreamKey(_ stage: String, _ event: NSEvent, mode: String? = nil) {
+    guard event.type == .keyDown, let data = event.cgEvent?.getIntegerValueField(.eventSourceUserData),
+          data >> 16 == MarkedEditor.streamTag else { return }
+    emit(stage, ["serial": data & 0xffff, "pid": getpid(), "window": event.windowNumber,
+                 "mode": mode ?? ""])
+}
+
+final class ContextProbeButton: NSButton {
+    override func accessibilityPerformShowMenu() -> Bool {
+        guard let menu else { return false }
+        emit("context-action")
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            menu.popUp(positioning: nil, at: CGPoint(x: bounds.midX, y: bounds.midY), in: self)
+        }
+        return true
+    }
+}
+
+@MainActor
+final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate, NSMenuDelegate {
     var human: NSWindow?
     var target: NSWindow?
     var editor: MarkedEditor?
@@ -48,8 +68,10 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
     var canvases: [TrackingView] = []
     var count = 0
     var timer: Timer?
+    weak var trackedMenu: NSMenu?
     let swiftUI = CommandLine.arguments.contains("swiftui")
     let continuityProbe = CommandLine.arguments.contains("continuity-probe")
+    let menuProbe = CommandLine.arguments.contains("menu-probe")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let human = NSWindow(contentRect: CGRect(x: 60, y: 100, width: 450, height: 250),
@@ -69,7 +91,10 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         target.title = "Universal Control Target"
         target.delegate = self
         self.target = target
-        if swiftUI {
+        if menuProbe {
+            target.title = "Universal Control Menu Target"
+            installMenus(in: target.contentView!)
+        } else if swiftUI {
             target.contentView = NSHostingView(rootView: SwiftControls())
         } else if continuityProbe {
             let alternate = MarkedEditor(frame: target.contentView!.bounds)
@@ -153,6 +178,45 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+    }
+
+    func installMenus(in view: NSView) {
+        let context = ContextProbeButton(title: "Tracking Context", target: nil, action: nil)
+        context.frame = CGRect(x: 24, y: 174, width: 160, height: 30)
+        context.menu = NSMenu()
+        let popup = NSPopUpButton(frame: CGRect(x: 24, y: 125, width: 160, height: 30), pullsDown: false)
+        popup.setAccessibilityIdentifier("Tracking Popup")
+        for menu in [context.menu, popup.menu].compactMap({ $0 }) {
+            menu.delegate = self
+            for char in "abcdefghijklmnopqrstuvwxyz" {
+                menu.addItem(withTitle: "\(char) Item", action: #selector(menuSelected), keyEquivalent: "").target = self
+            }
+        }
+        view.addSubview(context)
+        view.addSubview(popup)
+    }
+
+    @objc func menuSelected() { emit("menu-selected") }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        emit("menu-open", ["pid": getpid(), "active": NSApp.isActive])
+        trackedMenu = menu
+        let timer = Timer(timeInterval: 0.65, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.trackedMenu?.cancelTracking() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .eventTracking)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        trackedMenu = nil
+        emit("menu-close", ["pid": getpid()])
+    }
+
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        guard let item else { return }
+        emit("menu-highlight", ["title": item.title])
+        if let event = NSApp.currentEvent { traceStreamKey("menu-current", event) }
     }
 
     func installAppKit(in view: NSView) {
@@ -312,7 +376,7 @@ struct SwiftControls: View {
 
 @MainActor
 func continuityStream(_ args: [String]) {
-    guard args.count == 3, let pid = pid_t(args[0]), let window = CGWindowID(args[1]),
+    guard (3...4).contains(args.count), let pid = pid_t(args[0]), let window = CGWindowID(args[1]),
           ["mark", "type"].contains(args[2]),
           NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
           let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, 0) as? [[String: Any]],
@@ -341,6 +405,28 @@ func continuityStream(_ args: [String]) {
         emit("ax-subscription", ["name": name, "status": result.rawValue])
     }
     CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(observer), .defaultMode)
+    var taps: [CFMachPort] = []
+    if args.last == "tap" {
+        for location in [CGEventTapLocation.cghidEventTap, .cgSessionEventTap, .cgAnnotatedSessionEventTap] {
+            let tap = CGEvent.tapCreate(tap: location, place: .headInsertEventTap, options: .listenOnly,
+                                        eventsOfInterest: 1 << CGEventType.keyDown.rawValue, callback: { _, type, event, info in
+                let tag = event.getIntegerValueField(.eventSourceUserData)
+                if type == .keyDown, tag >> 16 == MarkedEditor.streamTag {
+                    MainActor.assumeIsolated {
+                        emit("tap-key", ["serial": tag & 0xffff, "stage": Int(bitPattern: info),
+                                         "target": event.getIntegerValueField(.eventTargetUnixProcessID)])
+                    }
+                }
+                return Unmanaged.passUnretained(event)
+            }, userInfo: UnsafeMutableRawPointer(bitPattern: Int(location.rawValue) + 1))
+            emit("tap-install", ["stage": location.rawValue + 1, "available": tap != nil])
+            if let tap, let runSource = CFMachPortCreateRunLoopSource(nil, tap, 0) {
+                taps.append(tap)
+                CFRunLoopAddSource(CFRunLoopGetCurrent(), runSource, .defaultMode)
+            }
+        }
+    }
+    defer { for tap in taps { CFMachPortInvalidate(tap) } }
     var previous: pid_t?
     let alphabet = Array("abcdefghijklmnopqrstuvwxyz".utf16)
     for serial in 1...140 {

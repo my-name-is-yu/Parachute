@@ -36,3 +36,17 @@ Choose the exact result first. Resolve window-local operations against the targe
 Foreground PID, AppKit key-window and first-responder identities, effective input destination, and the composition client/transaction are separate observations. An AX notification is evidence that merits investigation, not evidence that a character or composition was lost. Conversely, an unchanged frontmost PID, retained mark, or unchanged original window's first responder does not establish that the input route still chooses that window. A local `resignKey()` flag transition is not necessarily a change to the routing owner.
 
 The experimentally testable rule is to preserve the **effective ingress and destination** of every human input through the AI operation, and preserve the active composition transaction independently. Check exact, ordered commits (or the appropriate result for non-text input) and independently observe composition lifetime; keep the notification and role-transition alarms rather than relaxing the policy. Operations that install another responder, make another window the effective key receiver, or start an input-capturing modal interaction can violate that rule even without a foreground PID change. An observer can detect or bound such a violation during dispatch, not promise before dispatch that an unknown app will never take that path. The smallest plausible intervention is to use an operation path that does not write the human's ingress, routing, or composition state in the first place. See [foreground continuity trials](COMPATIBILITY.md#foreground-continuity-trials).
+
+### Predict interference by the scope of the routing change
+
+Classify the receiver path before dispatch, not its outer AX/Apple Events verb. Ask whether it can change any of the four routing domains used by concurrent foreground input:
+
+| Receiver path | Frontmost app | Key window | First responder | Cross-app capture | Typing prediction |
+|---|---|---|---|---|---|
+| Writable window geometry, no presentation action | Not required | Not required | Not required | Not required | Continuous if the setter remains geometry-only |
+| Key-window / focused-editor retarget | Not required | May change | May change | Not required | Interrupts if it changes the effective foreground destination |
+| Context menu / popup shown with cross-app tracking | Not required | May change | Not required | Yes | Interrupts while tracking owns the foreground input stream |
+| Separate modal panel confined to target app | Not required | May change in target | May change in target | Not required | Continuous in another app if confinement holds |
+| Normal new-window presentation | May change | May change | May change | Not required | Interrupts if the receiver activates or takes the foreground destination |
+
+These are conditional predictions, not permission to dispatch. A receiver can perform side effects not required by the operation. An opaque `AXPress` callback with unknown presentation or tracking scope is **unknown**, not geometry- or panel-only. Modal in one receiver is not the same as a cross-app input grab. The minimum intervention is to avoid the affected shared domain (e.g. write geometry instead of entering drag tracking, select a value without opening a popup, or require an actual inactive-show path). Keep the existing refusal and interference criteria; a green typing sample does not prove IME continuity.
