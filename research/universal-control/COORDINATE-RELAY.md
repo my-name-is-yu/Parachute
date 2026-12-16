@@ -21,6 +21,16 @@ python3 coordinate_relay_trials.py Krita relay-test overlap .work/relay-ab --rev
 
 `--ink` uses ffmpeg to read grayscale pixels from a fixed canvas crop, tests for dark ink within 3 points of each waypoint, and is not a general semantic verifier. `--reveal-strip 0` (default) covers all of B. `--tablet-point` changes only the mouse event's subtype to tablet-point. It does not emulate a native pen, proximity, or device state.
 
+## Occlusion and capture follow-up
+
+Krita bundles Qt 5.15.7. The bundled source-compatible Cocoa code was inspected from Qt's v5.15.7-lts-lgpl source. QCocoaWindow::windowDidChangeOcclusionState reads NSWindow.occlusionState & NSWindowOcclusionStateVisible; visible windows request display, while an occluded window calls handleExposeEvent(QRegion()). handleExposeEvent then records an empty exposed region and sends Qt's expose event. QNSView::drawRect: passes non-empty regions to the same function, and QNSView::viewDidHide passes an empty region. This is a paint/expose gate, not proof that mouse dispatch is rejected. The bundled Qt mouse source separately installs NSTrackingActiveInActiveApp | NSTrackingMouseEnteredAndExited | NSTrackingMouseMoved and converts the event point through screenMousePoint:; its source does not make occlusion a mouse admission condition.
+
+The owned NSWindow witness reported raw occlusion 8194 (which includes the visible bit) when frontmost and key. The witness measures itself, not B. Krita's own Qt diagnostic records the **visible bit**, not the whole raw value. In the logged virtual full-cover run, B's main Qt window reported occluded and an empty expose region before Qt logged both press/move/release sequences; after cover removal the window reported visible again. A physical full-cover run had no ink after uncover; the virtual full-cover result below differed. In the physical 25 pt arm the ink progressed from 3,652 → 7,150 → 12,632 dark pixels at the held, first-release and final snapshots. No priming did not rescue physical full cover; focus alone was sufficient in the tested edge arm.
+
+For capture, ScreenCaptureKit samples were instrumented with SCFrameStatus. In the full arm, SCK delivered no complete sample during the 13-event interval, while legacy CGWindowListCreateImage produced 19 captures during that same interval. In the 1 pt and 25 pt edge arms, legacy capture produced 19 and 18 interval captures respectively. The SCK callback's sampled statuses were not present in the event interval because its timestamps were outside the first/last post range; this is a measurement limitation, not evidence that every SCK sample was suspended. The legacy images changed progressively in edge arms (waypoint counts reached 9), but stayed identical in full cover. This separates “SCK did not deliver a complete frame during the measured window” from “the app did not repaint”: the legacy oracle saw repaint only in visible-edge conditions.
+
+The physical 1 pt and 25 pt geometry trials both drew with A's alpha and level unchanged. Widths below 1 pt and other Spaces were not tested independently. The relay's focus/key priming is selectable (`--prime=none|focus|both`). The exposed-region hover-only arm showed Krita's brush outline in a post-hover snapshot (`.work/occ-hover-park/b-after.png`); it was not a live SCK frame. Capture settings of 1/15/60 Hz were exercised across different arms, not as a matched rate sweep.
+
 ## Results on macOS 26.6.2 (25G83)
 
 | Krita arm | B hover | B ink at held pause → first release → final | Live SCK frames |
@@ -40,3 +50,49 @@ Blender was on the default Box Select tool, not the Move gizmo used in earlier Z
 In Tiled, the initial No Open Files and off-canvas arms did not test rectangle selection. On the disposable `relay-tiled-control.tmx` blank map with Rectangular Select (`R`), a 25 pt exposed edge, and corrected canvas coordinates, ordinary mouse posting made a visible selection from a blank baseline with a stationary real pointer. The tablet-point arm ended in the same pixels, but started after the mouse arm with an existing selection, so this does not independently demonstrate tablet-point admission from blank. The parked real pointer was well away from the synthetic down, consistent with the previously measured threshold already being satisfied without a warp. There is no matched HID equivalence check for these particular paths and no receiver getter was instrumented.
 
 Evidence under `.work/`: `relay-strip-25{,-b-solo}/` (check `b-held.png`, `b-first-up.png`, `b-after.png`, `after-desktop.png`, and `relay.jsonl`); `relay-float-{a-solo,b-solo,overlap,blender-mouse,blender-tablet}/`; `relay-krita-pen-overlap/`; `relay-tiled-canvas-{mouse,tablet}/`. The `frame-*.png` series is the live stream; the `b-*.png` series is the separate single-window snapshot oracle.
+
+## Virtual-display follow-up
+
+Holdout prediction before dispatch: with Blender 5.3.1's default Box Select over the 3D viewport, fully uncovered on a virtual display, the private sequence should change the held marquee in the viewport and the legacy preview, even if the real pointer remains over A on the physical display. That predicts a rendered in-progress UI effect, not selected objects or native-equivalent Move gizmo behavior.
+
+The VM main display was 1600×1200 at 1×. Following ①'s native placement approach, the existing `VirtualDisplay.mm` helper created two 1280×720 displays, both at 1×. After enumeration settled, their origins were (−2560, 0) and (−1280, 0). The relay logged each display's measured intersection with B. A was an independent physical window, so moving A could not uncover B on the physical display. A separate opaque floating window, not A, covered B on the virtual side. All four matched virtual arms used a fresh white 900×650 Krita document, a 40 px black brush, a 1066×650 pt target, and the same gesture. An earlier batch was confounded by a pending autosave dialog (brush outline only); the matched batch was run with that dialog dismissed. Geometry describes the operation after placement, not first-frame privacy or continuity during AX resize/move.
+
+| Placement | Input and app result | Capture during first-to-last B post | First observed stall / proxy result |
+| --- | --- | --- | --- |
+| Physical: 25 pt edge | 13 posts; 3/5 → 5/5 → 9/9 waypoint hits | 0 complete SCK, 18 legacy in instrumented arm | SCK delivery; the default SCK proxy stayed stale |
+| Virtual: 0 px, full cover | 13 posts; no visible ink until reveal; 12,328 dark pixels and 9/9 waypoints after cover removal | 0 complete SCK, 19 legacy; canvas stayed blank during the operation | No updated canvas surface during cover, before proxy display. Qt press/move/up proved in a separate logged repeat; the document did retain the two strokes. |
+| Virtual: 1 px exposed on one display | 13 posts; 3/5 → 5/5 → 8/9, final 10,533 dark pixels | 0 complete SCK, 20 legacy | SCK delivery; legacy proxy showed interior ink during the held pause |
+| Virtual: 1 px on second virtual display | 13 posts; same ink counts and waypoint hits as the single-display edge | 0 complete SCK, 20 legacy | Same held ink update on legacy proxy; no added benefit from crossing the boundary |
+| Virtual: fully uncovered | 13 posts; same ink counts and waypoint hits as both 1 px arms | 0 complete SCK, 20 legacy | SCK delivery; legacy proxy showed interior ink during the held pause |
+
+For the 1 px same-display arm, B at x=−1190 was 1066 pt wide and its cover was 1065 pt wide. For the boundary arm, B began at x=−2345; the 1065 pt cover ended at x=−1280, leaving exactly 1 pt × 650 pt of B on the next virtual display. At backing scale 1 these widths are 1 physical backing pixel on the **virtual** framebuffer, not on the physical monitor. The covered pixels in the interior updated in both cases. 0 vs 1 px discriminates visibility in this configuration, not a general subpixel threshold, and 1 px with vs without a boundary does not reproduce a boundary-specific effect. The press logs and the after-uncover ink rule out wholesale input rejection in the logged virtual case. Qt's empty expose region is upstream of the missing live surface; whether Krita, Qt, or compositor presentation withheld individual intermediate draws was not instrumented. The physical zero-ink-after-uncover result cannot be generalized to virtual placement.
+
+As a disproof of “SCK stalled because Krita stopped drawing,” the uncovered and 1 px arms had changing legacy pixels and visible proxy ink without a single complete SCK sample in the same interval. This does not distinguish SCK capture filtering from upstream scheduling on this OS. Legacy capture is polling (`CGWindowListCreateImage`, nominally every 150 ms), not a guaranteed video stream. The minimally demonstrated addition is a dedicated virtual display with controlled nonzero visibility and a fresh-pixel fallback feeding the proxy. Fully covered operation still lacks live feedback; 1 px did not recover SCK. No app edits, cursor borrowing, shared input-state writes, browser automation APIs, or product integration were used.
+
+### Adaptive proxy run and holdout
+
+The `--adaptive` arm reproduces ②'s **pixel-gated second request**, not its browser fixture: a randomized first-stroke endpoint leaves a newly drawn mark in stock Krita. The first request producer chooses the endpoint; the decision routine gets only the proxy screenshot and surface dimensions, locating the mark's rightmost dark pixels. It cannot select from the blank baseline and does not use B's screenshot or the requested endpoint to pick the second path. The stand-in is not a separate process, and Krita does not generate the target independently as ②'s fixture did. In the matched uncovered run it inferred x=415 from the first positive post-release proxy screenshot (5 pt from the actual x=420 request) and drew a second stroke beneath it. The preview showed both marks. A received its held moves, up, subsequent hover and next down/up; all B posts observed A's shared left bit held, and A got `abcd`. Across the four matched placement arms A's 15 post-setup mouse receipts matched exactly in phase, coordinate and held bit. These are guarded HID-equivalent fixture receipts, not a physical mouse or Japanese IME test.
+
+Blender changed a visible held Box Select marquee on the virtual display and later removed it; legacy samples and the final proxy also changed (16 interval snapshots, no complete SCK sample). The held marquee was checked in B's snapshot, not a held proxy screenshot in this trial. There is no claim that a different object was selected or that the earlier Move gizmo query dependency was fixed.
+
+### Reproduce only on the disposable VM
+
+Build the relay as above and the existing display helper:
+
+```sh
+clang++ -fobjc-arc -framework AppKit -framework CoreGraphics \
+  ../concurrent-window-control/VirtualDisplay.mm -o .work/virtual-display
+.work/virtual-display --persistent
+```
+
+Keep the helper alive. Use a second instance only for the boundary arm; recheck both origins after it connects. For each arm open a fresh blank PPM (dismiss any autosave prompt), confirm brush and canvas, find the unique PID and window number in `.work/control --windows`, and place B before A starts. Example coordinates are for this VM; check the actual WindowServer rectangle after the move:
+
+```sh
+.work/coordinate-relay --place "$pid" "$wid" -1190 48 1066 650
+python3 coordinate_relay_trials.py Krita "$title" overlap .work/virtual-edge \
+  --placement covered --reveal-strip 1 --legacy-preview --ink
+```
+
+Use a different blank file and output directory per trial. Omit `--reveal-strip 1` for 0 px; use `--placement uncovered` for no virtual cover; use x=−2345 for the boundary with both VM displays present; use `--placement uncovered --adaptive` (without `--ink`) for visual feedback. For the Blender holdout, use a disposable default scene, x=−1210, width 1110, height 650 and `--placement uncovered --legacy-preview`. Restore disposable windows before shutting down the display helpers. The placement command does not provide a product-safe handoff or first-frame concealment.
+
+Evidence: `.work/occ-virtual-clean-{open,zero,edge,boundary}/` (target, cover and monitor geometry in JSONL; `b-uncovered.png` and `proxy-held.png` distinguish retained ink from live presentation); `.work/occ-virtual-clean-adaptive/{proxy-before.png,proxy-feedback-0.png,proxy-after.png,adaptive.json}`; `.work/occ-krita-resource.log` (lines 466–498 for the logged full-cover repeat); `.work/occ-virtual-blender/{b-held.png,proxy-before.png,proxy-after.png}`.

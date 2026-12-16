@@ -61,8 +61,9 @@ private final class RelaySender {
             NSWorkspace.shared.frontmostApplication?.processIdentifier == front.processIdentifier
     }
 
-    func prime() async -> Bool {
-        for (kind, subtype, delay): (UInt8, UInt8, UInt64) in [(0x0D, 1, 120), (1, 0, 50)] {
+    func prime(_ mode: String) async -> Bool {
+        let records: [(UInt8, UInt8, UInt64)] = [(0x0D, 1, 120), (1, 0, 50)]
+        for (kind, subtype, delay) in records.prefix(mode == "none" ? 0 : mode == "focus" ? 1 : 2) {
             guard safe(), controlFocus(target.pid, window: target.windowID, kind: kind, subtype: subtype) else { return false }
             relayLog("relay-prime", ["kind": kind])
             try? await Task.sleep(nanoseconds: delay * 1_000_000)
@@ -111,17 +112,29 @@ private final class RelaySender {
         let delta = CGPoint(x: point.x.rounded() - old.x.rounded(), y: point.y.rounded() - old.y.rounded())
         let cursor = CGEvent(source: nil)?.location
         let shared = CGEventSource.buttonState(.combinedSessionState, button: .left)
+        let top = cursor.flatMap { point in
+            (CGWindowListCopyWindowInfo(.optionOnScreenOnly, 0) as? [[String: Any]])?.first { row in
+                guard let layer = row[kCGWindowLayer as String] as? Int,
+                      layer == 0 || layer == Int(NSWindow.Level.floating.rawValue),
+                      let bounds = row[kCGWindowBounds as String] as? NSDictionary,
+                      let rect = CGRect(dictionaryRepresentation: bounds) else { return false }
+                return rect.contains(point)
+            }
+        }
+        let overB = top?[kCGWindowNumber as String] as? CGWindowID == target.windowID
         controlCoordinate(event, pid: target.pid, window: target.windowID, location: point, delta: delta,
                           post: post, set: set, setLocation: locate, mouseSubtype: tabletPoint ? 1 : 0)
         previous = point
         relayLog("relay-post", ["kind": kind.rawValue, "x": point.x, "y": point.y,
-                                "sharedLeft": shared, "cursorX": cursor?.x ?? -1, "cursorY": cursor?.y ?? -1])
+                                "sharedLeft": shared, "cursorX": cursor?.x ?? -1, "cursorY": cursor?.y ?? -1,
+                                "pointerOverB": overB])
         return true
     }
 }
 
 @MainActor
 private final class RelayPanel: NSPanel {
+    var captureTimer: Timer?
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
@@ -166,12 +179,13 @@ private final class RelaySurface: NSView {
     override func mouseUp(with event: NSEvent) { accept("up", at: convert(event.locationInWindow, from: nil)) }
 }
 
-private final class RelayFrames: NSObject, SCStreamOutput {
+private final class RelayFrames: NSObject, SCStreamOutput, SCStreamDelegate {
     private let context = CIContext()
     private let output: URL
     private let update: @MainActor @Sendable (CGImage) -> Void
     private var sequence = 0
     private var last = -1.0
+    private var lastStatus: Int?
 
     init(output: URL, update: @escaping @MainActor @Sendable (CGImage) -> Void) {
         self.output = output
@@ -179,11 +193,17 @@ private final class RelayFrames: NSObject, SCStreamOutput {
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, let buffer = sample.imageBuffer,
-              let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
-                  as? [[SCStreamFrameInfo: Any]],
-              let status = attachments.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue else { return }
         let received = ProcessInfo.processInfo.systemUptime
+        guard type == .screen else { return }
+        let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
+            as? [[SCStreamFrameInfo: Any]]
+        let status = attachments?.first?[.status] as? Int ?? -1
+        if status != lastStatus || status == SCFrameStatus.complete.rawValue {
+            relayLog("relay-sample", ["status": status, "received": received,
+                                      "hasImage": sample.imageBuffer != nil])
+        }
+        lastStatus = status
+        guard status == SCFrameStatus.complete.rawValue, let buffer = sample.imageBuffer else { return }
         let source = CIImage(cvImageBuffer: buffer)
         guard let image = context.createCGImage(source, from: source.extent) else { return }
         let update = self.update
@@ -197,16 +217,54 @@ private final class RelayFrames: NSObject, SCStreamOutput {
         CGImageDestinationAddImage(destination, image, nil)
         if CGImageDestinationFinalize(destination) { relayLog("relay-frame", ["file": name, "received": received]) }
     }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        relayLog("relay-stream-error", ["reason": String(describing: error)])
+    }
+}
+
+@MainActor
+private func legacyCapture(_ wid: CGWindowID, output: URL,
+                           update: @escaping @MainActor @Sendable (CGImage) -> Void) -> Timer? {
+    typealias Capture = @convention(c) (CGRect, UInt32, CGWindowID, UInt32) -> Unmanaged<CGImage>?
+    guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else {
+        relayLog("legacy-unavailable")
+        return nil
+    }
+    let capture = unsafeBitCast(symbol, to: Capture.self)
+    return Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { _ in
+        let received = ProcessInfo.processInfo.systemUptime
+        guard let image = capture(.null, CGWindowListOption.optionIncludingWindow.rawValue, wid,
+                                  CGWindowImageOption.boundsIgnoreFraming.rawValue)?.takeRetainedValue() else {
+            relayLog("legacy-empty", ["received": received])
+            return
+        }
+        MainActor.assumeIsolated { update(image) }
+        let name = String(format: "legacy-%.6f.png", received)
+        guard let destination = CGImageDestinationCreateWithURL(output.appendingPathComponent(name) as CFURL,
+                                                               "public.png" as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(destination, image, nil)
+        if CGImageDestinationFinalize(destination) {
+            relayLog("legacy-frame", ["file": name, "received": received, "width": image.width, "height": image.height])
+        }
+    }
 }
 
 @main
 struct CoordinateRelay {
     @MainActor
     static func run(_ args: [String]) async {
-        guard args.count == 3 || (args.count == 4 && args.last == "--tablet-point"),
+        let flags = Set(args.dropFirst(3))
+        let rates = flags.filter { $0.hasPrefix("--fps=") }
+        let modes = flags.filter { $0.hasPrefix("--prime=") }
+        let rate = rates.first.flatMap { Int32($0.dropFirst(6)) } ?? 15
+        let mode = modes.first.map { String($0.dropFirst(8)) } ?? "both"
+        guard args.count >= 3, rates.count <= 1, modes.count <= 1, [1, 15, 60].contains(rate),
+              ["none", "focus", "both"].contains(mode),
+              flags.subtracting(rates).subtracting(modes).isSubset(of: ["--tablet-point", "--legacy-capture", "--legacy-preview"]),
               let pid = pid_t(args[0]), let wid = CGWindowID(args[1]),
               CGPreflightScreenCaptureAccess(),
-              let sender = RelaySender(target: Target(pid: pid, windowID: wid), tabletPoint: args.count == 4),
+              let sender = RelaySender(target: Target(pid: pid, windowID: wid), tabletPoint: flags.contains("--tablet-point")),
               let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false),
               let window = content.windows.first(where: { $0.windowID == wid && $0.owningApplication?.processID == pid })
         else { relayLog("relay-refused", ["reason": "target, foreground, or capture unavailable"]); exit(1) }
@@ -223,12 +281,15 @@ struct CoordinateRelay {
         let config = SCStreamConfiguration()
         config.width = Int(sender.bounds.width)
         config.height = Int(sender.bounds.height)
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 15)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: rate)
         config.showsCursor = false
         config.ignoreShadowsSingleWindow = true
         config.ignoreGlobalClipSingleWindow = true
-        let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: window), configuration: config, delegate: nil)
-        let frames = RelayFrames(output: URL(fileURLWithPath: args[2], isDirectory: true)) { surface.image = $0 }
+        let output = URL(fileURLWithPath: args[2], isDirectory: true)
+        let frames = RelayFrames(output: output) {
+            if !flags.contains("--legacy-preview") || surface.image == nil { surface.image = $0 }
+        }
+        let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: window), configuration: config, delegate: frames)
         do {
             try stream.addStreamOutput(frames, type: .screen, sampleHandlerQueue: DispatchQueue(label: "relay-frames"))
             try await stream.startCapture()
@@ -237,10 +298,25 @@ struct CoordinateRelay {
             exit(1)
         }
         panel.orderFrontRegardless()
-        guard await sender.prime() else { relayLog("relay-refused", ["reason": "priming failed"]); exit(1) }
+        guard await sender.prime(mode) else { relayLog("relay-refused", ["reason": "priming failed"]); exit(1) }
+        if flags.contains("--legacy-capture") || flags.contains("--legacy-preview") {
+            panel.captureTimer = legacyCapture(wid, output: output) {
+                if flags.contains("--legacy-preview") { surface.image = $0 }
+            }
+        }
         relayLog("relay-ready", ["width": size.width, "height": size.height, "targetWidth": sender.bounds.width,
                                  "targetHeight": sender.bounds.height, "window": panel.windowNumber,
-                                 "front": sender.front.processIdentifier])
+                                 "front": sender.front.processIdentifier, "fps": rate, "prime": mode,
+                                 "physicalIntersection": sender.bounds.intersects(CGDisplayBounds(CGMainDisplayID())),
+                                 "screens": NSScreen.screens.compactMap { screen -> [String: Any]? in
+                                     guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else { return nil }
+                                     let bounds = CGDisplayBounds(id)
+                                     let overlap = bounds.intersection(sender.bounds)
+                                     return ["id": id, "scale": screen.backingScaleFactor,
+                                             "x": bounds.minX, "y": bounds.minY, "width": bounds.width, "height": bounds.height,
+                                             "overlapWidth": overlap.isNull ? 0 : overlap.width,
+                                             "overlapHeight": overlap.isNull ? 0 : overlap.height]
+                                 }])
         DispatchQueue.global().async {
             while let line = readLine() {
                 guard let input = try? JSONDecoder().decode(RelayInput.self, from: Data(line.utf8)) else { continue }
@@ -248,6 +324,7 @@ struct CoordinateRelay {
             }
             DispatchQueue.main.async {
                 sender.end()
+                panel.captureTimer?.invalidate()
                 panel.orderOut(nil)
                 Task {
                     try? await stream.stopCapture()
@@ -262,6 +339,14 @@ struct CoordinateRelay {
         let app = NSApplication.shared
         if CommandLine.arguments.dropFirst().first == "--human" {
             runRelayHuman(Array(CommandLine.arguments.dropFirst(2)))
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "--occlusion-witness" {
+            runOcclusionWitness(Array(CommandLine.arguments.dropFirst(2)))
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "--place" {
+            runRelayPlacement(Array(CommandLine.arguments.dropFirst(2)))
             return
         }
         app.setActivationPolicy(.accessory)

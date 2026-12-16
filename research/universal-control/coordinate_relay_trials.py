@@ -1,6 +1,7 @@
 import argparse
 import json
 from pathlib import Path
+import secrets
 import subprocess
 import time
 
@@ -56,6 +57,18 @@ def ink(path):
     return {"dark_pixels": sum(value < 64 for value in raw), "waypoints": hits}
 
 
+def proxy_target(path, proxy):
+    width, height = round(proxy["width"]), round(proxy["height"])
+    raw = subprocess.check_output(["ffmpeg", "-loglevel", "error", "-i", path,
+                                   "-vf", f"crop={width}:{height}:0:ih-{height},format=gray",
+                                   "-f", "rawvideo", "-"])
+    sx, sy = width / proxy["targetWidth"], height / proxy["targetHeight"]
+    rightmost = [x for y in range(round(340 * sy), round(390 * sy))
+                 for x in range(round(330 * sx), round(510 * sx)) if raw[y * width + x] < 64]
+    if rightmost:
+        return round(max(rightmost) / sx - 14), 490
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("app")
@@ -65,7 +78,20 @@ def main():
     parser.add_argument("--tablet-point", action="store_true")
     parser.add_argument("--ink", action="store_true", help="score the prepared white Krita canvas with ffmpeg")
     parser.add_argument("--reveal-strip", type=int, default=0, help="leave this many right-edge points of B uncovered")
+    parser.add_argument("--fps", type=int, choices=[1, 15, 60], default=15)
+    parser.add_argument("--prime", choices=["none", "focus", "both"], default="both")
+    parser.add_argument("--legacy-capture", action="store_true")
+    parser.add_argument("--legacy-preview", action="store_true")
+    parser.add_argument("--hover-only", action="store_true", help="send two independent hovers with no A or B clicks")
+    parser.add_argument("--placement", choices=["uncovered", "covered"], help="put A on the physical display")
+    parser.add_argument("--adaptive", action="store_true", help="select B's second stroke from the proxy screenshot")
     cli = parser.parse_args()
+    if cli.adaptive and (cli.app != "Krita" or cli.mode != "overlap" or cli.hover_only):
+        parser.error("--adaptive requires a Krita overlap trial with strokes")
+    if cli.hover_only and cli.mode != "b-solo":
+        parser.error("--hover-only requires b-solo")
+    if cli.placement == "uncovered" and cli.reveal_strip:
+        parser.error("--reveal-strip with virtual placement requires --placement covered")
     output = cli.output.resolve()
     output.mkdir()
     targets = [row for row in windows() if row["kCGWindowOwnerName"] == cli.app
@@ -75,7 +101,7 @@ def main():
     target = targets[0]
     pid, wid = target["kCGWindowOwnerPID"], target["kCGWindowNumber"]
     box = target["kCGWindowBounds"]
-    expected_width = box["Width"] - cli.reveal_strip
+    expected_width = box["Width"] - abs(cli.reveal_strip)
     human_log, relay_log = output / "human.jsonl", output / "relay.jsonl"
     human = relay = None
     first, second = KRITA_FIRST, KRITA_SECOND
@@ -84,19 +110,34 @@ def main():
     elif cli.app == "Tiled":
         first, second = [(450, 270), (480, 290), (510, 315), (550, 350)], [(570, 310), (605, 365)]
     try:
-        human = start(["--human", pid, wid, box["Width"], box["Height"], cli.reveal_strip],
+        layout = [cli.placement] if cli.placement else []
+        human = start(["--human", pid, wid, box["Width"], box["Height"], cli.reveal_strip, *layout],
                       human_log, output / "human.err")
         a = ready(human, human_log, "human-ready")
-        if a["level"] <= target["kCGWindowLayer"] or (a["x"], a["y"], a["width"], a["height"]) != (
-            box["X"], box["Y"], expected_width, box["Height"]
-        ):
+        if not cli.placement and (a["level"] <= target["kCGWindowLayer"] or (a["x"], a["y"], a["width"], a["height"]) != (
+            box["X"] + max(-cli.reveal_strip, 0), box["Y"], expected_width, box["Height"]
+        )):
             raise RuntimeError("A did not cover the intended region of B")
-        print(json.dumps({"covered": wid, "cover": a["window"], "cover_level": a["level"], "mode": cli.mode,
+        if cli.placement == "covered":
+            cover = a["coverRow"]
+            if cover.get("kCGWindowLayer", -1) <= target["kCGWindowLayer"] or cover.get("kCGWindowBounds") != {
+                **box, "X": box["X"] + max(-cli.reveal_strip, 0), "Width": expected_width,
+            }:
+                raise RuntimeError("Virtual cover does not match the requested bounds/level")
+        print(json.dumps({"target": wid, "human": a["window"], "cover": a["cover"] if cli.placement else a["window"],
+                          "mode": cli.mode, "target_bounds": box, "placement": cli.placement,
                           "reveal_strip": cli.reveal_strip}), flush=True)
         if cli.mode != "a-solo":
             options = ["--tablet-point"] if cli.tablet_point else []
+            options.extend([f"--fps={cli.fps}", f"--prime={cli.prime}"])
+            if cli.legacy_capture:
+                options.append("--legacy-capture")
+            if cli.adaptive or cli.legacy_preview:
+                options.append("--legacy-preview")
             relay = start([pid, wid, output, *options], relay_log, output / "relay.err")
             b = ready(relay, relay_log, "relay-ready")
+            if cli.placement and b["physicalIntersection"]:
+                raise RuntimeError("B still intersects the physical display")
             ready(relay, relay_log, "relay-frame")
 
         def b_point(phase, point):
@@ -108,12 +149,30 @@ def main():
             if relay:
                 subprocess.run(["screencapture", "-x", "-o", f"-l{wid}", output / f"b-{label}.png"], check=True)
 
+        def preview_snapshot(path):
+            subprocess.run(["screencapture", "-x", "-o", f"-l{b['window']}", path], check=True)
+
         def a_point(phase, point):
             if cli.mode != "b-solo":
                 send(human, phase, point)
 
         subprocess.run(["screencapture", "-x", output / "covered-desktop.png"], check=True)
         snapshot("before")
+        if cli.adaptive or cli.legacy_preview:
+            preview_snapshot(output / "proxy-before.png")
+        if cli.adaptive:
+            before = output / "proxy-before.png"
+            if proxy_target(before, b) is not None:
+                raise RuntimeError("adaptive search region is not blank before stroke 1")
+            first = [(270, 325), (285, 360), (310, 343), (325, 365), (secrets.choice([365, 420, 475]), 365)]
+        if cli.hover_only:
+            b_point("hover", (275, 355))
+            time.sleep(.3)
+            snapshot("hover")
+            b_point("hover", (300, 470))
+            time.sleep(.3)
+            snapshot("after")
+            return
         a_point("hover", (85, 155))
         time.sleep(.18)
         a_point("down", (85, 155))
@@ -128,10 +187,27 @@ def main():
             time.sleep(.22 if index != 1 else .55)
             if index == 1:
                 snapshot("held")
+                if cli.adaptive or cli.legacy_preview:
+                    preview_snapshot(output / "proxy-held.png")
                 a_point("text", (0, 0))
         b_point("up", first[-1])
         time.sleep(.30)
         snapshot("first-up")
+        if cli.adaptive:
+            for index in range(8):
+                frame = output / f"proxy-feedback-{index}.png"
+                preview_snapshot(frame)
+                selected = proxy_target(frame, b)
+                if selected is not None:
+                    break
+                time.sleep(.1)
+            if selected is None:
+                raise RuntimeError("no first-stroke mark appeared in proxy pixels")
+            second = [selected, (selected[0] + 22, 510), (selected[0] + 45, 485), (selected[0] + 65, 510)]
+            (output / "adaptive.json").write_text(json.dumps({
+                "frame": frame.name, "selected": selected,
+                "observed_error": abs(selected[0] - first[-1][0]), "second": second,
+            }) + "\n")
         b_point("hover", second[0])
         time.sleep(.18)
         b_point("down", second[0])
@@ -150,22 +226,35 @@ def main():
         a_point("up", (320, 300))
         time.sleep(.3)
         snapshot("after")
+        if cli.adaptive or cli.legacy_preview:
+            preview_snapshot(output / "proxy-after.png")
         subprocess.run(["screencapture", "-x", output / "after-desktop.png"], check=True)
+        stop(human)
+        human = None
+        time.sleep(.5)
+        snapshot("uncovered")
     finally:
         try:
             stop(relay)
         finally:
             stop(human)
-    snapshot("uncovered")
     a_rows = rows(human_log)
     b_rows = rows(relay_log) if relay_log.exists() else []
+    posts = [row for row in b_rows if row["event"] == "relay-post"]
+    def during(event):
+        return [row for row in b_rows if row["event"] == event and posts
+                and posts[0]["time"] <= row["received"] <= posts[-1]["time"]]
+
     print(json.dumps({
         "a_sent": [row["phase"] for row in a_rows if row["event"] == "human-post"],
         "a_received": [row["phase"] for row in a_rows if row["event"] == "human-receipt"],
         "a_text": "".join(row["characters"] for row in a_rows if row["event"] == "human-text"),
-        "b_events": [row["kind"] for row in b_rows if row["event"] == "relay-post"],
+        "b_events": [row["kind"] for row in posts],
         "b_shared_down": sum(row.get("sharedLeft", False) for row in b_rows),
         "b_frames": sum(row["event"] == "relay-frame" for row in b_rows),
+        "b_frames_during": len(during("relay-frame")),
+        "b_sck_complete_during": sum(row["status"] == 0 for row in during("relay-sample")),
+        "b_legacy_during": len(during("legacy-frame")),
         "ink": {p.stem: ink(p) for p in sorted(output.glob("b-*.png"))} if cli.ink else None,
         "refused": [row for row in a_rows + b_rows if "refused" in row["event"]],
     }))

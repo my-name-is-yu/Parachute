@@ -1,7 +1,57 @@
 import AppKit
 
+@MainActor
+func runRelayPlacement(_ args: [String]) {
+    guard args.count == 6, let pid = pid_t(args[0]), let wid = CGWindowID(args[1]),
+          let x = Double(args[2]), let y = Double(args[3]), let width = Double(args[4]), let height = Double(args[5]),
+          [x, y, width, height].allSatisfy(\.isFinite), width > 0, height > 0,
+          AXIsProcessTrusted(),
+          let window = uniqueWindow(Target(pid: pid, windowID: wid), in: AXUIElementCreateApplication(pid))
+    else { exit(64) }
+    var origin = CGPoint(x: x, y: y)
+    var size = CGSize(width: width, height: height)
+    guard let position = AXValueCreate(.cgPoint, &origin), let dimensions = AXValueCreate(.cgSize, &size) else { exit(64) }
+    let resized = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, dimensions)
+    let moved = AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, position)
+    relayLog("placement", ["resize": resized.rawValue, "move": moved.rawValue])
+    if moved != .success || resized != .success { exit(1) }
+}
+
 private final class RelayHumanWindow: NSWindow {
     override var canBecomeKey: Bool { true }
+}
+
+@MainActor
+func runOcclusionWitness(_ args: [String]) {
+    guard args.count == 2, let pid = pid_t(args[0]), let wid = CGWindowID(args[1]),
+          let target = windowBounds(Target(pid: pid, windowID: wid)), let display = NSScreen.main?.frame
+    else { exit(64) }
+    let box = NSRect(x: target.minX, y: display.maxY - target.maxY, width: target.width, height: target.height)
+    let window = RelayHumanWindow(contentRect: box, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.title = "Occlusion witness"
+    window.backgroundColor = .systemPurple
+    let observer = NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification,
+                                                           object: window, queue: .main) { _ in
+        MainActor.assumeIsolated {
+            relayLog("witness-occlusion", ["raw": window.occlusionState.rawValue, "active": NSApp.isActive,
+                                           "key": window.isKeyWindow])
+        }
+    }
+    defer { NotificationCenter.default.removeObserver(observer) }
+    NSApp.setActivationPolicy(.regular)
+    window.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+    Timer.scheduledTimer(withTimeInterval: .init(0.15), repeats: false) { _ in
+        MainActor.assumeIsolated {
+            relayLog("witness-ready", ["pid": getpid(), "window": window.windowNumber,
+                                       "raw": window.occlusionState.rawValue])
+        }
+    }
+    DispatchQueue.global().async {
+        while readLine() != nil {}
+        DispatchQueue.main.async { NSApp.terminate(nil) }
+    }
+    NSApp.run()
 }
 
 @MainActor
@@ -60,12 +110,17 @@ private final class RelayHumanView: NSView {
 
 @MainActor
 func runRelayHuman(_ args: [String]) {
-    guard args.count == 5, let pid = pid_t(args[0]), let wid = CGWindowID(args[1]),
+    let placement = args.last ?? ""
+    let split = args.count == 6
+    guard args.count == 5 || (split && ["uncovered", "covered"].contains(placement)),
+          let pid = pid_t(args[0]), let wid = CGWindowID(args[1]),
           let window = windowBounds(Target(pid: pid, windowID: wid)),
           let width = Double(args[2]), let height = Double(args[3]), width >= window.width, height >= window.height,
-          let strip = Double(args[4]), strip >= 0, strip <= width / 4,
+          let strip = Double(args[4]), abs(strip) <= width / 4,
           let display = NSScreen.main?.frame, CGPreflightPostEventAccess() else { exit(64) }
-    let box = NSRect(x: window.minX, y: display.maxY - window.minY - height, width: width - strip, height: height)
+    let coverBox = NSRect(x: window.minX + max(-strip, 0), y: display.maxY - window.minY - height,
+                          width: width - abs(strip), height: height)
+    let box = split ? NSRect(x: 36, y: display.maxY - 540, width: 540, height: 460) : coverBox
     let owned = RelayHumanWindow(contentRect: box, styleMask: [.borderless], backing: .buffered, defer: false)
     owned.title = "Owned concurrent canvas"
     owned.level = .floating
@@ -78,6 +133,12 @@ func runRelayHuman(_ args: [String]) {
     owned.makeKeyAndOrderFront(nil)
     owned.makeFirstResponder(view)
     NSApp.activate(ignoringOtherApps: true)
+    let cover: NSWindow? = placement == "covered"
+        ? NSWindow(contentRect: coverBox, styleMask: [.borderless], backing: .buffered, defer: false) : nil
+    cover?.backgroundColor = .black
+    cover?.level = .floating
+    cover?.ignoresMouseEvents = true
+    cover?.orderFrontRegardless()
     let handle: @MainActor @Sendable (RelayInput) -> Void = { input in
         guard let source = CGEventSource(stateID: .hidSystemState),
               NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid(),
@@ -125,7 +186,11 @@ func runRelayHuman(_ args: [String]) {
     }
     Timer.scheduledTimer(withTimeInterval: 0.1, repeats: false) { _ in
         MainActor.assumeIsolated {
-            relayLog("human-ready", ["pid": getpid(), "window": owned.windowNumber, "level": owned.level.rawValue, "x": box.minX,
+            let coverRow = (CGWindowListCopyWindowInfo(.optionOnScreenOnly, 0) as? [[String: Any]])?.first {
+                $0[kCGWindowNumber as String] as? Int == cover?.windowNumber
+            }
+            relayLog("human-ready", ["pid": getpid(), "window": owned.windowNumber, "level": owned.level.rawValue,
+                                     "cover": cover?.windowNumber ?? 0, "coverRow": coverRow ?? [:], "x": box.minX,
                                      "y": display.maxY - box.maxY, "width": box.width, "height": box.height])
         }
     }
@@ -143,5 +208,5 @@ func runRelayHuman(_ args: [String]) {
             NSApp.terminate(nil)
         }
     }
-    withExtendedLifetime(owned) { NSApp.run() }
+    withExtendedLifetime((owned, cover)) { NSApp.run() }
 }
