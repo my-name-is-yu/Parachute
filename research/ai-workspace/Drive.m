@@ -174,19 +174,24 @@ int main(int argc, const char **argv) {
         BOOL sameMouse=[op hasPrefix:@"same-"] && argc==10 &&
             [@[@"Parachute Lab B",@"Parachute Route B",@"Parachute IME B"] containsObject:@(argv[6])];
         BOOL fixture = argc == 10 && [@"Parachute Takeover B" isEqual:@(argv[6])];
+        NSString *focusVariant = mode == 7 && fixture && [op isEqual:@"same-focus-probe"] ? @(argv[9]) : @"";
+        BOOL focusProbe = focusVariant.length > 0;
+        BOOL sameDrag = mode == 7 && fixture && [op isEqual:@"same-window-drag"];
         BOOL sameText = fixture && [op isEqual:@"same-window-unicode"] && (mode == 1 || mode == 2);
-        BOOL sameScroll = mode == 7 && fixture && [op isEqual:@"same-window-scroll"];
+        BOOL sameScroll = mode == 7 && argc == 10 && [op isEqual:@"same-window-scroll"] &&
+            [@[@"Parachute Takeover B", @"Parachute IME B", @"Parachute Relay B"] containsObject:@(argv[6])];
         BOOL sameClick = mode == 7 && argc == 9 && [@"Parachute Takeover B" isEqual:@(argv[6])] &&
             [op isEqual:@"same-window-click"];
         BOOL directDrag = fixture && mode == 8 &&
             [@[@"drag-record",@"drag-record-hid",@"drag-record-session",@"drag-record-tag"] containsObject:op];
         NSString *recordVariant = directDrag ? op : @"";
-        BOOL compareDragFields = (fixture && [op isEqual:@"drag-fields"] && mode == 7) || directDrag;
+        BOOL compareDragFields = (fixture && [op isEqual:@"drag-fields"] && mode == 7) || directDrag || sameDrag;
         if (sameText) op = @"unicode";
         if (sameScroll) op = @"scroll";
         if (sameClick) op = @"click";
+        if (focusProbe) op = @"click";
         if (compareDragFields) op = @"drag";
-        if (mode < 0 || (mode > 7 && !directDrag) || pid < 2 || front < 2 || (mode == 0 || routeProbe || sameMouse || sameText || sameClick || sameScroll ? pid != front : pid == front) ||
+        if (mode < 0 || (mode > 7 && !directDrag) || pid < 2 || front < 2 || (mode == 0 || routeProbe || sameMouse || sameText || sameClick || sameScroll || focusProbe || sameDrag ? pid != front : pid == front) ||
             (human && mode != 0 && argc != 9)) return 2;
         if ([op isEqual:@"route-probe"] && (!routeProbe || mode>3)) return 2;
         NSString *variant = (sameMouse || (routeProbe && argc==10)) ? @(argv[9]) : @"";
@@ -207,6 +212,16 @@ int main(int argc, const char **argv) {
         CGPoint pointer = Pointer();
         void *sky = mode >= 2 ? Sky() : NULL;
         if (mode >= 2 && !sky) return 5;
+        CGWindowID focusWindow = wid;
+        BOOL focusOnly = [focusVariant isEqual:@"record-only"];
+        BOOL omitFocus = [focusVariant isEqual:@"no-record"] || [focusVariant isEqual:@"command-no-record"];
+        BOOL commandClick = [focusVariant isEqual:@"command"] || [focusVariant isEqual:@"command-no-record"];
+        if (focusProbe && !focusOnly && !omitFocus && !commandClick && ![focusVariant isEqual:@"record"]) {
+            char tail;
+            if (sscanf(argv[9],"alternate:%u%c",&focusWindow,&tail) != 1 || focusWindow == wid ||
+                (CGRectIsNull(Target(pid,focusWindow,@"Parachute Takeover A")) &&
+                 CGRectIsNull(Target(pid,focusWindow,@"Parachute Takeover B")))) return 2;
+        }
         if ([op isEqual:@"key-order"] && mode==7) {
             uint32_t (*connection)(void)=dlsym(sky,"CGSMainConnectionID");
             int (*order)(uint32_t,uint32_t,int,uint32_t)=dlsym(sky,"SLSOrderWindow");
@@ -294,8 +309,8 @@ int main(int argc, const char **argv) {
         }
         BOOL left = [op isEqual:@"click"] || [op isEqual:@"drag"] || (argc >= 9 && [op isEqual:@"field"]);
         BOOL prime = (mode == 4 || mode == 6) && left;
-        if ((mode == 4 || mode == 5 || mode == 7) && (left || (argc >= 9 && count && !human))) {
-            focusStatus = Focus(sky, pid, wid, mode==7);
+        if (!omitFocus && (mode == 4 || mode == 5 || mode == 7) && (left || (argc >= 9 && count && !human))) {
+            focusStatus = Focus(sky, pid, focusWindow, mode==7);
             usleep(50000);
         }
         int64_t group = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) % 1000000000;
@@ -303,8 +318,8 @@ int main(int argc, const char **argv) {
         NSUInteger steps = count ? count * 2 : [op isEqual:@"double"] ? 5 : [op isEqual:@"drag"] ? 5 :
                            [op isEqual:@"scroll"] && !phasedWheel ? 2 : 3;
         int status = 0;
-        for (NSUInteger i = 0; i < steps; i++) {
-            if (compareDragFields && !i) continue;
+        for (NSUInteger i = 0; !focusOnly && i < steps; i++) {
+            if ((compareDragFields || focusProbe) && !i) continue;
             if (sameMouse && i==0 && !phasedWheel && ![@[@"move",@"hover",@"enter-tablet"] containsObject:variant]) continue;
             if (Front() != front || !CGRectEqualToRect(Target(pid, wid, title), box)) { status = 3; break; }
             CGEventRef e;
@@ -338,6 +353,7 @@ int main(int argc, const char **argv) {
                 if ([op isEqual:@"drag"] && i > 1) type = i == 4 ? kCGEventLeftMouseUp : kCGEventLeftMouseDragged;
                 e = CGEventCreateMouseEvent(source, type, global, right ? kCGMouseButtonRight : kCGMouseButtonLeft);
                 CGEventSetIntegerValueField(e, kCGMouseEventClickState, [op isEqual:@"double"] && i >= 3 ? 2 : 1);
+                if (commandClick) CGEventSetFlags(e, CGEventGetFlags(e) | kCGEventFlagMaskCommand);
             }
             if (!e) { status = 4; break; }
             if ([variant isEqual:@"tablet"] || ([variant isEqual:@"enter-tablet"] && i>0))

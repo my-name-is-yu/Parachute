@@ -133,3 +133,32 @@ A fresh Chrome and B supplied the missing controls. Counting only trials with ve
 | SLPS focus record + SkyLight Canvas click | **0/2** Canvas clicks; **2/2** took B key appearance and AX input focus and ended A's composition early, with no front PID change. The two counted attempts used different B windows. |
 
 The fresh window logged one active key-appearance request, matching its Canvas focus change. These results do not make a statement about future Chrome-created windows or prove the source of the intermittent IME setup; the warm-up and verified retry are a fixture procedure, not a product prerequisite. ABC was restored.
+
+## Same-PID non-AX click: Command prevents the observed key transfer
+
+Each route used two fresh, parked Chrome B windows, a frontmost A with verified marked `か`, and the same Canvas point. The click variants posted only down/up; the only command-modifier change was `kCGEventFlagMaskCommand` on those two events. No physical Command key was pressed. See the [timestamped results and WindowServer records](evidence/proxy-focus-drag.jsonl).
+
+| SkyLight probe | B Canvas events | A and B focus |
+|---|---|---|
+| B's two SLPS focus records, no mouse events | None, **2/2** | A retained its recipient and committed on Return; no B active key-appearance request. |
+| Plain down/up, no SLPS record | No Canvas click, **2/2** | B requested active key appearance and took AX input focus; A blurred and ended composition early. |
+| Plain down/up, SLPS record pair targeting A or a different never-key B | No Canvas click, **2/2 each** | The clicked B requested active key appearance and took AX input focus; A blurred and ended composition early. |
+| Plain down/up, B's own SLPS record pair | No Canvas click, **2/2** | Same focus and IME interruption as without the record. |
+| ⌘ down/up, with or without B's SLPS record pair | Canvas down/up/click, all with `metaKey=true`, **2/2 each** | No observed B key-appearance request; A preserved its AX input recipient and committed `か` on Return. |
+
+No trial changed the sampled front PID or global pointer. The focus records alone were insufficient to cause the interruption; the plain click sequence without the records was sufficient. This isolates the click path, not the private AppKit selector or the exact down-vs-up boundary. The ⌘ route can reach the fixture without key transfer but is **not** an unmodified click: sites can interpret the modifier (notably ⌘-click on links). It is not a generic fallback for arbitrary controls.
+
+In Chromium 159, `NativeWidgetMacNSWindow::sendEvent:` handles a blocked hit on a parent with a child modal by explicitly making the child key; the normal nonmodal branch falls through to `[super sendEvent:event]`. `canBecomeKeyWindow` checks `_preventKeyWindow` and otherwise asks the host; `NativeWidgetMacNSWindowHost::GetCanWindowBecomeKey` delegates to `Widget::CanActivate`. `orderFrontKeepWindowKeyState` temporarily sets that prevention bit across a Space switch, not as a general mouse-event suppression policy. `RenderWidgetHostViewCocoa::acceptsFirstMouse:` explicitly accepts foreign-posted events when **the app is inactive**; that exception is not reached when the active app owns both A and B. Otherwise it uses `acceptsMouseEventsOption` (normally active-window only). These are eligibility and event-dispatch paths, not evidence that any particular private AppKit `_shouldMakeKey…` selector ran. The observed difference is consistent with AppKit's background-window Command-click convention; the closed-source decision was not traced.
+
+To repeat, load [the Canvas fixture](evidence/canvas-policies.js) after the local [takeover fixture](../concurrent-window-control/takeover-fixture.html). After parking a fresh B and verifying A's mark, run `.work/drive 7 same-focus-probe PID B_CGWID PID "Parachute Takeover B" X Y VARIANT`. Use the Canvas center as window-local `X Y`, and `record-only`, `no-record`, `record`, `alternate:CGWID`, `command`, or `command-no-record` as `VARIANT`. Record the front PID and AX focus before and after the action, and compare key appearance and page IME events between dispatch and the Return confirmation.
+
+## Canvas drag: down flag vs. held-button bit
+
+The [fixture](evidence/canvas-policies.js) records two independent draw policies over the same mouse events: paint when a left down has been received without its up, and paint when the move has `buttons & 1`. Counted trials used A with verified marked `か` and a virtual-display B. The shadow route used `drag-fields`; its same-PID equivalent is `same-window-drag`. Both use mode 7 and the same 100×10 pt delta.
+
+| B | Down-flag policy | Held-button policy | Focus and IME |
+|---|---|---|---|
+| Shadow Chrome, separate PID, parked | **2/2** drew, two move samples each | **0/2** drew; both moves had `buttons=0` | Front PID, sampled A AX input and cursor unchanged; A committed on Return. |
+| Same-PID fresh B | **0/2**, no Canvas down or moves | **0/2**, no moves | B requested active key appearance and took AX input **2/2**; A blurred and committed before Return despite unchanged front PID. |
+
+The shadow route can serve canvases whose handlers recognize a drag from down/up and accept these coordinates; it does not serve handlers that require the browser's held-button bit. This compares two policies, not their prevalence in production sites. A Command-modified drag was not part of this comparison.
