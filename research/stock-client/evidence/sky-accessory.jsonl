@@ -1,0 +1,4 @@
+{"accessory":true,"active":false,"editing":false,"event":"start","key":false,"marked":false,"ms":46,"os":"Version 27.0.1 (Build 26A434)","screens":1,"space":true,"target":"panel","uptimeMs":3881786325,"visible":false}
+{"active":false,"editing":false,"event":"frame","key":false,"marked":false,"ms":48,"space":true,"target":"mirror","tiles":["Sun","Moon","Rain","Star"],"visible":false}
+{"active":false,"editing":false,"event":"ready","key":false,"marked":false,"ms":49,"space":true,"target":"","visible":false}
+{"active":false,"editing":false,"event":"NSWindowDidChangeOcclusionStateNotification","key":false,"marked":false,"ms":114,"space":true,"target":"","visible":true}

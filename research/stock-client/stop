@@ -1,0 +1,11 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+for client in "$@"; do
+    case "$client" in Sky|Codex|Control|Panel) ;; *) exit 2;; esac
+    name="Pine$client"
+    for pid in $(pgrep -x "$name" || true); do
+        path="$PWD/.work/$name.app/Contents/MacOS/$name"
+        if [[ "$(ps -p "$pid" -o comm=)" == "$path" ]]; then kill -TERM "$pid"; fi
+    done
+done

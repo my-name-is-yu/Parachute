@@ -1,0 +1,23 @@
+{"active":false,"editing":false,"event":"start","key":false,"marked":false,"ms":84,"os":"Version 27.0.1 (Build 26A434)","screens":1,"space":true,"target":"window","visible":false}
+{"active":false,"editing":false,"event":"frame","key":false,"marked":false,"ms":88,"space":true,"target":"mirror","tiles":["Moon","Rain","Sun","Star"],"visible":false}
+{"active":false,"editing":true,"event":"ready","key":false,"marked":false,"ms":240,"space":true,"target":"","visible":false}
+{"active":false,"editing":true,"event":"NSWindowDidChangeOcclusionStateNotification","key":false,"marked":false,"ms":350,"space":true,"target":"","visible":true}
+{"active":false,"editing":true,"event":"NSWindowDidChangeOcclusionStateNotification","key":false,"marked":false,"ms":21790,"space":true,"target":"","visible":false}
+{"active":false,"editing":true,"event":"axLabel","key":false,"marked":false,"ms":29691,"space":true,"target":"Echo","visible":false}
+{"active":false,"editing":true,"event":"axLabel","key":false,"marked":false,"ms":29703,"space":true,"target":"Echo","visible":false}
+{"active":false,"editing":true,"event":"axLabel","key":false,"marked":false,"ms":34756,"space":true,"target":"Echo","visible":false}
+{"active":false,"editing":true,"event":"NSWindowDidChangeOcclusionStateNotification","key":false,"marked":false,"ms":35112,"space":true,"target":"","visible":true}
+{"active":false,"editing":true,"event":"axLabel","key":false,"marked":false,"ms":40987,"space":true,"target":"Echo","visible":true}
+{"active":false,"editing":true,"event":"down","key":false,"marked":false,"ms":41478,"near":false,"space":true,"target":"mirror","visible":true,"x":72,"y":206}
+{"active":false,"editing":true,"event":"hit","key":false,"marked":false,"ms":41478,"space":true,"target":"Moon","visible":true}
+{"active":false,"editing":true,"event":"frame","key":false,"marked":false,"ms":41479,"space":true,"target":"mirror","tiles":["Rain","Sun","Star","Moon"],"visible":true}
+{"active":false,"editing":true,"event":"up","key":false,"marked":false,"ms":41530,"near":false,"space":true,"target":"mirror","visible":true,"x":72,"y":206}
+{"active":false,"editing":true,"event":"axLabel","key":false,"marked":false,"ms":41827,"space":true,"target":"Echo","visible":true}
+{"active":false,"editing":true,"event":"axLabel","key":false,"marked":false,"ms":41851,"space":true,"target":"Echo","visible":true}
+{"active":false,"editing":true,"event":"axLabel","key":false,"marked":false,"ms":50346,"space":true,"target":"Echo","visible":true}
+{"active":false,"editing":true,"event":"down","key":false,"marked":false,"ms":50418,"near":false,"space":true,"target":"mirror","visible":true,"x":281,"y":204}
+{"active":false,"editing":true,"event":"hit","key":false,"marked":false,"ms":50418,"space":true,"target":"Star","visible":true}
+{"active":false,"editing":true,"event":"frame","key":false,"marked":false,"ms":50419,"space":true,"target":"mirror","tiles":["Rain","Sun","Star","Moon"],"visible":true}
+{"active":false,"editing":true,"event":"up","key":false,"marked":false,"ms":50471,"near":false,"space":true,"target":"mirror","visible":true,"x":281,"y":204}
+{"active":false,"editing":true,"event":"axLabel","key":false,"marked":false,"ms":50778,"space":true,"target":"Echo","visible":true}
+{"active":false,"editing":true,"event":"axLabel","key":false,"marked":false,"ms":50798,"space":true,"target":"Echo","visible":true}
