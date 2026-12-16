@@ -259,6 +259,33 @@ The submit, scroll, and navigation trials did not reach a usable action before t
 
 Evidence: `never-key-actions.log`, `never-key-windowserver.jsonl`, and the per-trial directories printed in the action log.
 
+#### Reboot follow-up: one reused virtual display
+
+After reboot, all Chrome trials reused one virtual display with separate Spaces enabled. A and the background-created, parked B shared a Chrome PID. The table separates B's WindowServer active-key appearance request from A's DOM blur and IME commit. An absent request is not a direct read of the app's internal key state.
+
+| Operation | Usable trials and effect | B active-key request | A blur | IME commit before Return |
+|---|---|---:|---:|---:|
+| AX click | 2/2 incremented B's counter | 0/2 | 0/2 | 0/2 |
+| AX value (typing) | 1/1 entered text in B (second usable trial across both batches) | 0/1 | 0/1 | 0/1 |
+| AX search submit | 2/2 submitted in B | 0/2 | 0/2 | 0/2 |
+| AX scroll | 2/2 scrolled B | 0/2 | 0/2 | 0/2 |
+| AX same-tab link | 2/2 navigated inside B without creating a tab | 0/2 | 0/2 | 0/2 |
+| AX `target=_blank` link | 1/1 opened a new tab in B and switched AX window focus to B | 1/1 | 1/1 | 1/1 |
+| AX File → New Tab | 1/1 opened a tab in **A**, not B | 0/1 | 1/1 | 1/1 |
+
+When A stayed focused with no blur, Return confirmed the previous marked `か`. The second attempts for typing, the `_blank` link, and File → New Tab had no marked text at setup and did not dispatch an action. The `_blank` result rules out treating tab creation inside B as inherently nonactivating; File → New Tab did not reach B.
+
+| Generic Chrome creation route | Effect | New window active-key request | A blur / IME commit before Return |
+|---|---|---|---|
+| AX File → New Window | Created a new window 2/2 | 2/2 | 2/2 each |
+| Dock AX → New Window | Created a new window 1/1; other attempt had no marked text | 1/1 | 1/1 each |
+| `open -na` with the running profile, or URL open | Each route opened a tab in A 2/2; no new window | N/A | 2/2 each per route |
+| AX Tab → Move Tab to New Window | AXPress reported success 2/2, but no tab moved and no window appeared. The application-wide menu did not establish B as the target. | N/A | 0/2 each; Return confirmed `か` |
+
+None of these Chrome routes yielded a never-key new window to test with the installed auto-parker. The Chrome batch completed without display reconfiguration timeouts, but `kCGSDisplayDidReconfigure2` timed out when the installed Parachute started for the Safari/TextEdit batch. Testing stopped before parking the Safari seed; neither installed app flow was measured. No product integration or package change was made.
+
+Evidence: `never-key-reuse-results.log`, `never-key-reuse-hzznmk8a/windowserver.jsonl`, and `never-key-installed-reuse-results.log`.
+
 ## Real-Mac reproduction (synthetic windows only)
 
 1. On macOS 14 or later, build and run using `make && open Parachute.app`. Open two windows of the same Chrome instance with disposable test pages: a text input for A and a changing clock plus a clickable marker for B. Keep B smaller than 1256 × 664 points.
