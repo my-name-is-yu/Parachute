@@ -30,6 +30,7 @@ enum Operation: String, Codable {
     case editText, retargetInactive, replaceDocumentText, renameFile
     case increment, decrement, scrollToVisible, pressMenuItem, drag, shortcut, newWindow
     case doubleClick, rightClick, hover, composeText, dragAndDrop, copy, paste, newTab, dialog
+    case scroll, moveWindow, resizeWindow, setControlValue
 
     var unservedState: StateRequirement? {
         switch self {
@@ -66,6 +67,14 @@ struct Request: Codable {
     var expect: Expectation? = nil
     var expectedText: String? = nil
     var filePath: String? = nil
+    var menuItem: String? = nil
+    var commandChar: String? = nil
+    var commandModifiers: Int? = nil
+    var value: Double? = nil
+    var axis: String? = nil
+    var step: Int? = nil
+    var x: Double? = nil
+    var y: Double? = nil
 }
 
 struct Node: Codable {
@@ -92,6 +101,7 @@ struct Result: Codable {
     var focusChanged: Bool? = nil
     var focusNotification: Bool? = nil
     var cursorChanged: Bool? = nil
+    var targetActivated: Bool? = nil
     var effectObserved: Bool? = nil
     var requiredReceiverState: [ReceiverState]? = nil
     var virtualizedReceiverAvailable: Bool? = nil
@@ -203,7 +213,30 @@ func descendants(_ window: AXUIElement) -> [AXUIElement]? {
     return elements
 }
 
+func elementAttribute(_ element: AXUIElement, _ name: String) -> AXUIElement? {
+    guard let value = read(element, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+}
+
+func menuCommand(_ root: AXUIElement, matching predicate: (AXUIElement) -> Bool) -> AXUIElement? {
+    guard let elements = descendants(root) else { return nil }
+    let matched = elements.filter { role($0) == "AXMenuItem" && predicate($0) }
+    guard matched.count == 1, let item = matched.first,
+          read(item, "AXEnabled") as? Bool == true, actions(item).contains("AXPress") else { return nil }
+    return item
+}
+
+func windowIDs(_ pid: pid_t) -> Set<CGWindowID> {
+    let rows = CGWindowListCopyWindowInfo(.optionAll, 0) as? [[String: Any]] ?? []
+    return Set(rows.compactMap { row in
+        guard row[kCGWindowOwnerPID as String] as? pid_t == pid,
+              row[kCGWindowLayer as String] as? Int == 0 else { return nil }
+        return row[kCGWindowNumber as String] as? CGWindowID
+    })
+}
+
 func resolve(_ selector: Selector, in window: AXUIElement, nodes: [AXUIElement],
+             hitAncestors: Bool = false, allowBoundsFallback: Bool = true,
              supports: (AXUIElement) -> Bool) -> AXUIElement? {
     guard selector.name != nil || selector.role != nil || selector.x != nil else { return nil }
     let point: CGPoint?
@@ -219,11 +252,27 @@ func resolve(_ selector: Selector, in window: AXUIElement, nodes: [AXUIElement],
     }
     if let point {
         guard position(window)?.contains(point) == true else { return nil }
-        var element: AXUIElement?
-        if AXUIElementCopyElementAtPosition(window, Float(point.x), Float(point.y), &element) == .success,
-           let element, nodes.contains(element), position(element)?.contains(point) == true, matches(element) {
-            return element
+        func hit(in root: AXUIElement) -> AXUIElement? {
+            var element: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &element) == .success else {
+                return nil
+            }
+            var visited = Set<AXUIElement>()
+            while let candidate = element, visited.count < 64, visited.insert(candidate).inserted,
+                  role(candidate) != "AXWindow", role(candidate) != "AXApplication" {
+                if nodes.contains(candidate), matches(candidate) { return candidate }
+                if !hitAncestors { return nil }
+                element = elementAttribute(candidate, "AXParent")
+            }
+            return nil
         }
+        if let element = hit(in: window) { return element }
+        if hitAncestors {
+            var pid: pid_t = 0
+            if AXUIElementGetPid(window, &pid) == .success,
+               let element = hit(in: AXUIElementCreateApplication(pid)) { return element }
+        }
+        if !allowBoundsFallback { return nil }
     }
     let candidates = nodes.filter { element in
         (point.map { position(element)?.contains($0) == true } ?? true) && matches(element)
@@ -266,14 +315,15 @@ func action(_ request: Request, for element: AXUIElement) -> Action? {
     guard read(element, "AXEnabled") as? Bool != false else { return nil }
     let name: String
     switch request.operation {
-    case .inspect, .replaceDocumentText, .renameFile, .drag, .shortcut, .newWindow,
-         .doubleClick, .rightClick, .hover, .composeText, .dragAndDrop, .copy, .paste, .newTab, .dialog: return nil
+    case .inspect, .replaceDocumentText, .renameFile, .drag, .shortcut, .newWindow, .pressMenuItem,
+         .doubleClick, .hover, .composeText, .dragAndDrop, .copy, .paste, .newTab, .dialog,
+         .scroll, .moveWindow, .resizeWindow, .setControlValue: return nil
     case .click:
-        guard ["AXButton", "AXCheckBox", "AXRadioButton", "AXSwitch"].contains(role(element)) else { return nil }
-        name = "AXPress"
-    case .pressMenuItem:
-        guard role(element) == "AXMenuItem" else { return nil }
-        name = "AXPress"
+        guard role(element) != "AXMenuItem",
+              let supported = ["AXPress", "AXPick", "AXConfirm", "AXShowMenu"].first(where: actions(element).contains)
+        else { return nil }
+        return .perform(supported)
+    case .rightClick: name = "AXShowMenu"
     case .retargetInactive:
         guard role(element) == "AXWindow", writable(element, "AXMain") else { return nil }
         return .set("AXMain", kCFBooleanTrue)
@@ -312,6 +362,73 @@ func action(_ request: Request, for element: AXUIElement) -> Action? {
 func inactiveApp(_ pid: pid_t) -> Bool {
     NSRunningApplication(processIdentifier: pid)?.isActive == false &&
         NSWorkspace.shared.frontmostApplication?.processIdentifier != pid
+}
+
+struct SemanticAction {
+    let element: AXUIElement
+    let route: Action
+    let verify: () -> Bool
+}
+
+func directMutation(_ request: Request, window: AXUIElement, nodes: [AXUIElement]) -> SemanticAction? {
+    switch request.operation {
+    case .moveWindow, .resizeWindow:
+        let move = request.operation == .moveWindow
+        let attribute = move ? "AXPosition" : "AXSize"
+        guard let x = request.x, let y = request.y, x.isFinite, y.isFinite,
+              move || (x > 0 && y > 0), writable(window, attribute) else { return nil }
+        let encoded: AXValue?
+        if move {
+            var point = CGPoint(x: x, y: y)
+            encoded = AXValueCreate(.cgPoint, &point)
+        } else {
+            var size = CGSize(width: x, height: y)
+            encoded = AXValueCreate(.cgSize, &size)
+        }
+        guard let encoded else { return nil }
+        return SemanticAction(element: window, route: .set(attribute, encoded)) {
+            guard let bounds = windowBounds(request.target) else { return false }
+            return move ? abs(bounds.minX - x) <= 1 && abs(bounds.minY - y) <= 1 :
+                abs(bounds.width - x) <= 1 && abs(bounds.height - y) <= 1
+        }
+    case .scroll, .setControlValue:
+        guard let selector = request.element else { return nil }
+        let element: AXUIElement
+        if request.operation == .scroll {
+            let axis = request.axis ?? "vertical"
+            guard ["vertical", "horizontal"].contains(axis),
+                  let area = resolve(selector, in: window, nodes: nodes, hitAncestors: true, allowBoundsFallback: false, supports: {
+                      role($0) == "AXScrollArea"
+                  }),
+                  let bar = elementAttribute(area, axis == "vertical" ? "AXVerticalScrollBar" : "AXHorizontalScrollBar"),
+                  nodes.contains(bar), role(bar) == "AXScrollBar" else { return nil }
+            element = bar
+        } else {
+            guard let control = resolve(selector, in: window, nodes: nodes, hitAncestors: true, supports: {
+                ["AXSlider", "AXSplitter"].contains(role($0))
+            }) else { return nil }
+            element = control
+        }
+        guard read(element, "AXEnabled") as? Bool != false,
+              let initial = read(element, "AXValue") as? Double else { return nil }
+        if request.operation == .scroll, let step = request.step, request.value == nil {
+            let name = step == 1 ? "AXIncrement" : "AXDecrement"
+            guard [-1, 1].contains(step), actions(element).contains(name) else { return nil }
+            return SemanticAction(element: element, route: .perform(name)) {
+                guard let current = read(element, "AXValue") as? Double else { return false }
+                return (current - initial) * Double(step) > 0
+            }
+        }
+        guard request.step == nil, let value = request.value, value.isFinite,
+              writable(element, "AXValue") else { return nil }
+        let minimum = read(element, "AXMinValue") as? Double ?? (request.operation == .scroll ? 0 : .infinity)
+        let maximum = read(element, "AXMaxValue") as? Double ?? (request.operation == .scroll ? 1 : -.infinity)
+        guard (value >= minimum && value <= maximum) else { return nil }
+        return SemanticAction(element: element, route: .set("AXValue", NSNumber(value: value))) {
+            (read(element, "AXValue") as? Double).map { abs($0 - value) < 0.005 } == true
+        }
+    default: return nil
+    }
 }
 
 func literal(_ value: String) -> String {
@@ -479,10 +596,18 @@ func run(_ request: Request, journal: URL) -> Result {
         })
     }
     guard let id = request.id else { return refuse("mutation requires an id") }
-    switch request.operation.unservedState {
+    let appMenu = [.pressMenuItem, .newWindow, .shortcut].contains(request.operation)
+    let direct = [.scroll, .setControlValue, .moveWindow, .resizeWindow].contains(request.operation)
+    let contextMenu = request.operation == .rightClick
+    func refuseState(_ states: [ReceiverState], _ reason: String) -> Result {
+        Result(outcome: .refused, reason: reason, requiredReceiverState: states, virtualizedReceiverAvailable: false)
+    }
+    switch appMenu || contextMenu ? nil : request.operation.unservedState {
     case let .virtualized(states):
-        return Result(outcome: .refused, reason: "no eligible verified virtualized-state receiver",
-                      requiredReceiverState: states, virtualizedReceiverAvailable: false)
+        let reason = request.operation == .drag
+            ? "no verified first-mouse, key-policy, or virtualized drag receiver"
+            : "no eligible verified virtualized-state receiver"
+        return refuseState(states, reason)
     case .unverifiedEquivalent:
         return refuse("no verified window-scoped equivalent")
     case nil: break
@@ -490,7 +615,44 @@ func run(_ request: Request, journal: URL) -> Result {
     let control: AXUIElement
     let route: Action
     var rename: FileRename?
-    if request.operation == .retargetInactive {
+    var semantic: SemanticAction?
+    var menuPredicate: ((AXUIElement) -> Bool)?
+    let initiallyInactive = inactiveApp(request.target.pid)
+    if appMenu {
+        guard initiallyInactive else { return refuse("application menu command requires an inactive target") }
+        let predicate: (AXUIElement) -> Bool
+        if request.operation == .shortcut {
+            guard let char = request.commandChar, char.count == 1,
+                  let modifiers = request.commandModifiers, (0...15).contains(modifiers) else {
+                return refuse("shortcut requires an exact AX command character and modifier mask")
+            }
+            predicate = {
+                (read($0, "AXMenuItemCmdChar") as? String)?.uppercased() == char.uppercased() &&
+                    read($0, "AXMenuItemCmdModifiers") as? Int == modifiers
+            }
+        } else {
+            guard let title = request.menuItem ?? request.element?.name, !title.isEmpty else {
+                return refuse("application menu command requires an exact item title")
+            }
+            predicate = { read($0, "AXTitle") as? String == title }
+        }
+        menuPredicate = predicate
+        guard let bar = elementAttribute(app, "AXMenuBar"), let item = menuCommand(bar, matching: predicate) else {
+            if request.operation == .shortcut {
+                return refuseState([.modifiers, .keyWindow, .responder], "no unique enabled AX shortcut command or verified key receiver")
+            }
+            return refuse("no unique enabled pressable application menu item")
+        }
+        control = item
+        route = .perform("AXPress")
+    } else if direct {
+        guard let selected = directMutation(request, window: window, nodes: nodes) else {
+            return refuse("missing or ambiguous semantic scroll, geometry, or numeric value capability")
+        }
+        semantic = selected
+        control = selected.element
+        route = selected.route
+    } else if request.operation == .retargetInactive {
         guard inactiveApp(request.target.pid) else { return refuse("retarget requires an inactive application") }
         guard let selected = action(request, for: window) else { return refuse("window does not expose writable AXMain") }
         control = window
@@ -513,8 +675,16 @@ func run(_ request: Request, journal: URL) -> Result {
             control = selected
             route = adapter
         } else {
-            guard let selected = resolve(selector, in: window, nodes: nodes, supports: { action(request, for: $0) != nil }),
-                  let resolved = action(request, for: selected) else { return refuse("missing capability or ambiguous element") }
+            guard let selected = resolve(selector, in: window, nodes: nodes,
+                                         hitAncestors: request.operation == .click || contextMenu,
+                                         allowBoundsFallback: !contextMenu,
+                                         supports: { action(request, for: $0) != nil }),
+                  let resolved = action(request, for: selected) else {
+                if contextMenu {
+                    return refuseState([.pointer, .buttons, .keyWindow, .tracking], "no scoped AXShowMenu or verified pointer receiver")
+                }
+                return refuse("missing capability or ambiguous element")
+            }
             control = selected
             route = resolved
         }
@@ -548,11 +718,18 @@ func run(_ request: Request, journal: URL) -> Result {
     } else if let rename {
         textPrecondition = rename.before
         verifier = rename.after
+    } else if let semantic {
+        verifier = semantic.verify
+    } else if request.operation == .newWindow {
+        let before = windowIDs(request.target.pid)
+        verifier = { !windowIDs(request.target.pid).subtracting(before).isEmpty }
     } else if let expect = request.expect {
         guard let node = resolve(expect.element, in: window, nodes: nodes, supports: { textValue($0) != nil }) else {
             return refuse("missing or ambiguous expected-state probe")
         }
         verifier = { textValue(node) == expect.value }
+    } else if contextMenu, request.menuItem == nil {
+        verifier = { elementAttribute(control, "AXShownMenuUIElement").map { role($0) == "AXMenu" } == true }
     } else if request.operation == .replaceText, let text = request.text {
         verifier = { (read(control, "AXValue") as? String) == text }
     } else if request.operation == .selectText, let selection = request.selection {
@@ -576,27 +753,55 @@ func run(_ request: Request, journal: URL) -> Result {
     }
     guard focus.matches(Focus.capture()) else { return refuse("human focus changed before dispatch; id consumed") }
     guard textPrecondition?() != false else { return refuse("text or selection changed before dispatch; id consumed") }
+    if let menuPredicate {
+        guard inactiveApp(request.target.pid), let bar = elementAttribute(app, "AXMenuBar"),
+              let item = menuCommand(bar, matching: menuPredicate), CFEqual(item, control) else {
+            return refuse("application menu command or inactivity changed before dispatch; id consumed")
+        }
+    }
+    if contextMenu, !inactiveApp(request.target.pid) {
+        return refuse("context menu experiment requires an inactive target; id consumed")
+    }
     if request.operation == .retargetInactive, !inactiveApp(request.target.pid) {
         return refuse("target became active before dispatch; id consumed")
     }
     let status = route.send(to: control)
+    var routeName = route.name
+    var detail: String?
     var focusChanged = false
     var cursorChanged = false
     var observed = false
     var targetActivated = false
-    let deadline = ProcessInfo.processInfo.systemUptime + 0.35
-    repeat {
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.015))
-        if !focus.matches(Focus.capture()) { focusChanged = true }
-        if CGEvent(source: nil)?.location != cursor { cursorChanged = true }
-        if verifier?() == true { observed = true }
-        if request.operation == .retargetInactive, !inactiveApp(request.target.pid) { targetActivated = true }
-    } while ProcessInfo.processInfo.systemUptime < deadline
+    func observe(verifyEffect: Bool = true) {
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.35
+        repeat {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.015))
+            if !focus.matches(Focus.capture()) { focusChanged = true }
+            if CGEvent(source: nil)?.location != cursor { cursorChanged = true }
+            if verifyEffect, verifier?() == true { observed = true }
+            if initiallyInactive, !inactiveApp(request.target.pid) { targetActivated = true }
+        } while ProcessInfo.processInfo.systemUptime < deadline
+    }
+    observe(verifyEffect: !contextMenu || request.menuItem == nil)
+    if contextMenu, let title = request.menuItem {
+        if !focusChanged && !watch.changed && !cursorChanged && !targetActivated,
+           status == 0, let menu = elementAttribute(control, "AXShownMenuUIElement"), role(menu) == "AXMenu",
+           let item = menuCommand(menu, matching: { read($0, "AXTitle") as? String == title }),
+           focus.matches(Focus.capture()), !watch.changed, (!initiallyInactive || inactiveApp(request.target.pid)) {
+            routeName += "+AXPress"
+            let press = Action.perform("AXPress").send(to: item)
+            detail = "menu item AXPress status \(press)"
+            observe()
+        } else {
+            detail = "context item not sent: no anchored shown menu or continuity gate failed"
+        }
+    }
     let outcome: Outcome = (focusChanged || watch.changed || cursorChanged || targetActivated) ? .interference : observed ? .observed : .unknown
-    return Result(outcome: outcome, reason: targetActivated ? "target became active during retarget" : nil,
-                  route: route.name, status: status,
+    return Result(outcome: outcome, reason: targetActivated ? "target became active during dispatch" : detail,
+                  route: routeName, status: status,
                   frontPID: focus.pid, focusChanged: focusChanged, focusNotification: watch.changed,
-                  cursorChanged: cursorChanged, effectObserved: verifier == nil ? nil : observed)
+                  cursorChanged: cursorChanged, targetActivated: initiallyInactive ? targetActivated : nil,
+                  effectObserved: verifier == nil ? nil : observed)
 }
 
 @main

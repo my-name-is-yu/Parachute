@@ -137,3 +137,29 @@ The broker and fixed eight-operation list were unchanged between the two trials.
 | New window | Refused; no verified window-scoped equivalent | Same |
 
 These are two native editors, not coverage of arbitrary frameworks. Exact readback verifies only the requested semantic result, not native keyboard, gesture or clipboard behavior. Evidence: `.work/state-coteditor{,.jsonl}`, `.work/state-textmate-approved{,.jsonl}`, and first-open screenshot `.work/state-textmate-startup.png`.
+
+### Generic AX routes
+
+The same frozen broker (`99cd6932787d0f1f00c30cf83a27be92d2d02df1b3d1de7d93f84bbeb6798504`) ran 15 requests per app on synthetic documents or a local page. VS Code 1.151.0 was newly installed via Homebrew; its normal first-open gate and `code --new-window` were setup only. The broker has no branches for any of these apps. The fixed selectors are probes, not an exhaustive inventory of everything each provider can do.
+
+**O** = observed effect with no broker interference; **I** = interference, even if the effect happened; **U** = unknown effect after dispatch; **R** = refused before dispatch. All dispatched actions returned AX status `0` except where stated; every dispatched ID replay returned `duplicate`.
+
+| Request | CotEditor | TextMate | VS Code (Electron) | Chrome | Safari |
+|---|---|---|---|---|---|
+| Click (Find for editors, Count for browsers) | R | R | R | R | I: Count DOM callback incremented to 1; focus notification |
+| Context item / separate ShowMenu probe | R / U | R / I (`-25204`) | R / R | I (`-25204`) / R | I / U |
+| Scrollbar value | I: read back 0.65 | I: read back 0.65 | R | R | R |
+| Scrollbar step / editor into view | R / R | R / R | R / R | R / R | R / I: no viewport effect verified |
+| Literal drag | R | R | R | R | R |
+| Move / resize | I / I | I / O | I / I | I / I | I / I |
+| Find… menu / Cmd-F | R / R | R / R | R / R | R / R | R / R |
+| Cmd-N menu mapping | R | R | I: activated; no independent effect oracle for the shortcut | I: activated; no independent effect oracle for the shortcut | U: no independent effect oracle; stayed inactive |
+| New Window by exact title | R | R | I: new window, target activated | I: new window, target activated | O: new window; stayed inactive, H 15/15 |
+| Replace / select | O / I | I / I | R / R | R / R | I / I |
+
+- Geometry and editor text/selection marked I all had successful effect readback. Both scrollbar writes changed provider-reported position but emitted a foreground AX focus notification. Neither needed a wheel or drag event. No cursor change was sampled.
+- Target activation and actual human focus changes were observed in the VS Code and Chrome Cmd-N and New Window arms: the human fixture logged both `resign-key` and `resign-active`. Safari's named New Window command produced a new WindowServer window with neither signal. All geometry and scrollbar dispatches stayed inactive and retained the human mark and responder in the fixture. TextMate resize was clean (H 11/11).
+- No context menu item was pressed. The broker did not get a qualifying anchored shown menu and uninterrupted AX signals. None of the five `AXShowMenu` dispatches activated the target. **All five nevertheless logged a foreground `resign-key`**: CotEditor and Safari ShowMenu-only arms (`0`, H 11/11 and 12/12); TextMate ShowMenu-only (`-25204`, H 48/48); Chrome and Safari context-item attempts (`-25204` and `0`, H 49/49 and 11/11). H counts marked samples, not continuous focus; here the event log disproves continuity even where the broker returned `unknown` with no AX focus notification.
+- Refusal reasons: click did not resolve a matching actionable element; context requests lacked a scoped `AXShowMenu` or verified pointer receiver; scrollbar requests lacked a unique area/bar or the requested writable range or step action; Into View lacked the action on the requested editor; literal drag lacked verified first-mouse, key-policy, and receiver-state evidence. Menu requests lacked a unique enabled `AXPress` item matching the title or shortcut metadata. Chrome and VS Code did not resolve the requested editable element/capability. No positive slider/splitter or scrollbar-step target was available in this matrix.
+
+Raw per-operation requests, return status, target activation, foreground samples, and DOM callbacks: `.work/semantic-{CotEditor,TextMate,Code,Google-Chrome,Safari}.jsonl`, with fixture event logs in matching directories. The measurements use synthetic marked text, not physical Japanese IME or visual confirmation.

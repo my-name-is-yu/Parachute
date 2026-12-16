@@ -16,6 +16,19 @@ const log = (event, data = {}) => {
   fetch('event', {method: 'POST', body: JSON.stringify({event, ...data})}).catch(() => {});
 };
 const keyProbe = new URLSearchParams(location.search).get('keyProbe');
+const semanticProbe = new URLSearchParams(location.search).get('semanticProbe');
+if (semanticProbe && /^[a-f0-9]+$/.test(semanticProbe)) {
+  document.title = `Universal Semantic ${semanticProbe}`;
+  document.querySelector('#count').innerHTML = '<span>Count</span>';
+  const area = document.createElement('div');
+  area.setAttribute('role', 'region');
+  area.setAttribute('aria-label', 'Scroll sample');
+  area.style = 'height: 72px; overflow: auto';
+  area.textContent = Array.from({length: 60}, (_, i) => `Line ${i}`).join('\n');
+  area.style.whiteSpace = 'pre';
+  area.addEventListener('scroll', () => log('model-scroll', {top: area.scrollTop}));
+  document.body.append(area);
+}
 if (keyProbe && /^[AB]-[a-f0-9]+$/.test(keyProbe)) {
   const [label, token] = keyProbe.split('-');
   document.title = `Universal Control Key ${label} ${token}`;
