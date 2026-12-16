@@ -7,14 +7,15 @@ import {runPressCleanup, runStopTrials} from "./stop_probe.mjs";
 
 const [portFile, fixture, pid, native, ...placement] = process.argv.slice(2);
 const destination = placement.slice(0, 4).map(Number);
-const [manual, relay, display, mode] = placement.slice(4);
+const [manual, relay, display, mode, workloadMode] = placement.slice(4);
+let human = workloadMode === "both" ? "typing" : workloadMode;
 const out = dirname(dirname(portFile));
 const [port, path] = readFileSync(portFile, "utf8").trim().split(/\r?\n/);
 const ws = new WebSocket(`ws://127.0.0.1:${port}${manual === "1" ? "/devtools/browser" : path}`);
 const pending = new Map();
 let sequence = 0;
 const log = (kind, fields = {}) => console.log(JSON.stringify({kind, t: Number(process.hrtime.bigint()), ...fields}));
-const deadline = setTimeout(() => process.exit(2), mode === "adaptive" ? 360_000 : 150_000);
+const deadline = setTimeout(() => process.exit(2), workloadMode === "both" ? 600_000 : mode === "adaptive" ? 360_000 : 150_000);
 ws.addEventListener("message", ({data}) => {
   const message = JSON.parse(data);
   if (message.method === "Target.detachedFromTarget") log("ws-detached", message.params);
@@ -53,6 +54,14 @@ const place = frame => execFileSync(native, ["place", pid, "Parachute Takeover B
 const targets = async () => (await send("Target.getTargets")).targetInfos;
 const readRows = file => readFileSync(join(out, file), "utf8").split("\n").slice(0, -1)
   .filter(line => line.startsWith("{")).map(line => JSON.parse(line));
+async function until(check, message, attempts = 50) {
+  for (let i = 0; i < attempts; i++) {
+    const result = await check();
+    if (result) return result;
+    await delay(100);
+  }
+  throw Error(message);
+}
 let proxy;
 
 async function adaptive(nativeWindow, session, phase) {
@@ -60,41 +69,115 @@ async function adaptive(nativeWindow, session, phase) {
   const video = spawn(relay, ["generic", String(nativeWindow.wid), `--reuse-display=${display}`, "--video-freshness"],
     {stdio:["ignore",fd,fd]});
   closeSync(fd);
-  const v = await evaluate(session, "({width:innerWidth,height:innerHeight})");
-  const post = async (type,x,y,buttons,button="left") => send("Input.dispatchMouseEvent",{
-    type,x,y,buttons,button,modifiers:0,...(type === "mouseMoved" ? {}:{clickCount:1}),
-  },session);
-  const stroke = async (x,y) => {
-    await post("mouseMoved",x,y,0,"none");
-    await post("mousePressed",x,y,1);
-    await delay(120);
-    await post("mouseMoved",x+45,y,1);
-    await delay(120);
-    await post("mouseReleased",x+45,y,0);
+  let v = nativeWindow;
+  const binding = async () => {
+    const live = await identity();
+    for (const key of ["wid","frame","windowId","tabId","targetId","session","frameId","loaderId","doc","url"])
+      assert.deepEqual(live[key],nativeWindow[key],phase+": "+key+" changed");
+    return live;
   };
-  try {
-    let host;
-    for (let attempt=0; attempt<45; attempt++) {
-      const trace = readRows(phase+"-proxy.jsonl");
-      host = trace.find(r => r.kind === "lab-ready");
-      if (host && trace.some(r => r.kind === "video-frame" && r.queued)) break;
-      await delay(100);
+  const layoutReady = b => b.visible==="visible" && b.ready==="complete" &&
+    b.width===b.canvas[0] && b.height===b.canvas[1];
+  const sameLayout = (a,b) => a.width===b.width && a.height===b.height && a.dpr===b.dpr;
+  const score = start => readRows("page.jsonl").filter(r => r.t>=start && r.documentId===v.doc);
+  const post = async (type,x,y,buttons,button="left") => {
+    log("dispatch", {phase,type,x,y,buttons,session,doc:v.doc});
+    await send("Input.dispatchMouseEvent",{
+      type,x,y,buttons,button,modifiers:0,...(type === "mouseMoved" ? {}:{clickCount:1}),
+    },session);
+    log("dispatch-ack", {phase,type});
+  };
+  const stroke = async (x,y) => {
+    const start = Number(process.hrtime.bigint());
+    await post("mouseMoved",x,y,0,"none");
+    const matches = type => score(start).some(r => r.type===type && Math.abs(r.x-x)<2 && Math.abs(r.y-y)<2);
+    await until(() => matches("pointermove"), phase + ": hover not observed before press");
+    await post("mousePressed",x,y,1);
+    let end = x;
+    try {
+      await until(() => matches("pointerdown"), phase + ": press acknowledged but not observed", 5);
+      end = x+45;
+      await post("mouseMoved",end,y,1);
+      await delay(120);
+    } finally {
+      await post("mouseReleased",end,y,0);
     }
+  };
+  const pixels = (host, name) => {
+    const path = join(out, phase + "-" + name + ".png");
+    execFileSync("/usr/sbin/screencapture",["-x","-o","-l",String(host.wid),path]);
+    const [image,point] = execFileSync(native,["stack-pixels",path],{encoding:"utf8"}).trim().split("\n").map(JSON.parse);
+    return {path,image,point};
+  };
+  let workload;
+  try {
+    const host = await until(() => {
+      const trace = readRows(phase+"-proxy.jsonl");
+      const host = trace.find(r => r.kind === "lab-ready");
+      if (host && trace.some(r => r.kind === "video-frame" && r.queued && r.origin===v.wid)) return host;
+    }, phase + ": no frame from rebound native window");
     assert.equal(host?.display, Number(display));
+    assert.deepEqual(host.content.slice(2),[v.frame.Width,v.frame.Height]);
+    if (human !== "idle") {
+      const focused = () => evaluate(aSession, 'document.hasFocus() && document.activeElement.matches("input")');
+      if (!await focused()) {
+        const a = windows().rows.find(w => w.kCGWindowOwnerPID===Number(pid) &&
+          w.kCGWindowName==="Parachute Takeover A" && w.kCGWindowLayer===0);
+        assert(a,"A window missing");
+        const height = await evaluate(aSession,"innerHeight");
+        const {X,Y,Height} = a.kCGWindowBounds;
+        log("a-focus-setup",{phase});
+        execFileSync(native,["focus",String(X+72),String(Y+Height-height+27)]);
+        await until(focused,"A draft did not gain focus");
+      }
+    }
+    v = await until(async () => {
+      const first = await binding();
+      if (!layoutReady(first)) return;
+      await delay(350);
+      const live = await binding();
+      if (layoutReady(live) && sameLayout(first,live)) return live;
+    },phase+": viewport did not settle");
+    log("adaptive-live-binding",{phase,binding:v});
+    assert.equal(pixels(host,"before").point.x,-1,"purple target was present before the first stroke");
+    if (human !== "idle") {
+      const fd = openSync(join(out,phase+"-human.jsonl"),"w");
+      const since = Number(process.hrtime.bigint());
+      workload = spawn(native, ["human-work",human,"0","0","0","0"], {stdio:["ignore",fd,fd]});
+      closeSync(fd);
+      await until(() => readRows("page.jsonl").some(r => r.t>=since && r.role==="A" && r.kind==="human"
+        && r.composing===(human==="ime")), "no A input of requested kind", 25);
+    }
     const start = Number(process.hrtime.bigint());
     await stroke(v.width*.25,v.height*.45);
     for (let attempt=0; attempt<24; attempt++) {
-      const path = join(out, phase + "-" + attempt + ".png");
-      execFileSync("/usr/sbin/screencapture",["-x","-o","-l",String(host.wid),path]);
-      const [,point] = execFileSync(native,["stack-pixels",path],{encoding:"utf8"}).trim().split("\n").map(JSON.parse);
+      const {path,point} = pixels(host,attempt);
       if (point.x >= 0) {
-        await stroke(point.x*host.frame[2], v.height-(1-point.y)*host.frame[3]);
-        await delay(250);
-        const score = readRows("page.jsonl").filter(r => r.t>=start && r.role==="B");
-        const result = {phase, wid:nativeWindow.wid, screenshot:path,
-          hit:score.some(r => r.kind==="adaptive-arrival" && r.hit),
-          ink:score.some(r => r.kind==="adaptive-ink")};
+        const live = await binding();
+        if (!layoutReady(live) || !sameLayout(live,v)) {
+          log("mapping-changed",{phase,before:v,after:live});
+          if (layoutReady(live)) v = live;
+          await delay(100);
+          continue;
+        }
+        const x = point.x*v.frame.Width, y = v.height-(1-point.y)*v.frame.Height;
+        assert(x>0 && y>0 && x+45<v.width && y<v.height);
+        await stroke(x,y);
+        const released = Number(process.hrtime.bigint());
+        await until(() => pixels(host,"after").image.colors[5]>0,phase+": no second-stroke ink in proxy",20);
+        const events = score(start);
+        const a = readRows("page.jsonl").filter(r => r.t>=start && r.role==="A");
+        const interference = a.filter(r=>["blur","compositionend","pointer"].includes(r.kind));
+        const result = {phase, human, wid:nativeWindow.wid, screenshot:path,
+          hit:events.some(r => r.kind==="adaptive-arrival" && r.hit),
+          ink:events.some(r => r.kind==="adaptive-ink"), pixelInk:true,
+          aUpdates:a.filter(r=>r.t<=released && r.kind==="human" && r.composing===(human==="ime")).length,
+          aInterference:interference.map(r=>({kind:r.kind, afterRelease:r.t>released}))};
         log("park-adaptive", result);
+        if (human !== "idle") {
+          assert(result.aUpdates>0,phase+": no concurrent A updates");
+          assert(await evaluate(aSession, 'document.hasFocus() && document.activeElement.matches("input")'));
+        }
         return result;
       }
       await delay(100);
@@ -102,10 +185,12 @@ async function adaptive(nativeWindow, session, phase) {
     log("park-adaptive", {phase,wid:nativeWindow.wid,hit:false,ink:false,reason:"target not visible"});
     return {hit:false,ink:false};
   } finally {
+    workload?.kill();
     video.kill();
   }
 }
 
+let identity, aSession;
 try {
   log("awaiting-connection");
   await new Promise((resolve, reject) => {
@@ -116,16 +201,23 @@ try {
   const all = await targets();
   const targetId = all.find(t => t.type === "page" && t.url === fixture)?.targetId;
   assert(targetId, "B target missing");
-  let worker;
-  for (const item of all.filter(t => t.type === "service_worker" && t.url.startsWith("chrome-extension://"))) {
-    const candidate = await attach(item.targetId);
-    if (await evaluate(candidate, "chrome.runtime.getManifest().name") === "Parking probe") {
-      worker = candidate;
-      break;
-    }
-    await detach(candidate);
+  let session = await attach(targetId);
+  if (mode === "adaptive" && manual === "1") {
+    log("dismiss-bar");
+    await until(() => existsSync(join(out,"operator-dismissed")), "bar dismissal checkpoint missing", 1200);
   }
-  assert(worker, "probe extension worker missing");
+  const worker = await until(async () => {
+    for (const item of (await targets()).filter(t => t.type === "service_worker" &&
+        /^chrome-extension:\/\/[^/]+\/worker\.js$/.test(t.url))) {
+      const candidate = await attach(item.targetId).catch(() => null);
+      if (!candidate) continue;
+      if (await evaluate(candidate, "chrome.runtime.getManifest().name").catch(() => null) === "Parking probe") {
+        log("worker-bound", {targetId:item.targetId});
+        return candidate;
+      }
+      await detach(candidate).catch(() => {});
+    }
+  }, "Parking probe worker did not wake; load the extension and reload A", 300);
   const chrome = expression => evaluate(worker, expression);
   const tab = async () => {
     const tabs = await chrome("chrome.tabs.query({})");
@@ -140,14 +232,12 @@ try {
   const extRead = async () => (await chrome(`chrome.debugger.sendCommand(${dbg}, "Runtime.evaluate",
     {expression:"innerHeight",returnByValue:true})`)).result.value;
   const viewport = session => evaluate(session, "({width:innerWidth,height:innerHeight,doc:performance.timeOrigin})");
-  let session = await attach(targetId);
-  log("initial-viewport", {ws:await viewport(session)});
-  if (mode === "adaptive") {
-    log("dismiss-bar");
-    for (let attempt=0; attempt<1200 && !existsSync(join(out,"operator-dismissed")); attempt++)
-      await delay(100);
-    assert(existsSync(join(out,"operator-dismissed")), "bar dismissal checkpoint missing");
+  if (human !== "idle") {
+    const aTarget = (await targets()).find(t => t.type==="page" && t.url===new URL("?role=A&marked",fixture).href);
+    assert(aTarget,"A target missing");
+    aSession = await attach(aTarget.targetId);
   }
+  log("initial-viewport", {ws:await viewport(session)});
   for (const first of ["websocket", "extension"]) {
     for (let rep = 1; rep <= 3; rep++) {
       if (first === "extension") {
@@ -167,15 +257,39 @@ try {
     }
   }
 
-  async function identity() {
+  identity = async function () {
     const browser = await send("Browser.getWindowForTarget", {targetId});
     const native = cg(browser.bounds);
     const {id, windowId, url} = await tab();
     assert.equal(browser.windowId, windowId);
-    return {...native, targetId, tabId:id, windowId, url, ...await viewport(session)};
+    if (mode !== "adaptive") return {...native, targetId, tabId:id, windowId, url, ...await viewport(session)};
+    const {frameTree:{frame}} = await send("Page.getFrameTree", {}, session);
+    const page = await evaluate(session, `({width:innerWidth,height:innerHeight,doc:performance.timeOrigin,
+      dpr:devicePixelRatio,url:location.href,visible:document.visibilityState,ready:document.readyState,
+      canvas:[document.querySelector("canvas")?.width,document.querySelector("canvas")?.height]})`);
+    assert.equal(page.url,url);
+    assert.equal(frame.url,url);
+    return {...native,targetId,tabId:id,windowId,session,frameId:frame.id,loaderId:frame.loaderId,...page};
+  };
+  async function resetAdaptive(previous, tag) {
+    const url = fixture+"&phase="+tag;
+    const navigation = await send("Page.navigate", {url}, session);
+    assert(!navigation.errorText,navigation.errorText);
+    return until(async () => {
+      const v = await identity().catch(() => null);
+      if (v && v.doc!==previous.doc && v.url===url && v.loaderId===navigation.loaderId &&
+          v.ready==="complete" && v.visible==="visible" && v.width===v.canvas[0] && v.height===v.canvas[1])
+        return v;
+    }, tag+": replacement document/viewport not ready");
   }
   let final;
-  for (let rep = 1; rep <= 3; rep++) {
+  const trials = workloadMode==="both" ? 6 : 3;
+  for (let rep = 1; rep <= trials; rep++) {
+    if (rep===4) {
+      log("select-ime");
+      await until(() => existsSync(join(out,"ime-ready")), "IME checkpoint missing", 1200);
+      human = "ime";
+    }
     const before = await identity();
     const {X, Y, Width, Height} = before.frame;
     place(destination);
@@ -185,30 +299,29 @@ try {
     assert.equal(direct.wid, before.wid);
     assert.equal(direct.frame.X, destination[0]);
     if (mode==="adaptive") {
-      const result = await adaptive(direct,session,"direct-"+rep);
+      const rebound = await resetAdaptive(direct,"direct-"+rep);
+      log("adaptive-binding", {phase:"direct-"+rep,binding:rebound});
+      const result = await adaptive(rebound,session,"direct-"+rep);
       assert(result.hit && result.ink, "adaptive loop after direct move");
     }
     place([X,Y,Width,Height]);
     await delay(500);
-    const source = await chrome(`chrome.windows.get(${before.windowId})`);
-    const job = {id: rep, chromeWindow: before.windowId, source: [source.left,source.top,source.width,source.height],
+    const sourceIdentity = await identity();
+    const source = await chrome(`chrome.windows.get(${sourceIdentity.windowId})`);
+    const job = {id: rep, chromeWindow: sourceIdentity.windowId, source: [source.left,source.top,source.width,source.height],
       destination};
     const result = await chrome(`transplantTabs(${JSON.stringify(job)}, () => true, async () => {}, async () => null)`);
     log("transplant-result", {rep, result});
     assert.equal(result.chromeWindow !== undefined, true, JSON.stringify(result));
     await delay(500);
     const parked = await identity();
-    log("transplant", {rep, before, after: parked});
-    assert.notEqual(parked.wid, before.wid);
-    assert.equal(parked.doc, before.doc);
+    log("transplant", {rep, before:sourceIdentity, after:parked});
+    assert.notEqual(parked.wid, sourceIdentity.wid);
+    assert.equal(parked.doc, sourceIdentity.doc);
     if (mode==="adaptive") {
-      await send("Page.navigate", {url:fixture+"&phase=transplant"+rep}, session);
-      for (let attempt=0;attempt<30;attempt++) {
-        if ((await viewport(session)).doc !== parked.doc &&
-            await evaluate(session,'document.readyState === "complete" && !!document.querySelector("canvas")')) break;
-        await delay(100);
-      }
-      const result = await adaptive(parked,session,"transplant-"+rep);
+      const rebound = await resetAdaptive(parked,"transplant-"+rep);
+      log("adaptive-binding", {phase:"transplant-"+rep,binding:rebound});
+      const result = await adaptive(rebound,session,"transplant-"+rep);
       assert(result.hit && result.ink, "adaptive loop after transplant");
     }
     const url = fixture + "&rep=" + rep;
@@ -232,12 +345,12 @@ try {
     log("new-window", {rep, old:final, newTargetId:created.targetId, ...replacement});
     assert.notEqual(replacement.windowId, final.windowId);
     await send("Target.closeTarget", {targetId:created.targetId});
-    if (rep !== 3) {
+    if (rep !== trials) {
       place([X,Y,Width,Height]);
       await delay(500);
     }
   }
-  log("parking-complete", {trials:3});
+  log("parking-complete", {trials});
   if (mode !== "adaptive") {
   await send("Page.enable", {}, session);
   const fd = openSync(join(out, "proxy.jsonl"), "w");

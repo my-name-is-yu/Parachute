@@ -10,7 +10,8 @@ input,button { margin:16px; font:18px system-ui }
 const params = new URLSearchParams(location.search), role = params.get("role");
 document.title = "Parachute Takeover " + role;
 const report = (kind, data = {}) => fetch("/event", {
-  method:"POST", body:JSON.stringify({role, kind, now:performance.now(), ...data})
+  method:"POST", body:JSON.stringify({role, kind, now:performance.now(),
+    ...(params.has("parking") ? {documentId:performance.timeOrigin} : {}), ...data})
 });
 const colors = ["#e018a6", "#18be4c", "#187ae8", "#f58e1b", "#6827b8", "#18aeb2"];
 const pointer = ["pointermove", "pointerdown", "pointerup", "pointercancel", "gotpointercapture", "lostpointercapture"];

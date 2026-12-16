@@ -18,7 +18,13 @@ def extension(out):
         manifest_version=3, name="Parking probe", version="1.0", permissions=["debugger", "tabs"],
         background={"service_worker": "worker.js"},
         content_scripts=[{"matches": ["http://127.0.0.1/*"], "js": ["wake.js"]}])))
-    (out / "wake.js").write_text('chrome.runtime.sendMessage("wake");\n')
+    (out / "wake.js").write_text("""
+function wake() {
+  chrome.runtime.sendMessage("wake").catch(() => {});
+}
+wake();
+setInterval(wake, 10000);
+""")
     (out / "worker.js").write_text(command("git", "-C", HERE, "show", TRANSPLANT) + """
 function usableWindow(window) {
   return window && !["minimized", "fullscreen"].includes(window.state);
@@ -40,9 +46,14 @@ def main():
     parser.add_argument("--manual", action="store_true", help="Install extension and approve normal Chrome manually")
     parser.add_argument("--press", action="store_true", help="Compare press cleanup methods instead of earlier stop cases")
     parser.add_argument("--adaptive", action="store_true", help="Run pixel-selected strokes after each evacuation")
+    parser.add_argument("--human", choices=("typing", "ime", "both"), help="Simulate concurrent input in A during adaptive trials")
     args = parser.parse_args()
     if args.adaptive and args.press:
         parser.error("--adaptive and --press are mutually exclusive")
+    if args.human and not args.adaptive:
+        parser.error("--human requires --adaptive")
+    if args.human == "both" and not args.manual:
+        parser.error("--human both requires --manual for the input-source checkpoint")
     out = args.out.resolve()
     out.mkdir()
     extension(out / "extension")
@@ -57,7 +68,7 @@ def main():
         display = next(s for s in held["screens"] if s["id"] == held["display"])
         dest = (display["bounds"][0]+58, display["bounds"][1]+88, 610, 500)
         base = f"http://127.0.0.1:{server.server_port}/"
-        a, b = base+"?role=A", base+"?role=B"+("&adaptive" if args.adaptive else "")
+        a, b = base+"?role=A&marked", base+"?role=B"+("&adaptive&parking" if args.adaptive else "")
         profile = out / "profile"
         flags = ["--no-first-run", "--no-default-browser-check", "--force-renderer-accessibility",
                  f"--user-data-dir={profile}"]
@@ -71,19 +82,25 @@ def main():
             wait_for(lambda: chosen(windows(), title, chrome.pid), title)
             command(NATIVE, "place", str(chrome.pid), title, *map(str, frame))
         if args.manual:
-            print(f"In disposable Chrome load unpacked {out / 'extension'}, close settings, reload A to wake"
-                  " the extension, enable remote debugging, then close settings.", flush=True)
+            print(f"In disposable Chrome load unpacked {out / 'extension'}. Enable remote debugging,"
+                  " close settings, then reload A so its content script wakes the extension.", flush=True)
         port = profile / "DevToolsActivePort"
         wait_for(lambda: port.exists(), "DevToolsActivePort", 180)
         result = stack.enter_context(lab.child(out / "probe.jsonl", "node", HERE / "parking_probe.mjs",
                                                port, b, str(chrome.pid), NATIVE, *map(str, dest),
                                                str(int(args.manual)), BIN, str(display["id"]),
-                                               "adaptive" if args.adaptive else "press" if args.press else "stop"))
+                                               "adaptive" if args.adaptive else "press" if args.press else "stop",
+                                               args.human or "idle"))
         print(f"Trace: {out / 'probe.jsonl'}; approve once if normal Chrome prompts.", flush=True)
         if args.adaptive:
-            print(f"After \"dismiss-bar\" in trace, dismiss automation bar and touch '{out / 'operator-dismissed'}'.",
+            print(f"After \"dismiss-bar\" in trace, dismiss automation bar, focus A's draft,"
+                  f" select {'Japanese Romaji/Hiragana' if args.human == 'ime' else 'ABC'},"
+                  f" and touch '{out / 'operator-dismissed'}'.",
                   flush=True)
-        status = result.wait(timeout=380 if args.adaptive else 180)
+        if args.human == "both":
+            print(f"After \"select-ime\" in trace, select Japanese Romaji/Hiragana and touch '{out / 'ime-ready'}'.",
+                  flush=True)
+        status = result.wait(timeout=620 if args.human == "both" else 380 if args.adaptive else 180)
         if status:
             raise SystemExit(status)
 
