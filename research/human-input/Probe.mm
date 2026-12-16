@@ -50,6 +50,22 @@ static CGRect Bounds(NSDictionary *row) {
 }
 static CGWindowID WID(NSDictionary *row) { return [row[(__bridge NSString *)kCGWindowNumber] unsignedIntValue]; }
 static pid_t Front() { return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier; }
+static int ReassertFront(CGWindowID window) {
+    void *sky = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",RTLD_LAZY);
+    auto main = reinterpret_cast<uint32_t (*)()>(dlsym(sky,"CGSMainConnectionID"));
+    auto owner = reinterpret_cast<int (*)(uint32_t,uint32_t,uint32_t *)>(dlsym(sky,"SLSGetWindowOwner"));
+    auto getPSN = reinterpret_cast<int (*)(uint32_t,ProcessSerialNumber *)>(dlsym(sky,"SLSGetConnectionPSN"));
+    auto setFront = reinterpret_cast<int (*)(ProcessSerialNumber *,uint32_t,uint32_t)>(
+        dlsym(sky,"_SLPSSetFrontProcessWithOptions"));
+    if (!main || !owner || !getPSN || !setFront) return -1;
+    uint32_t connection = 0;
+    int status = owner(main(),window,&connection);
+    ProcessSerialNumber psn = {};
+    if (!status) status = getPSN(connection,&psn);
+    if (!status) status = setFront(&psn,window,0x200);
+    dlclose(sky);
+    return status;
+}
 static NSString *const ChromeBundle = @"com.google.Chrome";
 static BOOL IsChrome(pid_t pid, BOOL snapshot) {
     return [[[NSRunningApplication runningApplicationWithProcessIdentifier:pid] bundleIdentifier]
@@ -988,6 +1004,9 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     bool native = [mode hasSuffix:@"-native"];
     bool overlap = [mode hasSuffix:@"-overlap"];
     bool humanOnly = [mode hasSuffix:@"-human"];
+    bool phase24Reassert = [mode containsString:@"-reassert-"];
+    bool phase24NoAnimation = [mode containsString:@"-no-animation-"];
+    bool phase24Formation = [mode containsString:@"-formation-"];
     bool core = [mode containsString:@"-core-"];
     bool input = [mode containsString:@"-input-"];
     bool semantic = [mode containsString:@"-semantic-"];
@@ -998,7 +1017,8 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     bool sameThumb = [mode containsString:@"-same-thumb-"];
     bool phase20 = [mode containsString:@"-phase20-"];
     bool phase23 = [mode containsString:@"-phase23-"];
-    bool phase21 = [mode containsString:@"-phase21-"] || [mode containsString:@"-phase22-"] || phase23;
+    bool phase21 = [mode containsString:@"-phase21-"] || [mode containsString:@"-phase22-"] ||
+        [mode containsString:@"-phase24-"] || phase23;
     bool mousePeer = [mode containsString:@"-appkit-"];
     bool sameApp = [mode containsString:@"-sameapp-"];
     bool separateDisplay = [mode containsString:@"-virtual-dest-"];
@@ -1007,7 +1027,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     bool finderCentered = [mode containsString:@"-centered-"];
     bool logicalOnly = [mode containsString:@"-logical-"];
     bool deferred = [mode containsString:@"-deferred-"];
-    bool primed = [mode containsString:@"-primed-"];
+    bool primed = [mode containsString:@"-primed-"] || (overlap && [mode containsString:@"-phase24-"]);
     bool peer = [mode containsString:@"-peer-"];
     bool separatePeer = [mode containsString:@"-separate-peer-"];
     bool pauseFeed = [mode containsString:@"-pause-feed-"];
@@ -1385,8 +1405,14 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
             NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:payload];
             [item setDraggingFrame:NSMakeRect(120,80,24,24) contents:NSCursor.arrowCursor.image];
             NSDraggingSession *session = [dragView beginDraggingSessionWithItems:@[item] event:event source:delegate];
+            if (phase24NoAnimation) session.animatesToStartingPositionsOnCancelOrFail = NO;
+            if (phase24Formation) session.draggingFormation = NSDraggingFormationStack;
             Log(@"proxy-file-session", @{@"created":@(session != nil),
                 @"sequence":@(session.draggingSequenceNumber), @"mouseNumber":@(event.eventNumber)});
+            if (phase24Reassert && session) {
+                int status = ReassertFront(chromeWID);
+                Log(@"proxy-file-reassert", @{@"status":@(status), @"front":@(Front()), @"window":@(chromeWID)});
+            }
             if (!scheduled) drive(session.draggingSequenceNumber,event.eventNumber);
             NSInteger eventNumber = event.eventNumber;
             if (deferred) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
@@ -1936,7 +1962,8 @@ static int Run(NSDictionary *config) {
     pid_t pid = [config[@"pid"] intValue];
     CGDirectDisplayID did = [config[@"display"] unsignedIntValue];
     NSApplication *app = NSApplication.sharedApplication;
-    app.activationPolicy = NSApplicationActivationPolicyAccessory;
+    app.activationPolicy = [mode containsString:@"-phase24-background-"]
+        ? NSApplicationActivationPolicyProhibited : NSApplicationActivationPolicyAccessory;
     [app finishLaunching];
     if ([mode isEqual:@"recover-shim"]) {
         CGRect main = CGDisplayBounds(CGMainDisplayID()), virtualBox = CGDisplayBounds(did);
@@ -2066,9 +2093,11 @@ static int Run(NSDictionary *config) {
     if (!virtualScreen) return 3;
     CGRect vf = virtualScreen.frame;
     CGRect frame = CGRectMake(CGRectGetMidX(vf)-120, CGRectGetMidY(vf)-80, 240,160);
-    NSPanel *panel = [[NSPanel alloc] initWithContentRect:frame
+    Class panelClass = [mode containsString:@"-phase24-nonkey-"] ? Overlay.class : NSPanel.class;
+    NSPanel *panel = [[panelClass alloc] initWithContentRect:frame
         styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
     panel.level = NSFloatingWindowLevel;
+    if ([mode containsString:@"-phase24-level-"]) panel.level = NSStatusWindowLevel;
     [panel setFrame:frame display:NO];
     Counter *counter = [[([mode hasPrefix:@"compare-proxy-file-"] ? FileDragSource.class : Counter.class)
         alloc] initWithFrame:CGRectMake(0,0,240,160)];

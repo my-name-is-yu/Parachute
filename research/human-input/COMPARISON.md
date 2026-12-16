@@ -562,6 +562,39 @@ The activation request returned success 3/3, with Chrome already frontmost. It n
     python3 -B run.py --runs 3 --modes compare-proxy-file-text-phase23-appkit-selection-human compare-proxy-file-text-phase23-appkit-input-primed-selection-overlap compare-proxy-file-text-phase22-solo-selection-human compare-proxy-file-text-phase22-input-primed-selection-overlap compare-proxy-file-text-phase23-input-primed-reactivate-selection-overlap --output .work/phase23-repro/peer-stock.jsonl
     python3 -B run.py --runs 3 --modes compare-finder-phase23-finder-source compare-finder-phase23-textedit-source --output .work/phase23-repro/finder.jsonl
 
+## Phase 24: key-window loss precedes the first forged point
+
+On VM build 25G83, disposable Chromium snapshot 1774315 selected exactly 3/3 solo and 0/3 with the AI drag established first. In all three overlaps, Chromium's target window entered AppKit's `resignKeyWindow` reporting key=true and posted `NSWindowDidResignKeyNotification` with key=false. The application remained active and `NSApp.keyWindow` still named the target. At the human down, both private getters returned false; `_changeKeyAndMainLimitedOK:` ran after those reads, so it was not the initial transition. No corresponding pre-down resignation was observed in the solo controls.
+
+Times in ms relative to the proxy logging the return from `beginDraggingSessionWithItems:event:source:`. Human down is the proxy's post timestamp; first forged point is the source sampler's first receipt.
+
+| AI-first run | AppKit resign entry | First forged point consumed | Human down posted |
+|---|---:|---:|---:|
+| 1 | +16.5 | +141.2 | +320.1 |
+| 2 | +48.1 | +145.6 | +320.3 |
+| 3 | +36.1 | +142.1 | +320.2 |
+
+AppKit's current event at all three resign entries had raw type **21**. The resignation precedes the first forged point, and does not require Chrome to stop being active. That localizes the change to the session-start interval, but does not identify the WindowServer record or who caused it. Four SkyLight connection notification IDs (729, 730, 808, 1202) registered successfully in each of six snapshot trials and delivered no callbacks. The notification sender, `NSApp _handleKeyFocusNotification` dispatch, and private setter path upstream of `resignKeyWindow` were not verified. Drag-image creation and session ownership remain alternatives.
+
+| Stock Chrome / TextEdit arm | Exact human selection | AI exact path insertion | Human next click | AI next proxy click |
+|---|---:|---:|---:|---:|
+| Human alone | 3/3 | — | 3/3 | — |
+| Existing non-activating panel | 0/3 | 3/3 | 3/3 | 3/3 |
+| Source panel at status-window level | 0/3 | 3/3 | 3/3 | 3/3 |
+| Cancel/fail return animation disabled | 0/3 | 3/3 | 3/3 | 3/3 |
+| Dragging formation set to stack | 0/3 | 3/3 | 3/3 | 3/3 |
+| Reactivate target window via `_SLPSSetFrontProcessWithOptions` after session creation | 0/3 | 3/3 | 3/3 | 3/3 |
+| Source with prohibited activation policy | 0/3 | 3/3 | 3/3 | 3/3 |
+| Source panel refusing key/main status | 0/3 | 3/3 | 3/3 | 3/3 |
+
+All 24 final stock trials restored normally. Each overlap consumed a forged point before human down (123–185 ms lead); all had 0/11 matched human gesture phases versus 11/11 solo. The external SLPS request returned 0 in 3/3; that is not proof that it changed private key state or that it persisted through the later resignation. The AI follow-up was a proxy click, not another OS drop. Source level is not the system drag-image window's level; prohibited activation is a runtime policy, not an Info.plist launch-mode test. No verified no-key window tag, connection-property key, or `SLSSetKeyFocusWindow` entry point was used. The legacy SLPS call was not run.
+
+The final matrix used established-session scheduling. Earlier exploratory runs used unprimed scheduling and shared the GUI with another runner; they are not evidence for an avoidance. Run the two commands serially with the disposable TextEdit destination closed beforehand:
+
+    mkdir -p .work/phase24-repro
+    python3 -B run.py --runs 3 --chromium-snapshot 1774315 --trace-chromium-drag --modes compare-proxy-file-text-phase22-solo-selection-human compare-proxy-file-text-phase22-input-primed-selection-overlap --output .work/phase24-repro/key.jsonl
+    python3 -B run.py --runs 3 --modes compare-proxy-file-text-phase24-input-solo-selection-human compare-proxy-file-text-phase24-input-nonactivating-selection-overlap compare-proxy-file-text-phase24-input-level-selection-overlap compare-proxy-file-text-phase24-input-no-animation-selection-overlap compare-proxy-file-text-phase24-input-formation-selection-overlap compare-proxy-file-text-phase24-input-reassert-selection-overlap compare-proxy-file-text-phase24-background-input-selection-overlap compare-proxy-file-text-phase24-nonkey-input-selection-overlap --output .work/phase24-repro/stock.jsonl
+
 ## Still open
 
 - Finder's in-app drag events, TextEdit's incoming-drop callbacks, TextEdit hover, selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. Native thumb tests and Chrome's explicit DOM pointer capture are distinct tests, not proof of arbitrary OS capture.

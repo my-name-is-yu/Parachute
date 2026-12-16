@@ -28,4 +28,8 @@
 
 **回避の比較（Phase 23）：** drag 登録・NSApp/NSWindow の override・ローカル capture を持つ所有 AppKit peer では、単独・AI-first とも最初の押下はビューまで 3/3 届いた。未改造 Chrome に人間の押下直前に activation を要求しても選択は 0/3（単独 3/3、activation なしの重複 0/3）。いずれの重複条件でも AI の挿入と双方の次クリックは 3/3。連続する二つのジェスチャーを維持する回避策は未確認。
 
+**key 状態が変わる時点（Phase 24）：** Chromium は AI のドラッグセッション作成から 16–48 ms 後、最初の AI ドラッグ点を取り込む 97–125 ms 前に `resignKeyWindow` を実行した（3/3）。`NSWindowDidResignKeyNotification` で非 key になったが、アプリは active のままで公開 API の key window も同じ窓を指していた。後続の人間の押下時に内部の二つの判定はともに false。SkyLight の接続通知は四種とも登録できたが、コールバックは得られず、WindowServer 側の通知と送信元は未特定。
+
+**プロセス外からの回避（Phase 24）：** 未改造 Chrome の選択は単独 3/3。同時操作では非アクティブ化パネル、送信元パネルのレベル、キャンセル時のアニメーション、stack formation、セッション開始直後の SLPS 復帰要求、アクティブ化禁止の proxy、key/main になれない送信元パネルの各条件で選択 0/3。各条件で AI の正確な TextEdit 挿入と双方の次クリックは 3/3。回避成功なし。システムのドラッグ画像ウィンドウ自体の設定と SkyLight の no-key タグ・接続プロパティは未検証。
+
 **未解決：** 他の OS ビルド・配布署名、Finder と二重 OS ドラッグの再現性、実機のトラックパッド／マウス、Retina とディスプレイ境界、IME と tooltip の連続性、stock Skydive との共存。実機では純正 Skydive を観察するだけで、停止経路には触れない。[比較・再現](COMPARISON.md) · [設計](ARCHITECTURE.md) · [実機チェックリスト](REAL-MAC-CHECKLIST.md)

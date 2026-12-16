@@ -62,6 +62,13 @@ static bool Tagged(NSEvent *event) {
 
 static thread_local bool tracingMouseDown;
 
+static void KeyTrace(const char *name, NSWindow *window) {
+    fprintf(stderr,"drag-key pid=%d t=%.9f method=%s window=%ld isKey=%d appActive=%d appKey=%ld current=%lu\n",
+        getpid(),NSProcessInfo.processInfo.systemUptime,name,(long)window.windowNumber,
+        window.isKeyWindow,NSApp.isActive,
+        (long)NSApp.keyWindow.windowNumber,(unsigned long)NSApp.currentEvent.type);
+}
+
 static void Trace(id self, Class cls, SEL selector, NSEvent *event, const char *stage) {
     NSPoint point = event.locationInWindow;
     fprintf(stderr,"drag-trace pid=%d event=%.9f number=%ld type=%lu point=%.0f,%.0f %s %s %s receiver=%s\n",
@@ -128,6 +135,49 @@ static void WatchWindowBool(const char *name) {
     }));
 }
 
+static void WatchKeyMethod(const char *name) {
+    SEL selector = sel_registerName(name);
+    Method method = class_getInstanceMethod(NSWindow.class,selector);
+    if (!method) return;
+    char result[8];
+    method_getReturnType(method,result,sizeof(result));
+    if (result[0] != 'v') return;
+    IMP original = method_getImplementation(method);
+    NSUInteger args = method_getNumberOfArguments(method);
+    if (args != 2 && args != 3) return;
+    char argument[8] = {};
+    if (args == 3) method_getArgumentType(method,2,argument,sizeof(argument));
+    if (args == 3 && argument[0] != @encode(BOOL)[0]) return;
+    IMP replacement = args == 2
+        ? imp_implementationWithBlock(^(NSWindow *window) {
+            KeyTrace(name,window);
+            reinterpret_cast<void (*)(id,SEL)>(original)(window,selector);
+        })
+        : imp_implementationWithBlock(^(NSWindow *window,BOOL value) {
+            KeyTrace(name,window);
+            reinterpret_cast<void (*)(id,SEL,BOOL)>(original)(window,selector,value);
+        });
+    method_setImplementation(method,replacement);
+    fprintf(stderr,"drag-trace key hook NSWindow %s\n",name);
+}
+
+static void KeyConnectionNotice(uint32_t type,void *,size_t size,void *,int cid) {
+    fprintf(stderr,"drag-key-connection pid=%d t=%.9f type=%u bytes=%zu cid=%d\n",
+        getpid(),NSProcessInfo.processInfo.systemUptime,type,size,cid);
+}
+
+static void ObserveKeyConnection() {
+    void *sky = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",RTLD_LAZY);
+    if (!sky) return;
+    auto connection = reinterpret_cast<uint32_t (*)()>(dlsym(sky,"CGSMainConnectionID"));
+    auto reg = reinterpret_cast<int (*)(uint32_t,decltype(&KeyConnectionNotice),uint32_t,void *)>(
+        dlsym(sky,"SLSRegisterConnectionNotifyProc"));
+    if (reg && connection)
+        for (NSNumber *type in @[@729,@730,@808,@1202])
+            fprintf(stderr,"drag-key register type=%u status=%d\n",type.unsignedIntValue,
+                reg(connection(),KeyConnectionNotice,type.unsignedIntValue,nullptr));
+}
+
 static void WatchHitTest() {
     Class cls = NSWindow.class;
     SEL selector = sel_registerName("_hitTestWithHysteresisCheck:forEvent:allowWindowDragging:");
@@ -189,6 +239,21 @@ __attribute__((constructor)) static void LoadDragTrace() {
         WatchWindowBool("_acceptsSecondaryKey");
         WatchWindowBool("canBecomeKeyWindow");
         Watch(NSWindow.class,"_shouldStartWindowDragForEvent:",true);
+        WatchKeyMethod("becomeKeyWindow");
+        WatchKeyMethod("resignKeyWindow");
+        WatchKeyMethod("_changeKeyAndMainLimitedOK:");
+        WatchKeyMethod("_setKeyWindow");
+        ObserveKeyConnection();
+        for (NSString *name in @[NSWindowDidBecomeKeyNotification,NSWindowDidResignKeyNotification,
+                                 NSApplicationDidBecomeActiveNotification,NSApplicationDidResignActiveNotification]) {
+            [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:nil
+                usingBlock:^(NSNotification *note) {
+                    NSWindow *window = [note.object isKindOfClass:NSWindow.class] ? note.object : NSApp.keyWindow;
+                    fprintf(stderr,"drag-key-notification pid=%d t=%.9f name=%s window=%ld isKey=%d appActive=%d appKey=%ld\n",
+                        getpid(),NSProcessInfo.processInfo.systemUptime,name.UTF8String,(long)window.windowNumber,
+                        window.isKeyWindow,NSApp.isActive,(long)NSApp.keyWindow.windowNumber);
+                }];
+        }
         Watch(NSClassFromString(@"ChromeEventProcessingWindow"),"sendEvent:");
         Watch(NSClassFromString(@"NativeWidgetMacNSWindow"),"sendEvent:");
         Watch(NSClassFromString(@"CommandDispatcher"),"preSendEvent:",true);
