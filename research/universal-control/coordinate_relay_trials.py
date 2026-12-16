@@ -57,16 +57,29 @@ def ink(path):
     return {"dark_pixels": sum(value < 64 for value in raw), "waypoints": hits}
 
 
-def proxy_target(path, proxy):
+def proxy_gray(path, proxy):
     width, height = round(proxy["width"]), round(proxy["height"])
     raw = subprocess.check_output(["ffmpeg", "-loglevel", "error", "-i", path,
                                    "-vf", f"crop={width}:{height}:0:ih-{height},format=gray",
                                    "-f", "rawvideo", "-"])
-    sx, sy = width / proxy["targetWidth"], height / proxy["targetHeight"]
+    return raw, width, width / proxy["targetWidth"], height / proxy["targetHeight"]
+
+
+def proxy_target(path, proxy):
+    raw, width, sx, sy = proxy_gray(path, proxy)
     rightmost = [x for y in range(round(340 * sy), round(390 * sy))
                  for x in range(round(330 * sx), round(510 * sx)) if raw[y * width + x] < 64]
     if rightmost:
         return round(max(rightmost) / sx - 14), 490
+
+
+def marquee_top(path, before, proxy):
+    raw, width, sx, sy = proxy_gray(path, proxy)
+    baseline, *_ = proxy_gray(before, proxy)
+    for y in range(round(370 * sy), round(437 * sy)):
+        if sum(raw[y * width + x] - baseline[y * width + x] >= 45
+               for x in range(round(625 * sx), round(671 * sx))) >= 5:
+            return round(y / sy)
 
 
 def main():
@@ -85,9 +98,16 @@ def main():
     parser.add_argument("--hover-only", action="store_true", help="send two independent hovers with no A or B clicks")
     parser.add_argument("--placement", choices=["uncovered", "covered"], help="put A on the physical display")
     parser.add_argument("--adaptive", action="store_true", help="select B's second stroke from the proxy screenshot")
+    parser.add_argument("--held-feedback", action="store_true", help="read the proxy before releasing B's first drag")
+    parser.add_argument("--fork", type=int, choices=[0, 1], help="pin the first drag variant for a matched comparison")
     cli = parser.parse_args()
     if cli.adaptive and (cli.app != "Krita" or cli.mode != "overlap" or cli.hover_only):
         parser.error("--adaptive requires a Krita overlap trial with strokes")
+    if cli.held_feedback and (cli.app not in {"Krita", "Blender"} or cli.mode == "b-solo"
+                              or cli.adaptive or cli.hover_only or cli.placement != "covered"):
+        parser.error("--held-feedback requires a covered Krita or Blender overlap/A-only arm")
+    if cli.fork is not None and not cli.held_feedback:
+        parser.error("--fork requires --held-feedback")
     if cli.hover_only and cli.mode != "b-solo":
         parser.error("--hover-only requires b-solo")
     if cli.placement == "uncovered" and cli.reveal_strip:
@@ -132,13 +152,13 @@ def main():
             options.extend([f"--fps={cli.fps}", f"--prime={cli.prime}"])
             if cli.legacy_capture:
                 options.append("--legacy-capture")
-            if cli.adaptive or cli.legacy_preview:
+            if cli.adaptive or cli.legacy_preview or cli.held_feedback:
                 options.append("--legacy-preview")
             relay = start([pid, wid, output, *options], relay_log, output / "relay.err")
             b = ready(relay, relay_log, "relay-ready")
             if cli.placement and b["physicalIntersection"]:
                 raise RuntimeError("B still intersects the physical display")
-            ready(relay, relay_log, "relay-frame")
+            ready(relay, relay_log, "legacy-frame" if cli.held_feedback else "relay-frame")
 
         def b_point(phase, point):
             if relay:
@@ -158,13 +178,22 @@ def main():
 
         subprocess.run(["screencapture", "-x", output / "covered-desktop.png"], check=True)
         snapshot("before")
-        if cli.adaptive or cli.legacy_preview:
+        if relay and (cli.adaptive or cli.legacy_preview or cli.held_feedback):
             preview_snapshot(output / "proxy-before.png")
         if cli.adaptive:
             before = output / "proxy-before.png"
             if proxy_target(before, b) is not None:
                 raise RuntimeError("adaptive search region is not blank before stroke 1")
             first = [(270, 325), (285, 360), (310, 343), (325, 365), (secrets.choice([365, 420, 475]), 365)]
+        if cli.held_feedback:
+            fork = cli.fork if cli.fork is not None else secrets.randbelow(2)
+            if cli.app == "Krita":
+                first = [(270, 325), (285, 360), (310, 343), (325, 365), ([365, 475][fork], 365)]
+                if relay and proxy_target(output / "proxy-before.png", b) is not None:
+                    raise RuntimeError("held-feedback search region is not blank before stroke 1")
+            else:
+                first = [*first[:3], (660, 398), (660, 386)] if fork == 0 else [
+                    *first[:3], (660, 414), (660, 410)]
         if cli.hover_only:
             b_point("hover", (275, 355))
             time.sleep(.3)
@@ -190,6 +219,26 @@ def main():
                 if cli.adaptive or cli.legacy_preview:
                     preview_snapshot(output / "proxy-held.png")
                 a_point("text", (0, 0))
+        if cli.held_feedback:
+            frame = output / "proxy-feedback-held.png"
+            second = None
+            detected = None
+            if relay:
+                preview_snapshot(frame)
+                if cli.app == "Krita":
+                    detected = proxy_target(frame, b)
+                    if detected is not None:
+                        x, y = detected
+                        direction = 1 if x < 420 else -1
+                        second = [detected, (x + 22 * direction, 510), (x + 45 * direction, 485),
+                                  (x + 65 * direction, 510)]
+                else:
+                    detected = marquee_top(frame, output / "proxy-before.png", b)
+                    if detected is not None:
+                        dx = -25 if detected < 398 else 25
+                        second = [(660, 459), (660 + dx, 442), (660 + 2 * dx, 425), (660 + 3 * dx, 408)]
+            print(json.dumps({"held_feedback": frame.name if relay else None, "detected": detected,
+                              "first": first, "second": second}), flush=True)
         b_point("up", first[-1])
         time.sleep(.30)
         snapshot("first-up")
@@ -208,14 +257,21 @@ def main():
                 "frame": frame.name, "selected": selected,
                 "observed_error": abs(selected[0] - first[-1][0]), "second": second,
             }) + "\n")
-        b_point("hover", second[0])
+        if second:
+            b_point("hover", second[0])
         time.sleep(.18)
-        b_point("down", second[0])
-        for index, point in enumerate(second[1:]):
+        if second:
+            b_point("down", second[0])
+        for index in range(len(second) - 1 if second else 3):
             a_point("move", (245 + index * 25, 255 + index * 15))
-            b_point("move", point)
+            if second:
+                b_point("move", second[index + 1])
             time.sleep(.22)
-        b_point("up", second[-1])
+        if cli.held_feedback and second:
+            snapshot("second-held")
+            preview_snapshot(output / "proxy-second-held.png")
+        if second:
+            b_point("up", second[-1])
         time.sleep(.12)
         a_point("up", (310, 290))
         time.sleep(.22)
@@ -226,7 +282,7 @@ def main():
         a_point("up", (320, 300))
         time.sleep(.3)
         snapshot("after")
-        if cli.adaptive or cli.legacy_preview:
+        if relay and (cli.adaptive or cli.legacy_preview or cli.held_feedback):
             preview_snapshot(output / "proxy-after.png")
         subprocess.run(["screencapture", "-x", output / "after-desktop.png"], check=True)
         stop(human)

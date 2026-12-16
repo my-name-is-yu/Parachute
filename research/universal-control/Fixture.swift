@@ -58,6 +58,34 @@ final class ContextProbeButton: NSButton {
     }
 }
 
+final class DrawnMenuPad: NSView {
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { "Drawn menu pad" }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.systemBlue.setFill()
+        bounds.fill()
+        ("Drawn menu pad" as NSString).draw(at: CGPoint(x: 8, y: 8),
+                                             withAttributes: [.foregroundColor: NSColor.white])
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        emit("drawn-pad-down")
+        _ = accessibilityPerformShowMenu()
+    }
+
+    override func accessibilityPerformShowMenu() -> Bool {
+        guard let menu else { return false }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            menu.popUp(positioning: nil, at: CGPoint(x: self.bounds.midX, y: self.bounds.midY), in: self)
+        }
+        return true
+    }
+}
+
 @MainActor
 final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate, NSMenuDelegate {
     var human: NSWindow?
@@ -207,6 +235,9 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         }
         view.addSubview(context)
         view.addSubview(popup)
+        let pad = DrawnMenuPad(frame: CGRect(x: 205, y: 174, width: 135, height: 30))
+        pad.menu = context.menu
+        view.addSubview(pad)
     }
 
     @objc func menuSelected() { emit("menu-selected") }

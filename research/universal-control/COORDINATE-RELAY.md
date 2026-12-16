@@ -96,3 +96,34 @@ python3 coordinate_relay_trials.py Krita "$title" overlap .work/virtual-edge \
 Use a different blank file and output directory per trial. Omit `--reveal-strip 1` for 0 px; use `--placement uncovered` for no virtual cover; use x=−2345 for the boundary with both VM displays present; use `--placement uncovered --adaptive` (without `--ink`) for visual feedback. For the Blender holdout, use a disposable default scene, x=−1210, width 1110, height 650 and `--placement uncovered --legacy-preview`. Restore disposable windows before shutting down the display helpers. The placement command does not provide a product-safe handoff or first-frame concealment.
 
 Evidence: `.work/occ-virtual-clean-{open,zero,edge,boundary}/` (target, cover and monitor geometry in JSONL; `b-uncovered.png` and `proxy-held.png` distinguish retained ink from live presentation); `.work/occ-virtual-clean-adaptive/{proxy-before.png,proxy-feedback-0.png,proxy-after.png,adaptive.json}`; `.work/occ-krita-resource.log` (lines 466–498 for the logged full-cover repeat); `.work/occ-virtual-blender/{b-held.png,proxy-before.png,proxy-after.png}`.
+
+## Choose the next drag from the held proxy image
+
+Theory's 0/18 with the original plan versus 18/18 with mid-operation replanning motivates a live decision. The earlier Krita 1 pt ink and fully exposed image-feedback trials did not show both at once. Here the harness reads the proxy **after the last first-drag move but before posting its up**, picks the second path using only the new proxy pixels, then releases and starts that path. If no feature is readable, it releases and skips the second gesture rather than guessing. The randomized first path is never passed to the pixel classifier; the Blender width pair pins one path so the exposure comparison is matched.
+
+| Trial, 1× virtual display, zero physical overlap | While held | After release and cover removal | First observed stop |
+| --- | --- | --- | --- |
+| Krita, 1 pt × 650 pt exposed | First-stroke endpoint read as x=470 (sent x=475); chose leftward second stroke; both strokes visible in the live legacy proxy. | Final B crop: 5/5 first and 3/4 second waypoints dark within ±3 pts, both before and after uncover. The missed point intersects the visible checkerboard patch; its cause is not established. | No stop on the legacy path. SCK: 0 complete frames; legacy: 21 within gesture interval. |
+| Blender 5.3.1 Box Select, 0 pt exposed | First marquee top read as y=386; chose left. Second marquee visibly extends left. | Marquee gone at uncover, as expected for this transient effect. No scene mutation asserted. | No stop on the legacy path. PID tap: 13/13 tagged posts; SCK: 0 complete frames; legacy: 21. |
+| Blender, 1 pt × 650 pt exposed, same sequence | Same y=386 decision and leftward marquee. | Same transient result. | No stop on the legacy path. PID tap: 13/13; SCK: 0; legacy: 20. |
+| Blender, 1 pt, changed first-drag endpoint | Marquee at y=409; the same classifier chose right and the second marquee extends right. | Transient overlay only. | No stop on the legacy path; SCK: 0; legacy: 21. |
+
+The Blender width pair held B at (−1210, 46), 1110×650 pt, with the opaque level-3 cover resized from 1110 to 1109 pt; the receiver tap saw the same type counts for both. This is a geometric cover measurement, not a raw Blender occlusion-state read. Unlike Krita at 0 pt in the earlier trial, Blender provided readable in-flight pixels even with no exposed area. No queried pointer/button values were instrumented in Blender, and Box Select results do not carry over to the Move gizmo. The harness did not move the real pointer for B; it remained on the A side.
+
+In all four overlaps, A's 15 receipt tuples after the setup enter matched the new A-only control in phase, position and held flag; they include up, the next hover and next down/up. All five runs stored `abcd` and logged no refusal. This does not measure exact timing equivalence or physical IME continuity. The fork is a controlled change in observed geometry, not an autonomous application target or a reproduction of theory's success-rate experiment.
+
+```sh
+python3 coordinate_relay_trials.py Krita "$title" overlap .work/held-krita \
+  --placement covered --reveal-strip 1 --held-feedback
+# Run the listen-only PID tap described in MENU-CONTINUITY.md separately for each Blender arm.
+python3 coordinate_relay_trials.py Blender Untitled overlap .work/held-blender-zero \
+  --placement covered --held-feedback --fork 0
+python3 coordinate_relay_trials.py Blender Untitled overlap .work/held-blender-edge \
+  --placement covered --reveal-strip 1 --held-feedback --fork 0
+python3 coordinate_relay_trials.py Blender Untitled overlap .work/held-blender-right \
+  --placement covered --reveal-strip 1 --held-feedback --fork 1
+python3 coordinate_relay_trials.py Blender Untitled a-solo .work/held-blender-a \
+  --placement covered --reveal-strip 1 --held-feedback --fork 0
+```
+
+Evidence: `.work/held-krita-edge/` and `.work/held-blender-{zero,edge,right}/` hold `proxy-feedback-held.png`, `proxy-second-held.png`, `b-uncovered.png` and timestamped relay/A logs; matching `.log` files record the observed choice and the two PID tap logs end in `-tap.log`. A-only receipts are in `.work/held-blender-a/human.jsonl`. No integration, shared input writes or target modifications are needed.
