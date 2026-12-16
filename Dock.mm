@@ -12,17 +12,46 @@ double glide(double t) {
     return 1-(1+6.8*t)*std::exp(-6.8*t)*(1-t*t);
 }
 
-// Sprite rows are numbered from the top. AppKit draws from the bottom.
-void sprite(NSImage *image, int index, int columns, int rows, NSRect dst, double alpha) {
-    if (alpha <= 0) return;
-    double w = image.size.width/columns, h = image.size.height/rows;
-    NSRect src = NSMakeRect(index%columns*w,(rows-1-index/columns)*h,w,h);
-    [image drawInRect:dst fromRect:src operation:NSCompositingOperationSourceOver fraction:alpha];
-}
+// Crop only the frames that are used. CGImage uses top-down atlas coordinates.
+template<int columns, int rows>
+class Sprites {
+    CGImageRef pieces[columns*rows] = {};
+public:
+    Sprites() = default;
+    Sprites(const Sprites &) = delete;
+    Sprites &operator=(const Sprites &) = delete;
+    ~Sprites() { clear(); }
+
+    void clear() {
+        for (auto &piece : pieces) {
+            if (piece) CGImageRelease(piece);
+            piece = nullptr;
+        }
+    }
+
+    void draw(NSImage *atlas, int index, CGRect rect, double alpha) {
+        if (alpha <= 0) return;
+        auto &piece = pieces[index];
+        if (!piece) {
+            CGImageRef source = [atlas CGImageForProposedRect:nullptr context:nil hints:nil];
+            if (!source) return;
+            double w = CGImageGetWidth(source)/columns, h = CGImageGetHeight(source)/rows;
+            piece = CGImageCreateWithImageInRect(source,CGRectMake(index%columns*w,index/columns*h,w,h));
+            if (!piece) return;
+        }
+        CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+        CGContextSaveGState(ctx);
+        CGContextSetAlpha(ctx,alpha);
+        CGContextDrawImage(ctx,rect,piece);
+        CGContextRestoreGState(ctx);
+    }
+};
 }
 
 @implementation ParachuteDock {
     NSImage *sky, *canopy, *numbers, *clouds;
+    Sprites<5,4> digits;
+    Sprites<4,2> puffs;
     NSTimer *timer;
     int current, previous;
     double changed, launched, flightStart, initial;
@@ -92,6 +121,8 @@ void sprite(NSImage *image, int index, int columns, int rows, NSRect dst, double
         timer = nil;
         if (tile.contentView == self) {
             tile.contentView = nil;
+            digits.clear();
+            puffs.clear();
             [tile display];
         }
         return;
@@ -105,7 +136,7 @@ void sprite(NSImage *image, int index, int columns, int rows, NSRect dst, double
         tile.contentView = self;
     }
     [tile display];
-    double interval = moving ? 1./60 : 1./12;
+    double interval = moving ? 1./60 : 1./8;
     if (reduced || timer.timeInterval != interval) {
         [timer invalidate];
         timer = nil;
@@ -132,7 +163,7 @@ void sprite(NSImage *image, int index, int columns, int rows, NSRect dst, double
                 CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
                 CGContextTranslateCTM(ctx,side<0 ? x : 512-x,y);
                 CGContextRotateCTM(ctx,side*.23);
-                sprite(clouds,(i+layer*2+side+1)%8,4,2,NSMakeRect(-w/2,-w*.43,w,w*.61),opacity*fade*alpha[layer]);
+                puffs.draw(clouds,(i+layer*2+side+1)%8,NSMakeRect(-w/2,-w*.43,w,w*.61),opacity*fade*alpha[layer]);
                 [NSGraphicsContext restoreGraphicsState];
             }
         }
@@ -142,8 +173,8 @@ void sprite(NSImage *image, int index, int columns, int rows, NSRect dst, double
 - (void)drawNumber:(int)value y:(double)y scale:(double)s opacity:(double)a blur:(double)blur {
     if (!value || !a) return;
     NSRect rect = NSMakeRect(256-192*s,256+y-144*s,384*s,288*s);
-    sprite(numbers,value+9,5,4,rect,a*blur);
-    sprite(numbers,value-1,5,4,rect,a*(1-blur));
+    digits.draw(numbers,value+9,rect,a*blur);
+    digits.draw(numbers,value-1,rect,a*(1-blur));
 }
 
 - (void)drawRect:(NSRect)dirty {
