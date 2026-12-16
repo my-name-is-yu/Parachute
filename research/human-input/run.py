@@ -43,6 +43,8 @@ COMPARISON_MODES += ("compare-proxy-file-chrome-human",) + tuple(
 COMPARISON_MODES += ("compare-proxy-file-chrome-core-solo", "compare-proxy-file-chrome-core-overlap",
                      "compare-proxy-file-text-semantic-overlap", "compare-proxy-file-finder-semantic-overlap")
 COMPARISON_MODES += tuple(f"compare-proxy-file-finder-promise-{arm}" for arm in ("native", "solo", "overlap"))
+COMPARISON_MODES += tuple(f"compare-proxy-file-{destination}-input-{arm}"
+                          for destination in ("chrome", "text", "finder") for arm in ("solo", "overlap"))
 EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "sky-hover-dual",
                "cdp-dual", "alternative-dual", "alternative-hover", "alternative-handover", "alternative-hover-handover",
                "sky-logical", "sky-logical-hover", "sky-dnd", "sky-dnd-sequence", "sky-dnd-after-native-start", "sky-dnd-proxy",
@@ -56,9 +58,9 @@ EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record"
                "shim-click-post", "shim-hover-post", "shim-fault-post", "shim-click-key-hit", "shim-hover-key-hit")
 
 
-def build_binary(source, output, frameworks):
+def build_binary(source, output, frameworks, flags=()):
     command = ["xcrun", "clang++", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Wno-unused-parameter",
-               str(source)]
+               *flags, str(source)]
     for framework in frameworks:
         command.extend(("-framework", framework))
     subprocess.run([*command, "-o", str(output)], check=True)
@@ -692,7 +694,13 @@ def main():
                         "-framework", "AppKit", "-framework", "ApplicationServices", "-o",
                         str(WORK / "chrome-lab.dylib")], check=True)
         subprocess.run(["codesign", "-f", "-s", "-", str(WORK / "chrome-lab.dylib")], check=True)
-    build_binary(HERE / "Probe.mm", WORK / "probe", ["AppKit", "Carbon", "ScreenCaptureKit", "CoreMedia", "CoreVideo"])
+    probe_frameworks = ["AppKit", "Carbon", "ScreenCaptureKit", "CoreMedia", "CoreVideo"]
+    probe_flags = []
+    if any(mode.startswith("compare-proxy-file-") and "-input-" in mode for mode in args.modes):
+        sdk = subprocess.check_output(["xcrun", "--show-sdk-path"], text=True).strip()
+        probe_frameworks.append("SkyLight")
+        probe_flags.extend(("-DPARACHUTE_DRAG_INPUT", "-F", str(Path(sdk) / "System/Library/PrivateFrameworks")))
+    build_binary(HERE / "Probe.mm", WORK / "probe", probe_frameworks, probe_flags)
     build_binary(HERE.parent / "concurrent-window-control" / "VirtualDisplay.mm", WORK / "display", ["AppKit"])
     display = subprocess.Popen([str(WORK / "display"), "--persistent"], text=True, stdout=subprocess.PIPE)
     summaries = []

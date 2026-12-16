@@ -3,6 +3,7 @@
 #include "PointerDelivery.h"
 #include <initializer_list>
 #include <poll.h>
+#include <pthread.h>
 
 static uint64_t Now() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 static NSArray *XY(CGPoint p) { return @[@(p.x), @(p.y)]; }
@@ -520,10 +521,59 @@ static NSEvent *DragMouse(NSEventType type, NSPoint local, NSInteger window, NSI
         context:nil eventNumber:number clickCount:1 pressure:type == NSEventTypeLeftMouseUp ? 0 : 1];
 }
 
+struct LogicalDragInput {
+    CGPoint point;
+    bool active;
+    bool down;
+    unsigned samples;
+    unsigned buttonReads;
+    unsigned pointReads;
+
+    static int Sample(CGEventRef event, uint32_t *buttons, void *context, void *) {
+        auto &input = *static_cast<LogicalDragInput *>(context);
+        CGPoint prior = event ? CGEventGetLocation(event) : CGPointZero;
+        uint32_t original = *buttons;
+        constexpr uint32_t left = 0x10000;
+        *buttons = (original & ~left) | (input.down ? left : 0);
+        Log(@"proxy-file-input-sample", @{@"sample":@(++input.samples), @"event":@(event ? CGEventGetType(event) : 0),
+            @"prior":XY(prior), @"point":XY(input.point), @"priorButtons":@(original), @"buttons":@(*buttons)});
+        return 0;
+    }
+};
+
+static LogicalDragInput logicalDrag = {};
+
+#if defined(PARACHUTE_DRAG_INPUT)
+extern "C" bool SLEventSourceButtonState(CGEventSourceStateID, CGMouseButton);
+extern "C" CGPoint SLSCurrentInputPointerPosition();
+static bool DragButtonState(CGEventSourceStateID state, CGMouseButton button) {
+    if (pthread_main_np() && logicalDrag.active && button == kCGMouseButtonLeft) {
+        ++logicalDrag.buttonReads;
+        return logicalDrag.down;
+    }
+    return SLEventSourceButtonState(state,button);
+}
+
+static CGPoint DragPointerPosition() {
+    if (pthread_main_np() && logicalDrag.active) {
+        ++logicalDrag.pointReads;
+        return logicalDrag.point;
+    }
+    return SLSCurrentInputPointerPosition();
+}
+
+__attribute__((used, section("__DATA,__interpose")))
+static const struct {
+    decltype(&SLEventSourceButtonState) replacementButton, originalButton;
+    decltype(&SLSCurrentInputPointerPosition) replacementPosition, originalPosition;
+} dragInterpose = {DragButtonState,SLEventSourceButtonState,DragPointerPosition,SLSCurrentInputPointerPosition};
+#endif
+
 struct CoreDragMotion {
     void *(*current)() = nullptr;
     int (*set)(void *, CGPoint) = nullptr;
     int (*get)(void *, CGPoint *, CGPoint *) = nullptr;
+    int (*input)(void *, decltype(&LogicalDragInput::Sample), void *) = nullptr;
     bool load() {
 #if defined(__arm64__)
         if (![NSProcessInfo.processInfo.operatingSystemVersionString containsString:@"(Build 25G83)"]) return false;
@@ -533,6 +583,7 @@ struct CoreDragMotion {
         current = reinterpret_cast<decltype(current)>(dlsym(lib,"CoreDragGetCurrentDrag"));
         set = reinterpret_cast<decltype(set)>(dlsym(lib,"CoreDragSetMouseLocation"));
         get = reinterpret_cast<decltype(get)>(dlsym(lib,"CoreDragGetMouseLocation"));
+        input = reinterpret_cast<decltype(input)>(dlsym(lib,"CoreDragSetCGEventInputProc"));
         return current && set && get;
 #else
         return false;
@@ -548,6 +599,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     bool overlap = [mode hasSuffix:@"-overlap"];
     bool humanOnly = [mode hasSuffix:@"-human"];
     bool core = [mode containsString:@"-core-"];
+    bool input = [mode containsString:@"-input-"];
     bool semantic = [mode containsString:@"-semantic-"];
     bool promise = [mode containsString:@"-promise-"];
     NSString *destination = config[@"fileDestination"];
@@ -593,7 +645,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     ProxyDrag *delegate = [ProxyDrag new];
     if (promise) delegate.promisePath = path;
     CoreDragMotion coreMotion;
-    if (core && !coreMotion.load()) {
+    if ((core || input) && (!coreMotion.load() || (input && !coreMotion.input))) {
         Log(@"proxy-file-core-gate");
         return false;
     }
@@ -638,6 +690,23 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
                     CGEventType type = step == 10 ? kCGEventLeftMouseUp : kCGEventLeftMouseDragged;
                     if (native) {
                         Send(@"native",*route,source,destPID,destWID,destBox,type,p,last,last,sequence);
+                    } else if (input) {
+                        CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+                            if (delegate.ended) return;
+                            logicalDrag.point = p;
+                            logicalDrag.down = step != 10;
+                            void *drag = coreMotion.current();
+                            int status = drag ? coreMotion.input(drag,&LogicalDragInput::Sample,&logicalDrag) : -1;
+                            Log(@"proxy-file-input", @{@"step":@(step), @"active":@(drag != nullptr), @"status":@(status),
+                                @"point":XY(p), @"samples":@(logicalDrag.samples), @"buttonReads":@(logicalDrag.buttonReads),
+                                @"pointReads":@(logicalDrag.pointReads)});
+                            NSEvent *event = DragMouse(step == 10 ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDragged,
+                                NSMakePoint(120+p.x-ai.x,80-p.y+ai.y),panelWID,mouseNumber);
+                            CGEventRef cg = event.CGEvent;
+                            if (cg) CGEventSetLocation(cg,p);
+                            [NSApp postEvent:event atStart:NO];
+                        });
+                        CFRunLoopWakeUp(CFRunLoopGetMain());
                     } else {
                         if (core) {
                             p = step == 0 ? CGPointMake(ai.x+12,ai.y) :
@@ -678,6 +747,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     } else {
         __weak FileDragSource *dragView = view;
         view.startDrag = ^(NSEvent *event) {
+            if (input) logicalDrag = {ai,true,true,0,0,0};
             id<NSPasteboardWriting> payload = promise
                 ? [[NSFilePromiseProvider alloc] initWithFileType:@"public.plain-text" delegate:delegate]
                 : [NSURL fileURLWithPath:path];
@@ -701,6 +771,11 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     while (Now() < till && !(finished = dispatch_semaphore_wait(done,DISPATCH_TIME_NOW) == 0)) Pump(.03);
     view.startDrag = nil;
     Pump(.25);
+    if (input) {
+        logicalDrag.active = false;
+        Log(@"proxy-file-input-end", @{@"samples":@(logicalDrag.samples), @"buttonReads":@(logicalDrag.buttonReads),
+            @"pointReads":@(logicalDrag.pointReads)});
+    }
     NSString *copiedPath = [config[@"finderDestination"] stringByAppendingPathComponent:path.lastPathComponent];
     if (promise && delegate.operation == NSDragOperationCopy)
         for (int i = 0; i < 10 && ![NSFileManager.defaultManager fileExistsAtPath:copiedPath]; ++i) Pump(.1);

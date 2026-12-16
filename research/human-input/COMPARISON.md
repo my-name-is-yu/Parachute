@@ -214,8 +214,51 @@ python3 -B run.py --runs 3 --modes compare-proxy-file-finder-promise-native \
 
 For the legacy hang only, run `python3 -B run.py --runs 1 --modes sky-dnd-proxy --output .work/phase16-repro/legacy.jsonl`. From another terminal run `sample <owned-probe-pid> 2 1 -file .work/phase16-repro/legacy.sample` after `proxy-drag-dispatch` appears, before the 16-second watchdog. Verify the PID belongs to this disposable run; do not sample a stock app for this check.
 
+## Phase 17 — source-side CoreDrag input
+
+### Who tracks the drag
+
+A one-second native Chrome control spindump captured 201 samples on macOS 26.6.2 (25G83, arm64). The owned AppKit source spent 122 samples in HIServices' `SampleMouseAndKeyboard`. Further down the same `DragInApplication` path, `GetDragTarget` called SkyLight's `SLSCopyWindowRoutingRecordsForScreenLocation` and `SLSFindWindowAndOwner`; both waited on WindowServer (PID 193). The source then ran `SendTrackingMessage → GetRemoteDragPort / SendDragIPCMessage`. In stock Chrome the same capture showed `CoreDragMessageHandler → NSCoreDragTrackingProc → _draggingEntered`. Thus, on the observed native path, the source samples and chooses where to query, WindowServer supplies window routing, and the recipient handles tracking messages. A stack in the source does not by itself imply that every pointer or button read can be overridden there.
+
+`ps` showed WindowServer and WindowManager, not a standalone DragServer process. `launchctl print` showed per-PID `com.apple.coredrag` endpoints, an active `com.apple.windowmanager.dragserver` Mach name, an inactive `com.apple.ensemble.dragserver` name, and `com.apple.hiservices-xpcservice`. Neither the service inventory nor this stack establishes that the WindowManager drag service mediates these file drops. No direct message was sent to those services.
+
+The inspected HIServices code uses the **unpinned** point for `GetDragTarget` (`DragInApplication + 0x104` loads it); `CoreDragSetMouseLocation` writes only the **pinned** point, which the sampling code also reads for motion bookkeeping. That explains why Phase 16 pinned writes alone did not redirect the target. `CoreDragSetDragWindow` stores a window ID and point; the same window-ID field is passed to WindowServer's hit-test as the drag window, not assigned as the destination. No alternate tested start call took a succession of explicit destination points. The sampled path reads `SLEventGetLocation` when consuming a mouse event and otherwise calls `SLSCurrentInputPointerPosition`. It also separately queries `SLEventSourceButtonState` with combined-session state.
+
+### What the owned proxy tried
+
+The proxy queued mouse drag/up in its own AppKit loop with an explicit global point on the backing CGEvent, rather than posting to the destination PID. Its private per-drag `CoreDragSetCGEventInputProc` callback logged the event that reached the sampler and supplied the logical left-button mask. It also tried interposing the source process's two actual SkyLight getters. No hooks were installed in Chrome, TextEdit, Finder or WindowServer. Public `CGEventSourceButtonState` interposition and a later dynamic interpose of the private getters yielded no intercepted reads in the initial controls; the full comparison used launch-time interposition of the private getters.
+
+| Destination | AI-only native result | Source-loop input solo | Source-loop input with human hover | Human hover matches (of 11) |
+|---|---:|---:|---:|---|
+| Chrome | **3/3** exact trusted file drops | **0/3** | **0/3** | 11, 10, 9 |
+| TextEdit | **3/3** exact file paths inserted | **0/3** | **0/3** | 10, 11, 11 |
+| Finder | **3/3** exact file copies | **0/3** | **0/3** | 10, 11, 11 |
+
+In **18/18** source-loop trials, the callback received exactly one queued `leftMouseDragged` event at the first logical point on the virtual display and wrote the left-button mask. Every session ended with no drag operation; none sampled the destination waypoint or the intended release. The pointer and button replacements recorded **zero** calls across those trials. This verifies that a forged point reached the source sampling callback, but **not** that the getters were overridden or that a sustained source-side override cannot work. No direct DragServer hand-off or manual patch of the system libraries was attempted.
+
+The Chrome native file target received one trusted `dragenter` and **5, 8, and 9** `dragover` events (median **8**). The no-warp Chrome cells had no `dragenter`, `dragover` or drop. TextEdit and Finder destination callbacks were not instrumented; the checks were AX path readback and exact file bytes.
+
+Human-only hover matched **11/11** waypoints in each of three trials. **5/9** overlaps matched the full ordered hover tuples; each had one `mouseout`, as did human-only. The shared button remained released in all **99** human samples. The sampled cursor matched the intended human point throughout **8/9** overlaps; the maximum error in the remaining trial was **12 pt**, not a sample on the virtual display. Human and owned-proxy follow-up clicks each succeeded in **9/9** overlaps. All **30/30** trials restored normally. These are outcomes of failed OS drag attempts, not simultaneous drag passes.
+
+### Reproduction
+
+Use a fresh output directory, close TextEdit, and leave physical input and stock Skydive idle during the synthetic controls. The interposition build is opt-in for the `-input-` modes and the private CoreDrag callback is gated to build 25G83 on arm64.
+
+```sh
+mkdir -p .work/phase17-repro
+python3 -B run.py --runs 3 --modes \
+  compare-proxy-file-chrome-input-solo compare-proxy-file-chrome-input-overlap \
+  compare-proxy-file-text-input-solo compare-proxy-file-text-input-overlap \
+  compare-proxy-file-finder-input-solo compare-proxy-file-finder-input-overlap \
+  compare-proxy-file-chrome-human compare-proxy-file-chrome-native \
+  compare-proxy-file-text-native compare-proxy-file-finder-native \
+  --output .work/phase17-repro/matrix.jsonl
+```
+
+For the native stack, run just `compare-proxy-file-chrome-native` once to a fresh JSONL. After `proxy-file-session` appears, run `sudo spindump <owned-probe-pid> 1 5 -file .work/phase17-repro/native.spindump`. The elevated command is read-only sampling; the runner and destinations stay unprivileged and unmodified.
+
 ## Still open
 
 - Finder's in-app drag events, TextEdit's incoming-drop callbacks, TextEdit hover, selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. Native thumb tests and Chrome's explicit DOM pointer capture are distinct tests, not proof of arbitrary OS capture.
-- No simultaneous AI-originated OS file drop or no-warp route into stock Chrome, TextEdit or Finder was demonstrated. The CoreDrag location test covered Chrome only. Destination callbacks in stock TextEdit/Finder and independent concurrent native drags are still unmeasured.
+- No simultaneous AI-originated OS file drop or no-warp route into stock Chrome, TextEdit or Finder was demonstrated. The pinned-point write test covered Chrome only. A sustained source-side override, destination callbacks in stock TextEdit/Finder, and independent concurrent native drags are still unmeasured.
 - On a real Mac: actual stock Skydive, stop/intervention, physical mouse/trackpad state and acceleration, momentum, display seams/scale, frame-level cursor visibility and real-time event collisions. Use [REAL-MAC-CHECKLIST.md](REAL-MAC-CHECKLIST.md). No visual or physical verification in this phase.
