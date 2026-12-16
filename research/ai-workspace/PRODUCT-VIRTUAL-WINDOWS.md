@@ -286,6 +286,16 @@ None of these Chrome routes yielded a never-key new window to test with the inst
 
 Evidence: `never-key-reuse-results.log`, `never-key-reuse-hzznmk8a/windowserver.jsonl`, and `never-key-installed-reuse-results.log`.
 
+#### Startup reconfiguration timeout
+
+The original WindowServer trace put the 250 ms timeout for the Parachute PID after WindowServer logged applying the first camera display's mode and before creation of the second camera display. Both startup camera calls ran synchronously on the main thread. Neither the dedicated workspace display nor Parachute's reconfiguration observers had been reached: the CoreGraphics callback is registered after the camera display setup and only enqueues work; the AppKit screen-change observer, which resizes camera windows and updates previews synchronously, is registered later still. The trace does not show which system or application stack failed to acknowledge the notification.
+
+On the rebooted VM, an installed prototype created both camera displays on a background queue and kept the main thread pumping events. The one-minute load was 4.22 at launch. WindowServer showed both camera display mode applications without the original Parachute-PID timeout, then reported the same 250 ms timeout for `talagentd` (PID 600), still before any dedicated workspace display or window parking. This single changed-build run does not isolate main-thread blocking from the reboot, load difference, or other clients. Camera creation still triggers notifications even when moved off the main thread. The prototype was not shipped.
+
+The watchdog stopped GUI work at the first timeout. Neither Safari nor TextEdit reached the installed flow. The second Chrome `target=_blank` observation and the address-field/AXConfirm and context-menu alternatives were not run. The previous stable installation and ZIP were retained.
+
+Evidence: `never-key-installed-batch-6dl3vxqd/windowserver.jsonl` (original), `startup-worker-installed-e2e.log`, `never-key-installed-batch-zcue70pb/windowserver.jsonl` (prototype), and `startup-worker-prototype.patch`.
+
 ## Real-Mac reproduction (synthetic windows only)
 
 1. On macOS 14 or later, build and run using `make && open Parachute.app`. Open two windows of the same Chrome instance with disposable test pages: a text input for A and a changing clock plus a clickable marker for B. Keep B smaller than 1256 × 664 points.
