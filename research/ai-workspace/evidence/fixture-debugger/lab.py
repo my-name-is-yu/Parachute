@@ -1,0 +1,102 @@
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+from queue import Empty, Queue
+import sys
+from threading import Thread
+import time
+
+
+HTML = """<!doctype html><meta charset=utf-8><title>Parachute Debugger Fixture</title>
+<style>
+html,body{margin:0}
+button,input,canvas{position:absolute;left:12px}
+button{top:30px;width:110px;height:32px}
+input{top:72px;width:235px;height:28px}
+canvas{top:120px;background:#dfe}
+</style>
+<button id="counter">0</button><input id="entry" autofocus>
+<canvas id="ink" width=220 height=110></canvas>
+<script>
+const role = new URL(location.href).searchParams.get("role");
+document.title = "Parachute Debugger " + role;
+const emit = (kind, fields={}) => fetch("/page-result",{method:"POST",keepalive:true,
+  body:JSON.stringify({role,kind,focused:document.hasFocus(),...fields})}).catch(()=>{});
+for (const kind of ["focus","blur","visibilitychange","resize","compositionstart","compositionupdate",
+                    "compositionend","keydown","input"]) {
+  addEventListener(kind, e=>emit(kind,{value:entry.value,key:e.key,marked:e.data,
+    composing:e.isComposing,visibility:document.visibilityState}),true);
+}
+counter.onclick = () => {counter.textContent = Number(counter.textContent)+1;
+  emit("click",{count:Number(counter.textContent)});};
+const ctx = ink.getContext("2d");
+for (const kind of ["mousedown","mousemove","mouseup"])
+  ink.addEventListener(kind,e=>{
+    if(e.buttons & 1) ctx.fillRect(e.offsetX,e.offsetY,4,4);
+    emit(kind,{buttons:e.buttons,x:e.offsetX,y:e.offsetY});
+  });
+setInterval(()=>{ctx.clearRect(120,0,100,20);ctx.fillText(String(performance.now()),120,12);},125);
+emit("load",{url:location.href,bounds:[screenX,screenY,outerWidth,outerHeight]});
+</script>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def reply(self, body, mime="text/plain"):
+        data = body.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path.startswith("/trial?role="):
+            self.reply(HTML, "text/html")
+        elif self.path == "/debugger-next":
+            try:
+                command = self.server.commands.get(timeout=6)
+            except Empty:
+                command = "wait"
+            try:
+                self.reply(command)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        if self.path not in ("/debugger-result", "/page-result"):
+            self.send_error(404)
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        if not 0 < length < 4096:
+            self.send_error(400)
+            return
+        row = json.loads(self.rfile.read(length))
+        self.server.record(self.path, row)
+        self.reply("ok")
+
+
+def main():
+    output = Path(sys.argv[1])
+    port = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+    with output.open("x") as log, ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
+        server.commands = Queue()
+        server.record = lambda channel, row: print(json.dumps({"ns": time.monotonic_ns(),
+            "channel": channel, **row}), file=log, flush=True)
+        Thread(target=server.serve_forever, daemon=True).start()
+        print(f"http://127.0.0.1:{server.server_port}/trial?role=A", flush=True)
+        for line in sys.stdin:
+            command = line.strip()
+            server.record("issued", {"op": command})
+            server.commands.put(command)
+            if command == "stop":
+                break
+        server.shutdown()
+
+
+if __name__ == "__main__":
+    main()

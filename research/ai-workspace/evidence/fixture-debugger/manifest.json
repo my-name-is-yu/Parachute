@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Parachute Fixture Debugger",
+  "version": "1.0",
+  "permissions": ["activeTab", "debugger"],
+  "action": {"default_title": "Start or stop the loopback B test"},
+  "background": {"service_worker": "worker.js"}
+}
