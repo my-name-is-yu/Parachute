@@ -51,6 +51,14 @@ COMPARISON_MODES += tuple(f"compare-proxy-file-text-{arm}" for arm in
 COMPARISON_MODES += ("compare-proxy-file-text-thumb-human",) + tuple(
     f"compare-proxy-file-text-{route}-thumb-{start}-{release}-overlap"
     for route in ("input", "same") for start in ("before", "after") for release in ("early", "late"))
+COMPARISON_MODES += tuple(f"compare-proxy-file-text-phase20-{route}-{gesture}-{arm}"
+                          for gesture in ("selection", "drag")
+                          for route, arm in (("solo", "human"), ("input-logical", "overlap"),
+                                             ("input", "overlap"), ("input-primed", "overlap"),
+                                             ("input", "after-overlap"),
+                                             ("input-deferred", "after-overlap")))
+COMPARISON_MODES += ("compare-proxy-file-text-phase20-input-peer-solo",
+                     "compare-proxy-file-text-phase20-input-peer-overlap")
 EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "sky-hover-dual",
                "cdp-dual", "alternative-dual", "alternative-hover", "alternative-handover", "alternative-hover-handover",
                "sky-logical", "sky-logical-hover", "sky-dnd", "sky-dnd-sequence", "sky-dnd-after-native-start", "sky-dnd-proxy",
@@ -401,7 +409,8 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                 subprocess.run(["open", "-R", str(finder_file)], check=True, timeout=5)
                 time.sleep(.5)
             if proxy_file:
-                payload = Path(profile) / "ParachuteFile.txt"
+                payload = Path(profile) / (f"ParachuteFile-{Path(profile).name}.txt"
+                                           if file_destination == "finder" else "ParachuteFile.txt")
                 payload.write_text("Parachute synthetic file token")
                 if file_destination == "finder":
                     receive = Path(profile) / f"Parachute Receive {Path(profile).name}"

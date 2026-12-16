@@ -382,6 +382,57 @@ python3 -B run.py --runs 3 --modes \
   --output .work/phase19-repro/same-thumb.jsonl
 ```
 
+## Phase 20 — where simultaneous drags diverge
+
+The probe records tagged native mouse events at listen-only session, annotated-session, and Chrome-PID taps, off the proxy's AppKit thread. It also records the owned source's session lifecycle, queued versus consumed drag points and release, and independent destination readback. The logical-hold control creates no `NSDraggingSession`. The primed AI-first arm sends a forged drag before the human press to distinguish an established drag from session creation alone. Stock Chrome, TextEdit and Finder are unmodified.
+
+In the Phase 19 human-first dual-drag traces, comparing the intended native waypoints with trusted Chrome dragovers showed omissions at x=524 in trial 1, x=304/341 in trial 2, and none in trial 3. The AI source consumed all ten scheduled samples in each trial, but it consumed the release **337/877/1,403 ms** after the native mouse-up; individual AI events queued earlier waited up to **1,621 ms** and **1,820 ms** in trials 2 and 3. Trial 1's AI samples were not backlogged and reached the intended target, but no end/copy callback or TextEdit insertion occurred within the measurement window. A queue stall therefore cannot explain every failed destination outcome.
+
+The dylib remains a link dependency of the owned probe and its owned peer, not a system-wide hook. The replacement is gated by the main thread, HIServices caller image and left button, and a reader registered at session start and cleared at the end callback (with timeout cleanup). The logical-only control keeps its local down flag without registering a reader. The PID tap observes a tagged event in the stream addressed to Chrome, not proof that Chrome's AppKit or renderer handled it.
+
+The two-owned-source control disproves a strict one-active-session-per-login rule on this build. Both PIDs consumed logical drag events during the same interval in **3/3** trials. Their Chrome and TextEdit destinations both accepted exact outcomes in **2/3**; in the third trial Chrome accepted the peer's file but the primary source had no completed drop by readback. The two successful intervals between the later start and first end were **979 ms** and **2,874 ms**. The Chrome-bound peer alone delivered **3/3** exact drops.
+
+With the AI session primed, the human lost the **initial native down**, before a selection or a native `dragstart` could acquire capture. B had already consumed its first forged drag **171–177 ms** before A's down. In all six trials each of the session, annotated, and Chrome-PID taps recorded the down, nine drags and release aimed at Chrome. The proxy's CoreDrag samples carried forged points, not that tagged stream. Thus the trace places the loss after the PID tap and before Chrome DOM handling; it does not identify whether AppKit delivery, system drag routing downstream of the tap, or Chrome filtered the event. A local AI hold without a session did not block the human.
+
+| Condition | Exact native selection | Exact native Chrome payload drop | AI TextEdit insertion with A selecting / dragging |
+|---|---:|---:|---:|
+| Human alone | 3/3 | 3/3 | — |
+| Local AI hold, no session | 3/3 | 3/3 | — |
+| Active, primed AI session starts first | 0/3 | 0/3 | 3/3 / 1/3 |
+| Human starts first, overlapping sessions | 3/3 | 1/3 | 0/3 / 3/3 |
+| AI alone | — | — | 3/3 |
+
+For human-first selection Chrome matched **11/11** mouse phases per attempt, but none of those three AI sessions reported completion by readback. This did not repeat Phase 19's **3/3** joint results. For the native OS drag overlap, the Chrome PID tap saw both x=304 and x=341 in the two failures, but trusted DOM dragover skipped both; the successful overlap had all nine solo waypoints. One solo trial also skipped x=524, so individual omissions are not unique to overlap. B consumed all **10/10** scheduled events each time and reached TextEdit **3/3**. Its longest queue waits were **1,598/566/0 ms**; the trial with no observed stall was the only exact dual drop. The traces establish downstream delivery differences and source-loop backlog, not a causal rule that backlog prevents either drop.
+
+### Deferred start (workaround, not continuous overlap)
+
+Waiting until after A's native release before starting B preserved all three exact selections and all three exact Chrome payload drops. B inserted into TextEdit in **2/3** selection trials and **3/3** payload trials. The native drag group recovered all nine Chrome dragover waypoints in each trial. This avoids competing for initial capture, but serializes the gestures; it is not evidence of independent continuous OS drags.
+
+### Finder: control still fails exact readback
+
+The first revision used a unique payload name and waited for a late source callback and copy. The second also verified the topmost layer-zero destination window and system-wide AX hit, started with a small source-local drag, and held the final point for 900 ms. The native control made **1/3** exact copies in each revision. In the second revision all three targets were the expected Finder `AXList`, Finder's PID tap saw all three mouse-ups, and the source reported copy **3/3**, about **1.2–1.3 s** after the release checkpoint. In two trials the verified folder still lacked the expected bytes more than three seconds after the copy callback. This places the remaining discrepancy after target selection and release; the trace cannot tell whether Finder copied elsewhere or never wrote the item. A Finder-side destination/file-operation trace would discriminate those outcomes. The baseline gate for interpreting no-warp Finder reliability remains unmet.
+
+Treat the no-warp results as exploratory, not a replacement for the baseline. The first revision saw **1/3** exact copies both solo and with human hover. The second revision's no-warp sweep stopped after one solo result with no copy and one overlap that hit the runner deadline (`_queue.Empty`); the recovery subprocess exited 0. There is no complete three-run no-warp matrix against a validated native control.
+
+### Reproduction
+
+```sh
+mkdir -p .work/phase20-repro
+python3 -B run.py --runs 3 --modes \
+  compare-proxy-file-text-phase20-solo-selection-human compare-proxy-file-text-phase20-input-logical-selection-overlap \
+  compare-proxy-file-text-phase20-input-primed-selection-overlap compare-proxy-file-text-phase20-input-selection-after-overlap \
+  compare-proxy-file-text-phase20-solo-drag-human compare-proxy-file-text-phase20-input-logical-drag-overlap \
+  compare-proxy-file-text-phase20-input-primed-drag-overlap compare-proxy-file-text-phase20-input-drag-after-overlap \
+  compare-proxy-file-text-input-solo \
+  --output .work/phase20-repro/gesture.jsonl
+python3 -B run.py --runs 3 --modes compare-proxy-file-text-phase20-input-peer-solo \
+  compare-proxy-file-text-phase20-input-peer-overlap --output .work/phase20-repro/owned.jsonl
+python3 -B run.py --runs 3 --modes compare-proxy-file-text-phase20-input-deferred-selection-after-overlap \
+  compare-proxy-file-text-phase20-input-deferred-drag-after-overlap --output .work/phase20-repro/deferred.jsonl
+python3 -B run.py --runs 3 --modes compare-proxy-file-finder-native \
+  compare-proxy-file-finder-input-solo compare-proxy-file-finder-input-overlap --output .work/phase20-repro/finder.jsonl
+```
+
 ## Still open
 
 - Finder's in-app drag events, TextEdit's incoming-drop callbacks, TextEdit hover, selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. Native thumb tests and Chrome's explicit DOM pointer capture are distinct tests, not proof of arbitrary OS capture.
