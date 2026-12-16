@@ -171,6 +171,10 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         }
         emit("windows", ["pid": getpid(), "human": human.windowNumber, "target": target.windowNumber,
                          "appClass": String(describing: type(of: NSApp!))])
+        if CommandLine.arguments.contains("continuity-mouse") {
+            emit("human-pad-position", ["x": human.frame.midX,
+                                        "y": CGDisplayBounds(CGMainDisplayID()).height - human.frame.minY - 35])
+        }
         let timer = Timer(timeInterval: continuityProbe ? 0.008 : 0.04, repeats: true) { _ in
             MainActor.assumeIsolated {
                 if editor.string.isEmpty && human.isKeyWindow && NSApp.isActive &&
@@ -305,6 +309,20 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
 }
 
 final class ContinuityMousePad: NSView {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways,
+                                                             .mouseEnteredAndExited, .mouseMoved],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) { emit("human-pad-enter") }
+    override func mouseExited(with event: NSEvent) { emit("human-pad-exit") }
+    override func mouseMoved(with event: NSEvent) {
+        emit("human-pad-move", ["x": event.locationInWindow.x, "y": event.locationInWindow.y,
+                                "marker": event.cgEvent?.getIntegerValueField(.eventSourceUserData) ?? 0])
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) {}
     override func mouseUp(with event: NSEvent) {}

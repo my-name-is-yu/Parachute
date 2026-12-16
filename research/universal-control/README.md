@@ -131,6 +131,8 @@ python3 focus_stock_trials.py .work/getter-blender-left Blender Untitled org.ble
 
 Repeat the Blender arm in a fresh output directory with the same scene reset to Z=0 and pointer X=660 or 710. Frame capture changes cadence; this mode records each event and a following plain move, not another drag. Run the PID tap concurrently with a matched gesture in the disposable app; it requires existing Input Monitoring access.
 
+For the two-drag Blender diagnostic, use the same waypoints with `--minimal --pointer 660 489 --diagnostic repeat` or `--diagnostic perturb` instead of `--frames`, and verify Z=0 before each arm. Only the perturbation arm moves the real cursor between synthetic drag samples. See [real-cursor borrowing](CURSOR-BORROWING.md) for the separate degraded experiment and [scoreboard mapping](COMPATIBILITY.md#scoreboard-mapping-across-processes) for the two-client read-only probe.
+
 ## Proxy integration boundary
 
 Launch `.work/control JOURNAL_DIR`, write one UTF-8 JSON object per line to stdin, and read one result line per request. Reuse a private durable directory for the journal across restarts. `.work/control --windows` is a harness-only discovery helper. No proxy code is changed.

@@ -386,15 +386,36 @@ All 24 step captures completed, the parked cursor and shared button did not chan
 
 Evidence: `.work/getter-blender-{left,center,right}/`, the corresponding JSONL traces, and `.work/getter-blender-z-{left,center,right}.png`.
 
+#### After-drag perturbation and repeat
+
+Both Blender arms started with the Move gizmo active at Z=0 and the actual pointer at (660,489). Both sent the same framed gestures twice, without re-priming between them. Only the perturbation arm warped the actual pointer to (660,530) **after drag sample 1 and its capture**, then returned it to (660,489) after the first up and before the second down. All 15 event frames completed in each arm.
+
+| Arm (Z, meters) | First down | First drag 1 | First drag 2–4 and up | Second down | Second drag 1–4 and up |
+|---|---:|---:|---:|---:|---:|
+| Parked control | 0 | −0.57191 | −0.57191 | −0.57191 | −1.1599 |
+| Parked, then 41 pt down after drag 1 | 0 | 0 | −1.545 | −1.545 | −1.545 |
+
+The pre-warp first capture in the shifted arm did not yet show a transform, so that trial alone cannot localize the first live getter invocation. Together with the parked plateau, the earlier stationary (660,530) result, and the separate [borrowed waypoint run](CURSOR-BORROWING.md) whose Z changed on multiple successive drags (0 → +0.53451 → +1.0981 → +1.6879), the data support a live motion-phase dependency rather than a start-only value. Screen captures are not direct tracing of the GHOST mode or proof of a read on every event. The second control drag moved a further −0.58799 m; the shifted second drag did not move the object after restoring the original real pointer. That repeat is history-sensitive at the operation level, but the first drag also changed object/gizmo geometry: identical screen coordinates do not guarantee the second press grabbed the same handle. This does not isolate capture history from a changed hit test. The two arms each kept 70/70 typed characters and showed no AX focus notifications, foreground change or key loss.
+
+Evidence: `.work/matched-blender-repeat/` and `.work/reset-blender-perturb/` (including `z.png` and the associated JSONL traces). No second-drag Tiled arm was run.
+
 ### Chess: PID tap observations
 
 The listen-only Chess PID tap saw all seven gesture records in both arms on the already-advanced white-turn board. Match by event number 17 to exclude an additional priming-associated type 1 record at (0,0). Gesture phases, positions, pressure, flags, click state, button number, subtype and pointer-window fields matched; the initial move's Y delta did not (HID 15, private 0, with differing pointer setup); down through up deltas matched. Source PID (41), source-state field 45 (HID=1, private readback was not a valid public state-ID enum value), secondary window field 52 (440579 vs 190), and field 101 (60 vs the private probe marker) differed. These readings are at the PID tap, not a view handler or evidence that Chess tests any of those fields.
 
 Neither arm made the attempted move on that advanced board. The earlier valid paired g-file result (HID moved/private did not) did not have a tap. A new private arm at local (520,493)→(520,447) **did** move a pawn and changed the turn to Black, with all seven PID records, 70/70 human typing, no observed AX focus notification/foreground/key loss, and no sampled real cursor move or shared left hold. The attempted matched HID arm was refused before dispatch because White was no longer to move. This disproves a blanket Chess private-route failure but does not identify a field that explains the earlier failure. Evidence: `.work/chess-pidtap-{foreground,private,f-private,f-hid}*`.
 
+### Scoreboard mapping across processes
+
+Two simultaneous owned `GetterTrace` clients reported WindowServer connection IDs **799367** and **1039415**. Their scoreboard wrappers were private (different VM object IDs). However, recursive Mach VM region information for the dereferenced cursor and button bytes showed **the same full VM object ID**, `a1b6972ed68caf6a`, and the same object offsets, `0x18000` and `0x181dc`, at different virtual addresses (`0x1033a8000` and `0x1048e4000` for the pointer). Both pages reported `SM_TRUESHARED` and current/max `VM_PROT_READ`. These clients share the same state bytes for the tested getters within this GUI session; distinct connection IDs do not select independent copies. This does not establish the layout of other pages or visibility across login sessions. The WindowServer writer and other connection-specific fields were not inspected.
+
+Build `GetterTrace.m` as in the README and run two copies of `.work/getter-trace --scoreboard 662c0d40` concurrently. The offset is specific to 25G83 and points to the cached scoreboard slot identified in its disassembly. The probe reads only its own address space; no system process was attached. Evidence: `.work/board-{a,b}.log`.
+
+The private `SLSWarpCursorPosition` symbol takes a connection in the public warp path: disassembly shows `SLWarpMouseCursorPosition` calling `SLSMainConnectionID`, then tail-calling it. The public path demonstrably moves the cursor seen by another process, so a connection argument alone is not a receiver-only setter. `SLSSetConnectionProperty` is exported, but no property tied to these read-only bytes was identified or written. No single-connection pointer/button write API was demonstrated.
+
 ### Real-cursor borrowing (degraded, separate)
 
-The Blender/Tiled parked-point measurements are setup perturbations, not cursor sharing during a gesture. The SDK documents that warp changes the global cursor without emitting a move event, and mouse/cursor association changes absolute coordinates for the foreground application while still exposing deltas. Neither provides receiver-only state. A live query-window borrow/hide/restore with hover, lost-move and cursor-visibility controls was not measured here; do not infer continuity from warp producing no event or from the stationary-cursor typing arms. This is not a broker route.
+See [CURSOR-BORROWING.md](CURSOR-BORROWING.md). A timed warp and restore is not a per-connection pointer.
 
 ### Stock TextMate launch boundary (SIP enabled)
 
