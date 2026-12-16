@@ -60,6 +60,19 @@ xcrun swiftc -swift-version 6 IMKRegistration.swift -o .work/imk-registration
 .work/imk-registration "$HOME/Library/Input Methods/IMKCanary.app"
 ```
 
+### Receiver routing and holdout
+
+Use the standard broker and fixture builds, then run serially on the isolated desktop:
+
+```sh
+xcrun swiftc -swift-version 6 -parse-as-library -D ROUTING_PROBE Control.swift RoutingProbe.swift -o .work/routing-probe
+python3 routing.py .work/routing-run appkit textedit chrome
+python3 phase2.py .work/query-run receiver-query
+python3 heldout.py .work/holdout-run CotEditor
+```
+
+The routing probe deliberately tests keys that can reach the wrong window; the query probe sends only owned-fixture input. The holdout requires CotEditor already installed and through its normal first-open confirmation. Its generic selectors and operation list are fixed; do not change the broker after looking at the holdout's inventory.
+
 ## Proxy integration boundary
 
 Launch `.work/control JOURNAL_DIR`, write one UTF-8 JSON object per line to stdin, and read one result line per request. Reuse a private durable directory for the journal across restarts. `.work/control --windows` is a harness-only discovery helper. No proxy code is changed.
@@ -69,6 +82,8 @@ Launch `.work/control JOURNAL_DIR`, write one UTF-8 JSON object per line to stdi
 {"target":{"pid":4242,"windowID":123},"operation":"click","id":"755e320a-cf5e-45fb-8916-09fa02e6ae7c","element":{"x":182,"y":206},"expect":{"element":{"name":"Counter"},"value":"1"}}
 ```
 
-Selectors use exact AX identifier/title/description, AX role, or absolute Quartz global coordinates in points (not proxy pixels); supplied qualifiers are conjunctive. The selected element must be in the exact target window tree. The window match rejects ambiguous CG/AX geometry rather than using title alone; bounds-based identity is still a prototype heuristic. Use fresh scene information and no concurrent clients to one target. Other operations are `replaceText` with `text`, `selectText` with a UTF-16 `selection:{location,length}`, `increment`, `decrement`, and `scrollToVisible`. These last three routes are implemented but not validated in this batch. `replaceSelectedText` requires both `text` and the already-selected UTF-16 range; it does not select the range for the caller. The experimental `replaceRangeWithText` tests the provider's parameterized attribute with those same fields and does not require an existing selection. Both range mutations verify the exact complete AX text splice rather than a caller-supplied postcondition. Neither is atomic with its preflight or a fallback for the other. No implicit raw-event fallback, key routing, focus restoration, menu activation or pasteboard mutation.
+Selectors use exact AX identifier/title/description, AX role, or absolute Quartz global coordinates in points (not proxy pixels); supplied qualifiers are conjunctive. The selected element must be in the exact target window tree. The window match rejects ambiguous CG/AX geometry rather than using title alone; bounds-based identity is still a prototype heuristic. Use fresh scene information and no concurrent clients to one target. Other operations are `replaceText` with `text`, `selectText` with a UTF-16 `selection:{location,length}`, `increment`, `decrement`, and `scrollToVisible`. `editText` and `replaceSelectedText` require `text` and the already-selected UTF-16 range. The experimental `replaceRangeWithText` tests the provider's parameterized attribute without requiring an existing selection. Both range routes verify the complete AX text splice and are not atomic with preflight or fallbacks for one another.
+
+`retargetInactive` is diagnostic: one AXMain write, AX window readback, and activation monitoring, with no key posting. `pressMenuItem` accepts an already-exposed item under the target window only. `replaceDocumentText` (TextEdit) requires a text-area selector, `expectedText`, and replacement `text`. `renameFile` (Finder) requires an absolute `filePath` inside the represented window's folder and a new single-component name in `text`. The adapters require existing Automation permission. There is no raw-event, application-menu-open, or pasteboard fallback. `drag`, `shortcut`, and `newWindow` refuse rather than using global state.
 
 `observed` means a requested AX effect changed from unsatisfied to satisfied, with no detected interruption during a bounded sample. `unknown` means dispatch may have happened; a proxy may verify from fresh pixels or an app-native observation, but must not resend the request or try a second route blindly. A mutation ID is claimed on disk before dispatch; a crash can leave it claimed before effect. `duplicate` is not a success receipt. `refused` means no dispatch; a refusal after the final focus gate may already have consumed the ID. `alreadySatisfied` indicates no operation was needed. `interference` conservatively reports a sampled difference or human-focus notification, not necessarily a proven responder loss; inspect `focusChanged` and `focusNotification` separately. Neither polling nor notifications prove the absence of all transient changes. The process cannot inspect another app's real IME composition; fixtures independently record their simulated marked-text lifetime.

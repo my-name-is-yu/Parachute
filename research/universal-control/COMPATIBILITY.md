@@ -91,3 +91,32 @@ One scored trial per phase-3 dispatch row. The selected-text trials replaced UTF
 | Same-PID Chrome / private key stamped for B | Both private calls made, but only A's DOM saw trusted `x` down/up and input; A changed to `zxseed`, B logged no keys/input. | A's synthetic foreground typing was disturbed. No real IME trial. |
 
 No AppKit arm in this follow-up showed a sampled cursor delta. H denotes observed synthetic marked-text, responder, and key/active continuity in the human editor, not a physical IME trial.
+
+## Final compatibility
+
+| App or framework | Verified route/effect | Boundary |
+|---|---|---|
+| AppKit / SwiftUI | Scoped AX buttons and text; exact selections; AppKit selected-text splice | AX can succeed without general key delivery; Canvas drag requires receiver support. |
+| AppKit routing fixture | Same-app element AX focus established B's responder while A retained key and mark. Private drag painted with first-mouse acceptance and a local latch. | Inactive AXMain moved AX window reports, not actual key or text delivery. For production callers there is no reliable external first-mouse/key-eligibility preflight. |
+| TextEdit | AX selected-range splice; pre-authorized document Apple Event; inactive AXMain followed by PID keys changed B to `zxseed\n` in the probe. | No general key guarantee; parameterized range write did not work. |
+| Chrome 154 | With renderer AX already enabled: scoped semantic controls and same-profile B whole-field write, with trusted DOM input even without document focus. | No B range splice or omnibox callback; inactive AXMain sent key events to B's document, not text to its editor. No same-window concurrent tab isolation or real IME claim. |
+| Safari | AX button effect, selection readback. | Tested AX splice did not change text; Apple Events JavaScript blocked by existing Developer setting. |
+| Electron fixture | AX semantic button, whole-text and selection through fixture opt-in. | No generic Canvas route; no claim about unmodified Electron apps. |
+| Finder | Pre-authorized window-folder-scoped file-name Apple Event, verified by filesystem identity and byte readback. | Generic AX file click refused. |
+| Firefox | Inspected limited AX tree. | No generic mutations submitted; exploratory use preceded evaluation. |
+| CotEditor 7.2.1 | Frozen generic broker: 2/8 observed, 6/8 refused. | One fresh third-party native app; not evidence about all cross-platform frameworks. |
+
+### CotEditor fixed operation list
+
+| Request | Result | Evidence |
+|---|---|---|
+| Click named Find button | Refused | No exact pressable button matching the fixture's selector; other buttons were present. |
+| Type committed text | Observed | Whole-field `AXValue` exact readback; duplicate suppressed; H 11/11. |
+| Select first four UTF-16 units | Observed | Exact `AXSelectedTextRange` readback; duplicate suppressed; H 11/11. |
+| Scroll editor into view | Refused | Editor did not expose `AXScrollToVisible`. Its parent scroll area advertised page-scroll actions not supported by this request. |
+| Drag | Refused | No external first-mouse, key eligibility or held-state evidence. |
+| Find menu item | Refused | No exact menu item under the target window. No application-menu fallback. |
+| Shortcut | Refused | No verified window-scoped route; no foreground sample in this fast refusal, no dispatch. |
+| New window | Refused | No verified window-scoped route. |
+
+Except where noted, the refused requests had only 1–4 foreground samples, all with the synthetic mark. No visual effect criterion was required for the two AX text operations.

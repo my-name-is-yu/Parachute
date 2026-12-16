@@ -253,7 +253,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
     parser.add_argument("mode", choices=["state", "skylight", "inactive", "mouse-routing",
-                                         "browser", "automation", "chrome-startup", "chrome-keys"])
+                                         "browser", "automation", "chrome-startup", "chrome-keys", "receiver-query"])
     parser.add_argument("parameters", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     output = args.output.resolve()
@@ -269,6 +269,8 @@ def main():
                        "mouse-tracking", "inactive-mouse-first"])
     elif args.mode == "chrome-keys":
         chrome_keys(output)
+    elif args.mode == "receiver-query":
+        state(output, ["mouse-query-private", "mouse-query-session", "scoped-key", "inactive-scoped-key"])
     elif args.mode == "browser":
         owner, *command = args.parameters
         browser(output, owner, command)

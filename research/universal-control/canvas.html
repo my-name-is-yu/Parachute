@@ -22,7 +22,7 @@ if (keyProbe && /^[AB]-[a-f0-9]+$/.test(keyProbe)) {
   const editor = document.querySelector('#editor');
   const state = () => ({label, focused: document.hasFocus(), editor: document.activeElement === editor,
                         value: editor.value});
-  editor.focus();
+  if (!new URLSearchParams(location.search).has('routing') || label === 'A') editor.focus();
   for (const event of ['focus', 'blur']) {
     window.addEventListener(event, () => log(`key-probe-${event}`, state()));
   }
@@ -30,6 +30,7 @@ if (keyProbe && /^[AB]-[a-f0-9]+$/.test(keyProbe)) {
     document.addEventListener(event, e => log(`key-probe-${event}`,
       {...state(), key: e.key, trusted: e.isTrusted}));
   }
+  document.addEventListener('routing-probe', () => log('omnibox-script-ran', state()));
   log('key-probe-ready', state());
 }
 document.querySelector('#count').onclick = () => {

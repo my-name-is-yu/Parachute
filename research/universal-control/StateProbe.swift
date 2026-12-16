@@ -143,6 +143,8 @@ final class ProbeApplication: NSApplication {
                                  "active": isActive, "keyWindow": keyWindow?.windowNumber ?? 0,
                                  "x": point.x, "y": point.y,
                                  "globalHeld": buttons & 1 != 0, "pressedMouseButtons": buttons,
+                                 "combinedHeld": CGEventSource.buttonState(.combinedSessionState, button: .left),
+                                 "hidHeld": CGEventSource.buttonState(.hidSystemState, button: .left),
                                  "tagged": event.cgEvent?.getIntegerValueField(.eventSourceUserData)
                                      == probeMarker + Int64(arm)])
         }
@@ -200,7 +202,8 @@ extension Fixture {
     }
 
     func pidEvents(_ arm: Int, inactive: Bool = false, focusOnly: Bool = false, firstMouse: Bool = false,
-                   mouseSubtype: Int64? = nil, preventKey: Bool = false, track: Bool = false) {
+                   mouseSubtype: Int64? = nil, preventKey: Bool = false, track: Bool = false,
+                   sourceState: CGEventSourceStateID? = nil, scopedKey: Bool = false) {
         let postPermission = CGPreflightPostEventAccess()
         emit("pid-begin", ["arm": arm, "postPermission": postPermission])
         guard postPermission else { emit("pid-refused", ["reason": "post access unavailable"]); return }
@@ -212,7 +215,7 @@ extension Fixture {
         let initialCursor = CGEvent(source: nil)?.location
         let monitorID = CGMainDisplayID()
         let mainBottom = NSScreen.screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32) == monitorID }?.frame.maxY
-        let stateID: CGEventSourceStateID = arm == 1 ? .combinedSessionState : .privateState
+        let stateID: CGEventSourceStateID = sourceState ?? (arm == 1 ? .combinedSessionState : .privateState)
         guard let mainBottom else { emit("pid-refused", ["reason": "main screen missing"]); return }
         emit("pid-source-start", ["arm": arm, "state": stateID.rawValue])
         guard let source = CGEventSource(stateID: stateID) else {
@@ -226,7 +229,43 @@ extension Fixture {
             canvases.first?.track = track
             (target as? ProbeWindow)?.preventKey = preventKey
         }
-        if arm == 6 {
+        var mayPost = !focusOnly
+        var restoreKey: (() -> Void)?
+        if scopedKey {
+            let app = AXUIElementCreateApplication(getpid())
+            func setFocusedWindow(_ window: NSWindow) -> AXError {
+                var values: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(app, "AXWindows" as CFString, &values) == .success,
+                      let axWindows = values as? [AXUIElement] else { return .failure }
+                let candidates = axWindows.filter { candidate in
+                    var title: CFTypeRef?
+                    return AXUIElementCopyAttributeValue(candidate, "AXTitle" as CFString, &title) == .success &&
+                        title as? String == window.title
+                }
+                guard candidates.count == 1 else { return .failure }
+                return AXUIElementSetAttributeValue(app, "AXFocusedWindow" as CFString, candidates[0])
+            }
+            let wasActive = NSApp.isActive
+            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            skyFocusRecord(getpid(), window: Int32(target.windowNumber))
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.12))
+            let recordKey = target.isKeyWindow
+            if !recordKey {
+                emit("scoped-key-ax", ["status": setFocusedWindow(target).rawValue])
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.12))
+            }
+            mayPost = target.isKeyWindow && NSApp.isActive == wasActive &&
+                NSWorkspace.shared.frontmostApplication?.processIdentifier == front
+            emit("scoped-key-gate", ["recordKey": recordKey, "targetKey": target.isKeyWindow,
+                                      "humanKey": human.isKeyWindow, "active": NSApp.isActive, "mayPost": mayPost])
+            if target.isKeyWindow {
+                restoreKey = {
+                    if recordKey { skyFocusRecord(getpid(), window: Int32(human.windowNumber)) }
+                    else { emit("scoped-key-restore", ["status": setFocusedWindow(human).rawValue]) }
+                }
+                if !mayPost { restoreKey?() }
+            }
+        } else if arm == 6 {
             if inactive {
                 skyFocusRecord(getpid(), window: Int32(human.windowNumber), subtype: 0x02)
                 RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.12))
@@ -244,7 +283,7 @@ extension Fixture {
                                                "active": NSApp.isActive,
                                                "frontPID": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0])
         }
-        if !focusOnly && (arm == 3 || arm == 5 || arm == 6) {
+        if mayPost && (arm == 3 || arm == 5 || arm == 6) {
             for down in [true, false] {
                 guard let event = CGEvent(keyboardEventSource: source, virtualKey: arm == 3 ? 17 : 7,
                                           keyDown: down) else { return }
@@ -256,7 +295,11 @@ extension Fixture {
                     event.postToPid(getpid())
                 }
             }
-        } else if !focusOnly {
+            if scopedKey {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.12))
+                restoreKey?()
+            }
+        } else if mayPost {
             for (type, x) in [(CGEventType.leftMouseDown, 45), (.leftMouseDragged, 82), (.leftMouseUp, 110)] {
                 let localPoint = CGPoint(x: x, y: 31)
                 let nsPoint = target.convertPoint(toScreen: localPoint)

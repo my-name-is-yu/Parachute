@@ -86,6 +86,14 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
                 case "mouse-nonkey\n": self.pidEvents(7, firstMouse: true, preventKey: true)
                 case "mouse-tracking\n": self.pidEvents(7, firstMouse: true, track: true)
                 case "inactive-mouse-first\n": self.pidEvents(7, inactive: true, firstMouse: true)
+                case "mouse-query-private\n": self.pidEvents(7, firstMouse: true, preventKey: true)
+                case "mouse-query-session\n": self.pidEvents(7, firstMouse: true, preventKey: true, sourceState: .combinedSessionState)
+                case "scoped-key\n": self.pidEvents(6, scopedKey: true)
+                case "inactive-scoped-key\n": self.pidEvents(6, inactive: true, scopedKey: true)
+                case "observe-routing\n":
+                    self.target?.makeFirstResponder(nil)
+                    ProbeApplication.activeProbe = 5
+                    emit("routing-observe")
                 default: break
                 }
             }
@@ -99,7 +107,9 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
                                          replacementRange: NSRange(location: NSNotFound, length: 0))
                 }
                 emit("human", ["active": NSApp.isActive, "key": human.isKeyWindow,
-                               "responder": human.firstResponder === editor, "marked": editor.hasMarkedText()])
+                               "responder": human.firstResponder === editor, "marked": editor.hasMarkedText(),
+                               "targetKey": target.isKeyWindow,
+                               "targetResponder": self.probeEditor.map { target.firstResponder === $0 } ?? false])
             }
         }
         RunLoop.main.add(timer, forMode: .common)

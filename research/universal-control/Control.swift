@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CoreServices
 import Darwin
 
 struct Target: Codable {
@@ -26,7 +27,8 @@ struct Expectation: Codable {
 
 enum Operation: String, Codable {
     case inspect, click, replaceText, selectText, replaceSelectedText, replaceRangeWithText
-    case increment, decrement, scrollToVisible
+    case editText, retargetInactive, replaceDocumentText, renameFile
+    case increment, decrement, scrollToVisible, pressMenuItem, drag, shortcut, newWindow
 }
 
 struct Request: Codable {
@@ -37,6 +39,8 @@ struct Request: Codable {
     var text: String? = nil
     var selection: Selection? = nil
     var expect: Expectation? = nil
+    var expectedText: String? = nil
+    var filePath: String? = nil
 }
 
 struct Node: Codable {
@@ -204,18 +208,24 @@ enum Action {
     case perform(String)
     case set(String, CFTypeRef)
     case parameterized(String, CFTypeRef)
+    case appleEvent(String, NSAppleScript)
 
     var name: String {
         switch self {
         case let .perform(name), let .set(name, _), let .parameterized(name, _): name
+        case let .appleEvent(name, _): name
         }
     }
 
-    func send(to element: AXUIElement) -> AXError {
+    func send(to element: AXUIElement) -> Int32 {
         switch self {
-        case let .perform(name): AXUIElementPerformAction(element, name as CFString)
-        case let .set(name, value): AXUIElementSetAttributeValue(element, name as CFString, value)
-        case let .parameterized(name, value): sendParameterized(name, value, to: element)
+        case let .perform(name): return AXUIElementPerformAction(element, name as CFString).rawValue
+        case let .set(name, value): return AXUIElementSetAttributeValue(element, name as CFString, value).rawValue
+        case let .parameterized(name, value): return sendParameterized(name, value, to: element).rawValue
+        case let .appleEvent(_, script):
+            var errors: NSDictionary?
+            _ = script.executeAndReturnError(&errors)
+            return errors == nil ? 0 : (errors?[NSAppleScript.errorNumber] as? NSNumber)?.int32Value ?? -1
         }
     }
 
@@ -229,10 +239,16 @@ func action(_ request: Request, for element: AXUIElement) -> Action? {
     guard read(element, "AXEnabled") as? Bool != false else { return nil }
     let name: String
     switch request.operation {
-    case .inspect: return nil
+    case .inspect, .replaceDocumentText, .renameFile, .drag, .shortcut, .newWindow: return nil
     case .click:
         guard ["AXButton", "AXCheckBox", "AXRadioButton", "AXSwitch"].contains(role(element)) else { return nil }
         name = "AXPress"
+    case .pressMenuItem:
+        guard role(element) == "AXMenuItem" else { return nil }
+        name = "AXPress"
+    case .retargetInactive:
+        guard role(element) == "AXWindow", writable(element, "AXMain") else { return nil }
+        return .set("AXMain", kCFBooleanTrue)
     case .increment: name = "AXIncrement"
     case .decrement: name = "AXDecrement"
     case .scrollToVisible: name = "AXScrollToVisible"
@@ -248,7 +264,7 @@ func action(_ request: Request, for element: AXUIElement) -> Action? {
         var range = CFRange(location: selection.location, length: selection.length)
         guard let encoded = AXValueCreate(.cfRange, &range) else { return nil }
         return .set("AXSelectedTextRange", encoded)
-    case .replaceSelectedText:
+    case .replaceSelectedText, .editText:
         guard let text = request.text, request.selection != nil,
               ["AXTextField", "AXTextArea"].contains(role(element)),
               writable(element, "AXSelectedText") else { return nil }
@@ -263,6 +279,88 @@ func action(_ request: Request, for element: AXUIElement) -> Action? {
         return .parameterized(attribute, ["AXReplacementRange": encoded, "AXReplacementText": text] as CFDictionary)
     }
     return actions(element).contains(name) ? .perform(name) : nil
+}
+
+func inactiveApp(_ pid: pid_t) -> Bool {
+    NSRunningApplication(processIdentifier: pid)?.isActive == false &&
+        NSWorkspace.shared.frontmostApplication?.processIdentifier != pid
+}
+
+func literal(_ value: String) -> String {
+    "\"" + value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+}
+
+func objectModelAvailable(_ bundleID: String, pid: pid_t) -> Bool {
+    guard NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).map(\.processIdentifier) == [pid] else {
+        return false
+    }
+    let address = NSAppleEventDescriptor(processIdentifier: pid)
+    return withExtendedLifetime(address) {
+        guard let descriptor = address.aeDesc else { return false }
+        return AEDeterminePermissionToAutomateTarget(descriptor, 0x636F7265, 0x67657464, false) == noErr &&
+            AEDeterminePermissionToAutomateTarget(descriptor, 0x636F7265, 0x73657464, false) == noErr
+    }
+}
+
+func documentTextAction(_ request: Request, window: AXUIElement) -> Action? {
+    guard objectModelAvailable("com.apple.TextEdit", pid: request.target.pid),
+          let title = read(window, "AXTitle") as? String, !title.isEmpty,
+          let initial = request.expectedText, let replacement = request.text else { return nil }
+    let script = NSAppleScript(source: """
+    tell application id "com.apple.TextEdit"
+        set candidates to every document whose name is \(literal(title))
+        if (count of candidates) is not 1 then error "Document is missing or ambiguous"
+        set doc to item 1 of candidates
+        considering case
+            if (text of doc as text) is not \(literal(initial)) then error "Document text changed"
+        end considering
+        set text of doc to \(literal(replacement))
+    end tell
+    """)
+    guard let script, script.compileAndReturnError(nil) else { return nil }
+    return .appleEvent("AppleEvents.document.text", script)
+}
+
+struct FileRename {
+    let route: Action
+    let before: () -> Bool
+    let after: () -> Bool
+
+    init?(_ request: Request, window: AXUIElement) {
+        guard objectModelAvailable("com.apple.finder", pid: request.target.pid),
+              let title = read(window, "AXTitle") as? String, !title.isEmpty,
+              let path = request.filePath, path.hasPrefix("/"), !path.contains("\0"),
+              let name = request.text, !name.isEmpty, name != ".", name != "..",
+              !name.contains("/"), !name.contains(":"), !name.contains("\0") else { return nil }
+        let source = URL(fileURLWithPath: path).standardizedFileURL
+        let folder = source.deletingLastPathComponent().resolvingSymlinksInPath()
+        guard source.deletingLastPathComponent().path == folder.path, source.lastPathComponent != name else { return nil }
+        let destination = folder.appendingPathComponent(name)
+        func identity(_ url: URL) -> NSObject? {
+            guard let values = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.isRegularFileKey, .fileResourceIdentifierKey]),
+                  values.isRegularFile == true else { return nil }
+            return values.fileResourceIdentifier as? NSObject
+        }
+        func absent(_ url: URL) -> Bool {
+            var info = stat()
+            return lstat(url.path, &info) != 0 && errno == ENOENT
+        }
+        guard let inode = identity(source), absent(destination) else { return nil }
+        let script = NSAppleScript(source: """
+        tell application id "com.apple.finder"
+            set candidates to every Finder window whose name is \(literal(title))
+            if (count of candidates) is not 1 then error "Window is missing or ambiguous"
+            set folderRef to target of item 1 of candidates as alias
+            if POSIX path of folderRef is not \(literal(folder.path + "/")) then error "Window folder changed"
+            if exists item \(literal(name)) of folderRef then error "Destination exists"
+            set name of file \(literal(source.lastPathComponent)) of folderRef to \(literal(name))
+        end tell
+        """)
+        guard let script, script.compileAndReturnError(nil) else { return nil }
+        route = .appleEvent("AppleEvents.file.name", script)
+        before = { identity(source) == inode && absent(destination) }
+        after = { absent(source) && identity(destination) == inode }
+    }
 }
 
 struct Focus {
@@ -352,16 +450,51 @@ func run(_ request: Request, journal: URL) -> Result {
                         x: point.map { Double($0.midX) }, y: point.map { Double($0.midY) })
         })
     }
-    guard let id = request.id, let selector = request.element else { return refuse("mutation requires id and selector") }
-    guard let control = resolve(selector, in: window, nodes: nodes, supports: { action(request, for: $0) != nil }),
-          let route = action(request, for: control) else { return refuse("missing capability or ambiguous element") }
+    guard let id = request.id else { return refuse("mutation requires an id") }
+    switch request.operation {
+    case .drag: return refuse("first-mouse, key eligibility, and drag state cannot be established externally")
+    case .shortcut, .newWindow: return refuse("no verified window-scoped capability")
+    default: break
+    }
+    let control: AXUIElement
+    let route: Action
+    var rename: FileRename?
+    if request.operation == .retargetInactive {
+        guard inactiveApp(request.target.pid) else { return refuse("retarget requires an inactive application") }
+        guard let selected = action(request, for: window) else { return refuse("window does not expose writable AXMain") }
+        control = window
+        route = selected
+    } else if request.operation == .renameFile {
+        guard let plan = FileRename(request, window: window) else {
+            return refuse("no verified file adapter, file identity, or existing Automation permission")
+        }
+        rename = plan
+        control = window
+        route = plan.route
+    } else {
+        guard let selector = request.element else { return refuse("mutation requires a selector") }
+        if request.operation == .replaceDocumentText {
+            guard let selected = resolve(selector, in: window, nodes: nodes, supports: {
+                role($0) == "AXTextArea" && textValue($0) != nil
+            }), let adapter = documentTextAction(request, window: window) else {
+                return refuse("no verified document adapter, text oracle, or existing Automation permission")
+            }
+            control = selected
+            route = adapter
+        } else {
+            guard let selected = resolve(selector, in: window, nodes: nodes, supports: { action(request, for: $0) != nil }),
+                  let resolved = action(request, for: selected) else { return refuse("missing capability or ambiguous element") }
+            control = selected
+            route = resolved
+        }
+    }
     let verifier: (() -> Bool)?
     var textPrecondition: (() -> Bool)?
-    if request.operation == .replaceSelectedText || request.operation == .replaceRangeWithText {
+    if [.replaceSelectedText, .replaceRangeWithText, .editText].contains(request.operation) {
         guard let text = request.text, let selection = request.selection,
               let initial = read(control, "AXValue") as? String,
               let range = textRange(selection, in: initial) else { return refuse("invalid text range") }
-        let requiresSelection = request.operation == .replaceSelectedText
+        let requiresSelection = request.operation != .replaceRangeWithText
         guard !requiresSelection || selectionValue(control) == selection else {
             return refuse("current selection does not match requested text range")
         }
@@ -371,6 +504,19 @@ func run(_ request: Request, journal: URL) -> Result {
         }
         let expected = initial.replacingCharacters(in: range, with: text)
         verifier = { (read(control, "AXValue") as? String) == expected }
+    } else if request.operation == .retargetInactive {
+        verifier = {
+            inactiveApp(request.target.pid) && read(app, "AXMainWindow").map { CFEqual($0, window) } == true
+                && read(app, "AXFocusedWindow").map { CFEqual($0, window) } == true
+        }
+    } else if request.operation == .replaceDocumentText {
+        guard let initial = request.expectedText, let replacement = request.text,
+              textValue(control) == initial else { return refuse("document AX text does not match expectedText") }
+        textPrecondition = { textValue(control) == initial }
+        verifier = { textValue(control) == replacement }
+    } else if let rename {
+        textPrecondition = rename.before
+        verifier = rename.after
     } else if let expect = request.expect {
         guard let node = resolve(expect.element, in: window, nodes: nodes, supports: { textValue($0) != nil }) else {
             return refuse("missing or ambiguous expected-state probe")
@@ -399,19 +545,25 @@ func run(_ request: Request, journal: URL) -> Result {
     }
     guard focus.matches(Focus.capture()) else { return refuse("human focus changed before dispatch; id consumed") }
     guard textPrecondition?() != false else { return refuse("text or selection changed before dispatch; id consumed") }
+    if request.operation == .retargetInactive, !inactiveApp(request.target.pid) {
+        return refuse("target became active before dispatch; id consumed")
+    }
     let status = route.send(to: control)
     var focusChanged = false
     var cursorChanged = false
     var observed = false
+    var targetActivated = false
     let deadline = ProcessInfo.processInfo.systemUptime + 0.35
     repeat {
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.015))
         if !focus.matches(Focus.capture()) { focusChanged = true }
         if CGEvent(source: nil)?.location != cursor { cursorChanged = true }
         if verifier?() == true { observed = true }
+        if request.operation == .retargetInactive, !inactiveApp(request.target.pid) { targetActivated = true }
     } while ProcessInfo.processInfo.systemUptime < deadline
-    let outcome: Outcome = (focusChanged || watch.changed || cursorChanged) ? .interference : observed ? .observed : .unknown
-    return Result(outcome: outcome, route: route.name, status: status.rawValue,
+    let outcome: Outcome = (focusChanged || watch.changed || cursorChanged || targetActivated) ? .interference : observed ? .observed : .unknown
+    return Result(outcome: outcome, reason: targetActivated ? "target became active during retarget" : nil,
+                  route: route.name, status: status,
                   frontPID: focus.pid, focusChanged: focusChanged, focusNotification: watch.changed,
                   cursorChanged: cursorChanged, effectObserved: verifier == nil ? nil : observed)
 }
@@ -419,6 +571,10 @@ func run(_ request: Request, journal: URL) -> Result {
 @main
 struct CLI {
     static func main() throws {
+        #if ROUTING_PROBE
+        try routingProbe()
+        return
+        #else
         if CommandLine.arguments.dropFirst().elementsEqual(["--windows"]) {
             let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, 0) as? [[String: Any]] ?? []
             let windows = rows.filter { ($0[kCGWindowLayer as String] as? Int) == 0 }
@@ -443,5 +599,6 @@ struct CLI {
             }
             fflush(stdout)
         }
+        #endif
     }
 }
