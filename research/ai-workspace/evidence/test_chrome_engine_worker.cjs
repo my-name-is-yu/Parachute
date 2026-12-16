@@ -7,7 +7,9 @@ const vm = require("node:vm");
 const worker = fs.readFileSync(path.resolve(__dirname, "../../../ChromeEngine/worker.js"), "utf8");
 
 test("dispatches separately to parked windows and detaches only the removed target", async () => {
-  const targets = [1, 2, 3].map(window => ({window, bounds:[-1280 + window * 32, 44, 640, 540]}));
+  const targets = [1, 2, 3].map(window => ({
+    window, registration:"registration-" + window, canBind:true, bounds:[-1280 + window * 32, 44, 640, 540]
+  }));
   const windows = targets.map(({window, bounds:[left, top, width, height]}) => ({
     id:window + 10, state:"normal", left, top, width, height,
     tabs:[{id:window + 20, active:true, url:"https://example.test/"}]
@@ -61,7 +63,11 @@ test("dispatches separately to parked windows and detaches only the removed targ
   assert.deepEqual(dispatches, [21, 22, 23].map(id => [id, "Input.dispatchMouseEvent", "mousePressed", 1]));
   releaseFirst();
   assert.deepEqual(Object.keys(await paired), []);
-  reply = {targets:[targets[1], targets[2]], generation:"fixture", commands:[
+  const drifted = {...targets[1], canBind:false, bounds:[windows[1].left + 16, windows[1].top + 72, 640, 540]};
+  const lookalike = {...windows[1], id:99, left:drifted.bounds[0], top:drifted.bounds[1],
+    tabs:[{id:100, active:true, url:"https://example.test/"}]};
+  windows.push(lookalike);
+  reply = {targets:[drifted, targets[2]], generation:"fixture", commands:[
     {id:"up-2", event:{window:2, type:"up", x:35, y:45}},
     {id:"wrong", event:{window:1, type:"text", text:"wrong recipient"}}
   ]};
@@ -73,6 +79,15 @@ test("dispatches separately to parked windows and detaches only the removed targ
   reply.commands = [];
   await nextPoll();
   assert.deepEqual(requests.at(-1).results.map(result => [result.id, result.ok]), [["up-2", true], ["wrong", false]]);
+  windows.splice(1, 1);
+  reply.targets = [{...drifted, canBind:true}, targets[2]];
+  reply.commands = [{id:"closed", event:{window:2, type:"text", text:"wrong recipient"}}];
+  await nextPoll();
+  assert.deepEqual(operations, [21, 22, 23]);
+  assert.deepEqual(detached, [21, 22]);
+  reply.commands = [];
+  await nextPoll();
+  assert.deepEqual(requests.at(-1).results.map(result => [result.id, result.ok]), [["closed", false]]);
   await configureRelay({stop:true});
   assert.deepEqual(detached, [21, 22, 23]);
   assert.equal(registered.size, 0);

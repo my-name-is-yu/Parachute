@@ -7,26 +7,30 @@ function webURL(value) {
   return !!url && ["http:", "https:"].includes(url.protocol) && !url.username && !url.password;
 }
 
+function usableWindow(window) {
+  return window && !["minimized", "fullscreen"].includes(window.state);
+}
+
 function matches(window, bounds) {
-  return !["minimized", "fullscreen"].includes(window.state) &&
+  return usableWindow(window) &&
     [window.left, window.top, window.width, window.height].every((value, i) => Math.abs(value - bounds[i]) <= 2);
 }
 
 async function release(current) {
-  if (current.windowId !== undefined) unregisterWorkspace(current.windowId);
-  current.windowId = undefined;
+  if (current.active) unregisterWorkspace(current.windowId);
+  current.active = false;
   const tabId = current.tabId;
   current.tabId = undefined;
   if (tabId !== undefined) await chrome.debugger.detach({tabId}).catch(() => {});
   current.pressed = false;
 }
 
-async function relay(owner, current, box, event) {
-  if (!current || owner !== session)
+async function relay(owner, current, event) {
+  if (!current?.active || owner !== session)
     throw new Error("No matching parked Chrome window");
   const window = await chrome.windows.get(current.windowId, {populate:true});
-  const tab = window.tabs.find(tab => tab.active);
-  if (!tab || !matches(window, box.bounds) || !webURL(tab.url) || owner !== session)
+  const tab = window?.tabs.find(tab => tab.active);
+  if (!tab || !usableWindow(window) || !webURL(tab.url) || owner !== session)
     throw new Error("Parked web tab unavailable");
   if (current.tabId !== tab.id) {
     const previous = current.tabId;
@@ -111,29 +115,38 @@ async function poll(current) {
       current.lastIdleWake = Date.now();
     }
     if (current !== session) return;
-    const matchesByTarget = targets.map(box => windows.filter(window => matches(window, box.bounds)));
-    const unique = new Map(targets.flatMap((box, i) => {
-      const [window] = matchesByTarget[i];
-      return matchesByTarget[i].length === 1 &&
-        matchesByTarget.filter(items => items.includes(window)).length === 1 ? [[box.window, window]] : [];
-    }));
+    const byId = new Map(targets.map(box => [box.window, box]));
+    const byChromeId = new Map(windows.map(window => [window.id, window]));
     for (const [id, state] of current.windows) {
-      if (unique.get(id)?.id === state.windowId) continue;
-      current.windows.delete(id);
-      await release(state);
+      const box = byId.get(id);
+      if (box?.registration !== state.registration) {
+        current.windows.delete(id);
+        await release(state);
+      } else if (!box.bounds || !usableWindow(byChromeId.get(state.windowId))) {
+        await release(state);
+      }
     }
     if (current !== session) return;
-    for (const [id, window] of unique) {
-      if (current.windows.has(id)) continue;
-      current.windows.set(id, {windowId:window.id, pressed:false});
+    const claimed = new Set([...current.windows.values()].map(state => state.windowId));
+    const pending = targets.filter(box => box.registration && box.canBind && box.bounds && !current.windows.has(box.window));
+    const matchesByTarget = pending.map(box => windows.filter(window => matches(window, box.bounds)));
+    for (const [i, box] of pending.entries()) {
+      const [window] = matchesByTarget[i];
+      if (matchesByTarget[i].length !== 1 || claimed.has(window.id) ||
+          matchesByTarget.filter(items => items.includes(window)).length !== 1) continue;
+      current.windows.set(box.window, {registration:box.registration, windowId:window.id, pressed:false});
+    }
+    for (const [id, state] of current.windows) {
+      const window = byChromeId.get(state.windowId);
+      if (state.active || !byId.get(id)?.bounds || !usableWindow(window)) continue;
+      state.active = true;
       registerWorkspace(window.id, null, webURL);
       for (const tab of window.tabs) chrome.tabs.sendMessage(tab.id, "parachute-workspace:reconnect").catch(() => {});
     }
-    const byId = new Map(targets.map(box => [box.window, box]));
     current.generation = generation;
     current.results = await Promise.all(commands.map(async ({id, event}) => {
       try {
-        const value = await relay(current, current.windows.get(event.window), byId.get(event.window), event);
+        const value = await relay(current, current.windows.get(event.window), event);
         return {id, ok:true, value:value ?? null};
       } catch (error) {
         return {id, ok:false, error:String(error).slice(0, 1024)};

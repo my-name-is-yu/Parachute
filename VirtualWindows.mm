@@ -171,6 +171,7 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
 @property(nonatomic) BOOL requested;
 @property(nonatomic) NSNumber *hiddenAlpha;
 @property(nonatomic) NSString *spareTabReference;
+@property(nonatomic) NSString *relayRegistration;
 @end
 @implementation ParkedWindow
 @end
@@ -440,7 +441,10 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 - (void)selectChromeTarget:(NSMenuItem *)item {
     ParkedWindow *record = item.representedObject;
     if ([_chromeTargets containsObject:record]) [self removeChromeTarget:record];
-    else if (_chromeTargets.count < 3) [_chromeTargets addObject:record];
+    else if (_chromeTargets.count < 3) {
+        record.relayRegistration = NSUUID.UUID.UUIDString;
+        [_chromeTargets addObject:record];
+    }
     else _status = @"Chrome Relay supports up to three windows";
 }
 
@@ -451,18 +455,23 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 }
 
 - (NSArray<NSDictionary *> *)chromeTargets {
-    if (!_chromeTargets.count || ![self isolated:NO]) return @[];
-    CGRect area = CGDisplayBounds(_displayID);
+    if (!_chromeTargets.count) return @[];
+    CGRect area = [self isolated:NO] ? CGDisplayBounds(_displayID) : CGRectNull;
     NSMutableArray<NSDictionary *> *targets = [NSMutableArray array];
     for (ParkedWindow *record in _chromeTargets) {
-        if (!record.contained || _parked[@(record.identifier)] != record) continue;
+        if (_parked[@(record.identifier)] != record) continue;
+        NSMutableDictionary *target = [@{@"window":@(record.identifier),
+            @"registration":record.relayRegistration} mutableCopy];
         NSDictionary *info = windowInfo(record.identifier);
         CGRect frame = serverFrame(info);
-        if ([info[(id)kCGWindowOwnerPID] intValue] == record.pid &&
-            !CGRectIsEmpty(frame) && CGRectContainsRect(area, frame)) {
-            [targets addObject:@{@"window":@(record.identifier), @"bounds":@[@(frame.origin.x), @(frame.origin.y),
-                @(frame.size.width), @(frame.size.height)]}];
+        CGRect actual;
+        if (record.contained && [info[(id)kCGWindowOwnerPID] intValue] == record.pid &&
+            !CGRectIsEmpty(frame) && CGRectContainsRect(area, frame) &&
+            windowFrame((__bridge AXUIElementRef)record.element, actual) && CGRectContainsRect(area, actual)) {
+            target[@"bounds"] = @[@(frame.origin.x), @(frame.origin.y), @(frame.size.width), @(frame.size.height)];
+            target[@"canBind"] = @(CGRectEqualToRect(actual, frame));
         }
+        [targets addObject:target];
     }
     return targets;
 }

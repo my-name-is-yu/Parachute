@@ -191,7 +191,11 @@ static BOOL validEvent(NSDictionary *event) {
 
 - (void)handle:(NSString *)method path:(NSString *)path body:(NSDictionary *)body
     connection:(nw_connection_t)connection {
-    NSArray<NSDictionary *> *targets = _targets();
+    NSArray<NSDictionary *> *registrations = _targets();
+    NSMutableArray<NSDictionary *> *targets = [NSMutableArray array];
+    for (NSDictionary *target in registrations) {
+        if (target[@"bounds"]) [targets addObject:@{@"window":target[@"window"], @"bounds":target[@"bounds"]}];
+    }
     NSSet *windows = [NSSet setWithArray:[targets valueForKey:@"window"]];
     if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/poll"]) {
         _lastPoll = NSProcessInfo.processInfo.systemUptime;
@@ -221,7 +225,7 @@ static BOOL validEvent(NSDictionary *event) {
         }];
         [_events removeObjectsAtIndexes:sent];
         [self respond:connection status:200 body:@{@"generation":_generation,
-            @"targets":targets, @"commands":commands}];
+            @"targets":registrations, @"commands":commands}];
     } else if ([method isEqualToString:@"GET"] && [path isEqualToString:@"/state"]) {
         BOOL connected = _lastPoll > 0 && NSProcessInfo.processInfo.systemUptime - _lastPoll < 2;
         [self respond:connection status:200 body:@{@"connected":@(connected),
