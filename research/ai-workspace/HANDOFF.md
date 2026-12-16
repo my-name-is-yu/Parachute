@@ -47,6 +47,29 @@ Physical Desktop 1 → 2 → 1, ⌘Tab away and back, fullscreen enter and exit,
 
 Minimizing A left B parked but interrupted the installed relay in both attempts. Re-pairing recovered the first disconnect. On the retry, an accepted inspection timed out while A was minimized, and inspection after restoring A returned HTTP 409. The retry's physical capture found no marker in 144 complete frames. The cause of this disconnect was not established. These are VM observations, not per-transition playback guarantees or a test with a stock client.
 
+### Minimize and screencast follow-up
+
+In a traced reproduction, both bindings were active and both inspections had completed before the next worker `/poll` fetch expired at 1002 ms. Cleanup released the two bindings after the timeout, not before it. A second reproduction hit the same 1001 ms timeout. During that reproduction, sampling the installed Parachute process found its main dispatch queue in `ChromeRelay.handle → chromeTargets → windowFrame → AXUIElementCopyAttributeValue`; WindowServer reads also appeared in the same handler. The failure is on the poll-response path, not an observed Chrome debugger detach or identity mismatch. Sampling does not isolate what made AX or WindowServer slow internally. A one-time worker retry by itself did not recover the relay during the initial minimize test.
+
+The relay now reuses the existing parked-window refresh's AX frame for the initial binding, requiring it to be less than one second old and match live WindowServer bounds. Live containment for a bound window still uses its registered native record, owner PID, and WindowServer bounds on the isolated display. Result lookup no longer queries window state. A paired worker retries one fetch deadline without replaying CDP commands or discarding its last result batch; a second consecutive deadline still disconnects.
+
+On the rebuilt installed app, both targets (616 and 1196) answered concurrent inspection before, while A's AX minimized flag was set, and after restoring A in 2/2 trials, without re-pairing. Neither target left V. A separate single-target run also passed 2/2.
+
+Before reinstalling the native fix, one three-target installed trial with a research observer on the relay's existing debugger sessions delivered separate clicks and text ending in windows 616, 1196, and 1661's own IDs. Between the first and last screencast samples while A held marked `か` (3.44 s), adjacent-distinct frame deltas were 36, 36, and 34. A committed only on intentional Return. The 285 complete physical frames had no marker; window 1661 did not have a magenta marker, so that control covers the other two windows only. Post-reinstall attempts at the composing trial did not reach relay dispatch because the marked-text gate was not met.
+
+The rebuilt installed app was also tested with a per-frame observer on all three targets. The following are adjacent-distinct JPEG counts by the CDP frame production timestamps (616 / 1196 / 1661). Each phase is 2.6–3.1 seconds; the largest gap is between delivered frames, including across the phase boundaries.
+
+| Transition | Before | During | After return request | Largest frame gap |
+| --- | --- | --- | --- | --- |
+| Physical Spaces | 21 / 20 / 21 | 22 / 22 / 22 | 22 / 23 / 22 | 0.15 s |
+| ⌘Tab | 21 / 21 / 21 | 24 / 25 / 25 | 25 / 24 / 25 | 0.15 s |
+| Fullscreen | 21 / 21 / 21 | 22 / 22 / 21 | 22 / 22 / 22 | 0.15 s |
+| Mission Control | 21 / 21 / 21 | 21 / 21 / 21 | 24 / 25 / 25 | 0.14 s |
+| Auxiliary display hotplug | 22 / 21 / 21 | 21 / 21 / 21 | 22 / 23 / 23 | 0.15 s |
+| Minimize A | 21 / 21 / 21 | 11 / 11 / 14 | 20 / 20 / 20 | 1.38 s |
+
+All three targets answered post-transition inspection; Mission Control returned to the parked windows' settled bounds. Minimizing A still interrupted frame delivery across all targets despite no lost pairing. Frame counts show liveness, not visual equivalence. The screencast observer is not bundled.
+
 ### Real Mac: Chrome relay with Codex
 
 Use a disposable Chrome profile and the bundled guide; keep Codex unmodified and its stop control available. First reproduce direct relay operation (one inspect, counter click, Canvas drag, scroll, committed text and navigation in parked B). Establish fresh marked `か` in physical A after setup and parking. For the combined trial, use Devin ②'s relay-aware proxy with stable coordinates, direct Codex to the **proxy** rather than B or the preview, and record proxy receipt, relay acknowledgment, B readback and A's focus/composition independently. While A remains marked, capture A before/after and confirm B's change via the proxy; press Return only after the batch. Repeat with actual human Japanese typing, selection and tab switching. Record OS/Chrome/Codex versions and any visible exposure or pause. Stop on focus change, premature commit, wrong recipient or physical exposure. The adapter and real-Mac Codex path are unverified; without the adapter this is only a direct-relay control.

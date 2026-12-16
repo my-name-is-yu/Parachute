@@ -172,6 +172,8 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
 @property(nonatomic) NSNumber *hiddenAlpha;
 @property(nonatomic) NSString *spareTabReference;
 @property(nonatomic) NSString *relayRegistration;
+@property(nonatomic) CGRect relayAXFrame;
+@property(nonatomic) NSTimeInterval relayAXReadAt;
 @end
 @implementation ParkedWindow
 @end
@@ -443,6 +445,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     if ([_chromeTargets containsObject:record]) [self removeChromeTarget:record];
     else if (_chromeTargets.count < 3) {
         record.relayRegistration = NSUUID.UUID.UUIDString;
+        record.relayAXReadAt = 0;
         [_chromeTargets addObject:record];
     }
     else _status = @"Chrome Relay supports up to three windows";
@@ -457,6 +460,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 - (NSArray<NSDictionary *> *)chromeTargets {
     if (!_chromeTargets.count) return @[];
     CGRect area = [self isolated:NO] ? CGDisplayBounds(_displayID) : CGRectNull;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     NSMutableArray<NSDictionary *> *targets = [NSMutableArray array];
     for (ParkedWindow *record in _chromeTargets) {
         if (_parked[@(record.identifier)] != record) continue;
@@ -464,12 +468,11 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
             @"registration":record.relayRegistration} mutableCopy];
         NSDictionary *info = windowInfo(record.identifier);
         CGRect frame = serverFrame(info);
-        CGRect actual;
         if (record.contained && [info[(id)kCGWindowOwnerPID] intValue] == record.pid &&
-            !CGRectIsEmpty(frame) && CGRectContainsRect(area, frame) &&
-            windowFrame((__bridge AXUIElementRef)record.element, actual) && CGRectContainsRect(area, actual)) {
+            !CGRectIsEmpty(frame) && CGRectContainsRect(area, frame)) {
             target[@"bounds"] = @[@(frame.origin.x), @(frame.origin.y), @(frame.size.width), @(frame.size.height)];
-            target[@"canBind"] = @(CGRectEqualToRect(actual, frame));
+            target[@"canBind"] = @(record.relayAXReadAt > 0 && now - record.relayAXReadAt < 1 &&
+                CGRectEqualToRect(record.relayAXFrame, frame));
         }
         [targets addObject:target];
     }
@@ -1151,9 +1154,14 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 - (void)refresh {
     for (ParkedWindow *record in _parked.allValues) {
         CGRect actual;
-        if (!windowFrame((__bridge AXUIElementRef)record.element, actual) && !windowInfo(record.identifier)) {
+        BOOL haveAXFrame = windowFrame((__bridge AXUIElementRef)record.element, actual);
+        if (!haveAXFrame && !windowInfo(record.identifier)) {
             [self removeParkedWindow:record];
             continue;
+        }
+        if ([_chromeTargets containsObject:record]) {
+            if (haveAXFrame) record.relayAXFrame = actual;
+            record.relayAXReadAt = haveAXFrame ? NSProcessInfo.processInfo.systemUptime : 0;
         }
         [self check:record];
         if (record.automatic || record.requested)

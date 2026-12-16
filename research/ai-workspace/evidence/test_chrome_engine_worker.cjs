@@ -21,18 +21,20 @@ test("dispatches separately to parked windows and detaches only the removed targ
   const operations = [];
   let nextPoll;
   let configure;
+  let pollError;
   let releaseFirst;
   const firstCommand = new Promise(resolve => { releaseFirst = resolve; });
   let reply = {targets, generation:"fixture", commands:targets.map(({window}) => ({
     id:"down-" + window, event:{window, type:"down", x:30, y:45}
   }))};
   vm.runInNewContext(worker, {
-    URL, AbortSignal,
+    URL, AbortSignal:{timeout:() => ({reason:pollError})},
     importScripts() {},
     registerWorkspace(id) { registered.add(id); },
     unregisterWorkspace(id) { registered.delete(id); },
     fetch:async (_, options) => {
       requests.push(JSON.parse(options.body));
+      if (pollError) throw pollError;
       return {ok:true, json:async () => reply};
     },
     setTimeout(callback) { nextPoll = callback; },
@@ -71,6 +73,14 @@ test("dispatches separately to parked windows and detaches only the removed targ
     {id:"up-2", event:{window:2, type:"up", x:35, y:45}},
     {id:"wrong", event:{window:1, type:"text", text:"wrong recipient"}}
   ]};
+  const recover = nextPoll;
+  nextPoll = undefined;
+  pollError = new DOMException("signal timed out", "TimeoutError");
+  await recover();
+  assert.deepEqual(detached, []);
+  assert.deepEqual([...registered], [11, 12, 13]);
+  assert.equal(typeof nextPoll, "function");
+  pollError = undefined;
   await nextPoll();
   assert.deepEqual(detached, [21]);
   assert.deepEqual([...registered], [12, 13]);

@@ -99,14 +99,22 @@ async function relay(owner, current, event) {
 
 async function poll(current) {
   try {
+    const signal = AbortSignal.timeout(1000);
     const response = await fetch(current.url + "/poll", {
       method:"POST", headers:{Authorization:"Bearer " + current.token},
       body:JSON.stringify({generation:current.generation, results:current.results}),
-      signal:AbortSignal.timeout(1000), redirect:"error", cache:"no-store"
+      signal, redirect:"error", cache:"no-store"
+    }).catch(error => {
+      if (error !== signal.reason || current !== session || !current.generation || current.pollTimedOut)
+        throw error;
+      current.pollTimedOut = true;
+      current.timer = setTimeout(() => runPoll(current), 120);
     });
+    if (!response) return;
     if (!response.ok) throw new Error("Pairing rejected");
     const {targets, generation, commands} = await response.json();
     if (current !== session) return;
+    current.pollTimedOut = false;
     let windows = [];
     if (targets.length) {
       windows = await chrome.windows.getAll({populate:true});

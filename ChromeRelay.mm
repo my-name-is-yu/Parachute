@@ -191,6 +191,11 @@ static BOOL validEvent(NSDictionary *event) {
 
 - (void)handle:(NSString *)method path:(NSString *)path body:(NSDictionary *)body
     connection:(nw_connection_t)connection {
+    if ([method isEqualToString:@"GET"] && [path hasPrefix:@"/result/"]) {
+        NSDictionary *result = _results[[path substringFromIndex:8]];
+        [self respond:connection status:result ? 200 : 404 body:result ?: @{@"error":@"result unavailable"}];
+        return;
+    }
     NSArray<NSDictionary *> *registrations = _targets();
     NSMutableArray<NSDictionary *> *targets = [NSMutableArray array];
     for (NSDictionary *target in registrations) {
@@ -231,9 +236,6 @@ static BOOL validEvent(NSDictionary *event) {
         [self respond:connection status:200 body:@{@"connected":@(connected),
             @"target":targets.count == 1 ? targets.firstObject : NSNull.null, @"targets":targets,
             @"lastResult":_result ?: NSNull.null}];
-    } else if ([method isEqualToString:@"GET"] && [path hasPrefix:@"/result/"]) {
-        NSDictionary *result = _results[[path substringFromIndex:8]];
-        [self respond:connection status:result ? 200 : 404 body:result ?: @{@"error":@"result unavailable"}];
     } else if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/relay"]) {
         if (!validEvent(body) || !body[@"window"] || ![windows containsObject:body[@"window"]]) {
             [self respond:connection status:400 body:@{@"error":@"invalid event or unregistered window"}];
