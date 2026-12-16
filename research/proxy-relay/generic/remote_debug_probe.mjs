@@ -2,10 +2,12 @@ import {readFileSync} from "node:fs";
 import {join} from "node:path";
 import {setTimeout as delay} from "node:timers/promises";
 
-const [profile, fixture, mode = "approval", suppliedPort] = process.argv.slice(2);
+const [profile, fixture, mode = "approval", suppliedPort, hold = "5"] = process.argv.slice(2);
+const holdSeconds = Number(hold);
 if (!profile || !/^http:\/\/127\.0\.0\.1:\d+\//.test(fixture ?? "") ||
-    !["approval", "launch-control"].includes(mode))
-  throw new Error("usage: node remote_debug_probe.mjs PROFILE FIXTURE_URL [approval|launch-control] [PORT]");
+    !["approval", "launch-control"].includes(mode) || !Number.isInteger(holdSeconds) ||
+    holdSeconds < 0 || holdSeconds > 120)
+  throw new Error("usage: node remote_debug_probe.mjs PROFILE FIXTURE_URL [approval|launch-control] [PORT] [HOLD_SECONDS]");
 
 let filePort, filePath;
 try {
@@ -23,7 +25,7 @@ const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`);
 const deadline = setTimeout(() => {
   console.error("Timed out waiting for the browser or approval");
   process.exit(2);
-}, 45_000);
+}, 45_000 + holdSeconds * 1000);
 let sequence = 0;
 function command(method, params = {}, sessionId) {
   const id = ++sequence;
@@ -52,7 +54,7 @@ try {
   const {result} = await command("Runtime.evaluate", {expression: "({title: document.title, height: innerHeight})",
     returnByValue: true}, sessionId);
   console.log(JSON.stringify({attached: true, fixture: result.value}));
-  await delay(5000);
+  await delay(holdSeconds * 1000);
   await command("Target.detachFromTarget", {sessionId});
   console.log(JSON.stringify({detached: true}));
 } finally {

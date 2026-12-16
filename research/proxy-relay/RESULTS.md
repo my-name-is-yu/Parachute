@@ -288,6 +288,25 @@ Sampling starts after `CGEventPost` returns and polls roughly every 250 µs; the
 
 Evidence: `.work/normal-chrome-local-network-blocker.png` and `.work/normal-chrome-launch-cdp/{a,b}-{before,attached}.png`. Exact-version source: [approval WebSocket and connection count](https://github.com/chromium/chromium/blob/159.0.8154.59/content/browser/devtools/devtools_http_handler.cc), [approval dialog and global connection bar](https://github.com/chromium/chromium/blob/159.0.8154.59/chrome/browser/devtools/chrome_devtools_manager_delegate.cc), and [extension global warning](https://github.com/chromium/chromium/blob/159.0.8154.59/chrome/browser/extensions/api/debugger/debugger_api.cc). No tested no-relaunch route established zero A-visible change.
 
+### Normal Chrome live follow-up, no relaunch
+
+Allowed the macOS Local Network prompt in the desktop GUI. Both debugger tests used the same already-running Google Chrome 159.0.8154.59 process (PID 3404) with disposable data and loopback-only fixtures. Viewport numbers are settled CSS pixels; A and B were separate windows. The earlier “blocked” results above are historical.
+
+| Route | Visible result and A impact | Can it go away without stopping CDP? |
+|---|---|---|
+| `chrome://inspect/#remote-debugging` → browser WebSocket → attach only B | The toggle advertised `127.0.0.1:9222` and wrote `DevToolsActivePort`. Both WebSocket attempts raised **Allow remote debugging?** over A, including the second while the first remained open. The first dialog blurred A and committed marked `か` **before approval**. After Allow, focus returned to A and **Chrome is being controlled by automated test software** showed in A and B; both viewports went **959 → 903**. | **Yes, for the already approved connection.** After dismissing the second prompt, clicking the bar's × in A removed it in both windows and restored both viewports to **959**. The first WebSocket was still attached; its later protocol detach succeeded without another prompt. This does not eliminate the initial IME/focus/layout effects or the approval on new connections. |
+| Developer-mode unpacked extension → `chrome.debugger.attach` only B | **“Parachute Debugger Fixture” started debugging this browser** appeared in A, B, and C (separate `Profile 1` in the same PID, without the extension). All three viewports went **959 → 903**. A stayed focused; marked `か` survived until deliberate Return. | **No.** Clicking × in A logged `extension-detached` in B with `reason: canceled_by_user`. Separate profiles inside one browser process did not contain the banner. |
+
+Window captures: `.work/normal-live-debug/{a,b}-{before,attached}.png`, `approval-dialog{,-2}.png`, `a-dismissed.png` and `b-after-a-dismiss.png`. The second attempt was canceled, not approved. Extension and profile capture: `.work/normal-live-extension/{a,b,c}-{before,attached}.png`. The logs in each directory record viewport and IME events independently of CDP.
+
+| Suppression candidate | Requirements / verdict |
+|---|---|
+| [`DeveloperToolsAvailability`](https://chromeenterprise.google/policies/#DeveloperToolsAvailability), [`CommandLineFlagSecurityWarningsEnabled`](https://chromeenterprise.google/policies/#CommandLineFlagSecurityWarningsEnabled), extension allowlist | The first changes which targets can be inspected (per-profile, dynamic refresh); the second controls warnings about startup command-line flags (browser-wide, not dynamically refreshed); the allowlist changes install eligibility. None sets the extension's manifest install location to policy or supplies the debugger suppression switch. The exact-version [infobar manager](https://github.com/chromium/chromium/blob/159.0.8154.59/chrome/browser/infobars/browser_infobar_manager.cc) only checks its generic policies for promotional bars. No managed values changed in this VM. |
+| [`ExtensionInstallForcelist`](https://chromeenterprise.google/policies/#ExtensionInstallForcelist) | **Source-supported candidate for the extension path, not for the approval WebSocket.** Chrome's attach checks `Manifest::IsPolicyLocation`, independent of the startup flag. Use a signed extension with stable ID and an approved update source, configured by a trusted administrator in managed Chrome preferences (`com.google.Chrome`). The policy supports dynamic refresh, so a newly policy-installed extension may not need a browser restart; reattach after confirming the install in `chrome://policy` and `chrome://extensions`. Off-store force-install on macOS requires MDM, MCX/domain management, or Chrome Enterprise Core enrollment. User defaults, unpacked Developer Mode, and allowlisting are not equivalent. Not deployed or live-tested. |
+| `--silent-debugger-extension-api` | Separate startup switch checked by the extension attach path; requires browser relaunch and does not suppress the approval WebSocket dialog/bar. Not tested live this round. |
+
+There is still no measured route with **zero initial A-visible change** on the same running browser. For a long-lived direct connection, one explicit approval plus manual dismissal removes the persistent layout cost. Managed installation is the candidate for avoiding even the initial extension bar.
+
 ## Proxy-owned cursor warp (VM)
 
 | Sender / tap | DOM clicks | Sampled move displacement | Post-to-warp, three moves |
@@ -296,3 +315,17 @@ Evidence: `.work/normal-chrome-local-network-blocker.png` and `.work/normal-chro
 | Session / session | 3/3 | 0.71, 0.70, 2.49 ms | 3.69, 0.80, 3.66 ms |
 
 Both returned `status: 0`, with no sampled A focus or window order/geometry change and marked `か` preserved until deliberate Return. A sparse session watch did catch a transient cursor move. The sender sampled from post return through 35 ms, not cursor presentation on the display. Simulated human motion changed the observed position but did not demonstrate that PID-zero events updated the restore point between clicks. Actual hardware tracking and stock Skydive behavior remain unverified. See `.work/agent-warp-sampled/` and `.work/agent-warp-final/` for `host.log`, `sender.log`, `watch.log` and `result.json`. Flag-off PID control completed 3/3 DOM clicks. Early video-metrics runs had pixel stability timeouts; the warp experiment uses the sender's proxy screenshot marker without demanding stable independent B capture.
+
+### Interleaved hardware-like motion (VM)
+
+| Source between each of three agent clicks | Agent click results | Restore point after each move |
+|---|---|---|
+| VM desktop GUI, session warp | 3/3, `status: 0` | GUI moved to `(250,312)`, `(531,468)`, `(906,703)`, but all three restores returned to startup point `(50,70)`. A listen-only tap showed desktop moves are synthetic PID 627 (`devin-remote`), not PID 0. |
+| PID-zero simulation, session warp | 3/3, `status: 0` | `(200,140)`, `(400,280)`, `(600,420)` exactly matched the latest simulated position, both in the proxy callback and independently after each warp. Sampled transit: 0.35 ms, 0.99 ms, not sampled. |
+| PID-zero simulation, HID warp | 3/3, `status: 0` | The same three positions matched. Sampled transit: not sampled, 0.33 ms, not sampled. |
+
+Setting PID zero **before** posting did not work: HID/session posts with all three source states acquired the posting PID. The local probe rewrote only its own tagged synthetic move to PID 0 from an upstream HID tap; a separate listener verified PID 0 on both routes. This exercises the proxy's PID-zero tracking branch, not physical mouse hardware. In all three trials A stayed focused with no blur or sampled order change, and marked IME survived until Return. The cursor coordinates changed by design. Stock Skydive and physical-device tracking remain untested.
+
+Evidence: `.work/agent-warp-{human,pid-zero}-interleaved/` (`sender.log`, `host.log`, `result.json`), `.work/cursor-source-round.log` (GUI and direct-post source classification) and the local `.work/cursor-source-round.m` probe.
+
+The separate flag-off PID regression run in `.work/agent-warp-round-pid-control/` timed out before posting a click (`{"stage":"pixel timeout","step":0}`, status 7). All 19 capture samples found the expected marker but consecutive proxy hashes did not stabilize. This run did not reach the new gate (which is only used for warp routes).

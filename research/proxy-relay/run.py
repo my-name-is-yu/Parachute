@@ -1,6 +1,7 @@
 import argparse
 import ctypes
 import json
+import os
 import signal
 from contextlib import ExitStack
 from pathlib import Path
@@ -200,7 +201,8 @@ def run(out, chrome, series, variant, route, operation, draft_only, video_target
                     if workflow:
                         metrics_args.append(0 if workflow == "catalog" else 1)
                     status = invoke("sender", discover, app, title, capture, f"warp-{route}" if agent_warp else route,
-                                    *metrics_args, timeout=25 if video_target else 15)
+                                    *metrics_args, timeout=90 if agent_warp and "PARACHUTE_WARP_HUMAN_GATE" in os.environ
+                                    else 25 if video_target else 15)
             else:
                 app, title = (("Google Chrome", "Parachute Takeover B") if route == "direct" else
                               ("Parachute Relay Research", "Parachute AX Proxy"))

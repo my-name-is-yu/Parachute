@@ -261,6 +261,23 @@ static void PixelStep(SCContentFilter *filter, SCStreamConfiguration *config, CG
                  @"pixels": hit[2], @"t": @(t), @"posted": @(posted)});
         if (stage == 3) exit(0);
         if (FrontPID() != front) { Output(@{@"stage": @"front changed"}); exit(8); }
+        const char *warpGate = getenv("PARACHUTE_WARP_HUMAN_GATE");
+        if (warpGate && [route hasPrefix:@"warp-"]) {
+            NSString *marker = [@(warpGate) stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"click-%lu", (unsigned long)stage + 1]];
+            Output(@{@"stage": @"await-human-move", @"step": @(stage + 1)});
+            uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 25 * NSEC_PER_SEC;
+            while (![[NSFileManager defaultManager] fileExistsAtPath:marker]) {
+                if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= deadline) exit(10);
+                usleep(25000);
+            }
+            CGEventRef before = CGEventCreate(NULL);
+            if (!before || FrontPID() != front) exit(8);
+            CGPoint cursor = CGEventGetLocation(before);
+            CFRelease(before);
+            Output(@{@"stage": @"human-before-click", @"step": @(stage + 1),
+                     @"x": @(cursor.x), @"y": @(cursor.y)});
+        }
         uint64_t mouseUp = 0;
         BOOL restore = [route hasPrefix:@"session-restore"];
         if ([route hasPrefix:@"intercept-"] || [route hasPrefix:@"warp-"]) {
