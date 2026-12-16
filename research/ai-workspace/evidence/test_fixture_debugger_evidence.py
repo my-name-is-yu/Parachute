@@ -4,6 +4,19 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_textedit_research_position_repair_after_space_restore(self):
+        injected, rejected, written, settled = map(json.loads, Path(__file__).with_name(
+            "textedit-research-repair.jsonl").read_text().splitlines())
+        self.assertEqual(rejected["status"], 3)
+        self.assertEqual(written["ax"], "0")
+        self.assertEqual(injected["frame"], [986, 100, 586, 488])
+        self.assertEqual(settled["frame"], [920, 180, 586, 488])
+        for key in ("frame", "space", "front"):
+            self.assertEqual(rejected[key], injected[key])
+        for key in ("wid", "space", "front"):
+            self.assertEqual(settled[key], injected[key])
+        self.assertEqual(settled["draft"], "edited while parked")
+
     def test_human_actions_end_marked_composition_without_parachute(self):
         rows = Path(__file__).with_name("native-human-ime-controls.jsonl").read_text().splitlines()
         trials = {row["action"]: row for row in map(json.loads, rows)}
