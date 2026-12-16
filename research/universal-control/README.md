@@ -9,13 +9,32 @@ From this directory with Xcode Swift 6 and Python 3:
 ```sh
 mkdir -p .work
 xcrun swiftc -swift-version 6 -parse-as-library Control.swift -o .work/control
-xcrun swiftc -swift-version 6 -parse-as-library Fixture.swift -o .work/fixture
+xcrun swiftc -swift-version 6 -parse-as-library Fixture.swift StateProbe.swift -o .work/fixture
 python3 harness.py .work/run appkit swiftui chrome safari finder textedit --assert-native
 ```
 
 Use a fresh output directory. The process hosting the CLI needs Accessibility; window names for harness discovery and window pixels additionally require Screen Recording. The harness does not request these permissions at runtime. Setup explicitly opens and activates synthetic targets and the human fixture; this is outside observation intervals. Chrome uses a disposable profile without force-accessibility, an extension or remote debugging. Safari, Finder and TextEdit windows are not automatically closed; close only the synthetic windows between independent trials if needed. Never run the harness while a real user is working.
 
 The harness emits one JSON line per trial and writes raw native fixture logs, AX inventories, and native before/control/after captures under the output directory. Native assertions require exact counter changes, duplicate suppression across broker invocations, and a held-state ablation. Pixels are a screenshot-byte change with a no-action baseline, not a semantic effect on their own.
+
+### Phase 2 probes
+
+Run serially on an isolated desktop. The PID keyboard arm intentionally tests misdelivery and can disturb the synthetic human editor. The Apple Events arm never requests Automation permission; it needs the existing grant to dispatch. Its TextEdit and Finder writes are limited to synthetic documents/files created by the harness.
+
+```sh
+xcrun swiftc -swift-version 6 -parse-as-library AutomationProbe.swift -o .work/automation-probe
+python3 phase2.py .work/state-test state
+python3 phase2.py .work/textedit-test automation textedit
+python3 phase2.py .work/finder-test automation finder
+python3 phase2.py .work/chrome-ae-test automation chrome
+python3 phase2.py .work/safari-ae-test automation safari
+python3 phase2.py .work/chrome-startup-test chrome-startup
+python3 phase2.py .work/chrome-ax-test browser 'Google Chrome' \
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' \
+  '--user-data-dir={profile}' --no-first-run --force-renderer-accessibility=complete '{url}'
+```
+
+The `browser` command accepts a WindowServer owner name followed by executable and arguments, with literal `{profile}` and `{url}` placeholders. For Electron, give the Electron binary and `"$PWD/electron-fixture.cjs" '{url}'`; append `--fixture-accessibility` for the opt-in arm. For Firefox, give the Firefox binary and `--no-remote --profile '{profile}' '{url}'`. Neither needs modification to the broker.
 
 ## Proxy integration boundary
 

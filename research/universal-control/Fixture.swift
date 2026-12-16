@@ -12,6 +12,13 @@ func emit(_ event: String, _ fields: [String: Any] = [:]) {
 }
 
 final class MarkedEditor: NSTextView {
+    override func keyDown(with event: NSEvent) {
+        if ProbeApplication.activeProbe == 3 {
+            emit("human-key", ["hadMark": hasMarkedText(), "wid": window?.windowNumber ?? 0])
+        }
+        super.keyDown(with: event)
+    }
+
     override func unmarkText() {
         emit("human-unmark", ["hadMark": hasMarkedText()])
         super.unmarkText()
@@ -23,6 +30,7 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
     var human: NSWindow?
     var target: NSWindow?
     var editor: MarkedEditor?
+    var probeEditor: NSTextView?
     var counter: NSTextField?
     var canvases: [TrackingView] = []
     var count = 0
@@ -56,12 +64,22 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         FileHandle.standardInput.readabilityHandler = { handle in
             let data = handle.availableData
             guard !data.isEmpty else { handle.readabilityHandler = nil; return }
-            if data == Data("drag\n".utf8) {
-                Task { @MainActor [weak self] in self?.stroke() }
+            let command = String(decoding: data, as: UTF8.self)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch command {
+                case "drag\n": self.stroke()
+                case "scoped-text\n": self.scopedText()
+                case "pid-session\n": self.pidEvents(1)
+                case "pid-private\n": self.pidEvents(2)
+                case "pid-key\n": self.pidEvents(3)
+                default: break
+                }
             }
         }
-        emit("windows", ["pid": getpid(), "human": human.windowNumber, "target": target.windowNumber])
-        timer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { _ in
+        emit("windows", ["pid": getpid(), "human": human.windowNumber, "target": target.windowNumber,
+                         "appClass": String(describing: type(of: NSApp!))])
+        let timer = Timer(timeInterval: 0.04, repeats: true) { _ in
             MainActor.assumeIsolated {
                 if editor.string.isEmpty && human.isKeyWindow && NSApp.isActive {
                     editor.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0),
@@ -71,6 +89,8 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
                                "responder": human.firstResponder === editor, "marked": editor.hasMarkedText()])
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     func installAppKit(in view: NSView) {
@@ -87,6 +107,13 @@ final class Fixture: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTextFi
         field.setAccessibilityIdentifier("Editor")
         field.frame = CGRect(x: 24, y: 80, width: 240, height: 26)
         view.addSubview(field)
+        if CommandLine.arguments.contains("eventprobe") {
+            let probeEditor = NSTextView(frame: CGRect(x: 24, y: 108, width: 240, height: 22))
+            probeEditor.string = "seed"
+            view.addSubview(probeEditor)
+            target?.makeFirstResponder(probeEditor)
+            self.probeEditor = probeEditor
+        }
         for (index, usesGlobalState) in [false, true].enumerated() {
             let canvas = TrackingView(frame: CGRect(x: 24 + CGFloat(index) * 161, y: 18, width: 150, height: 44))
             canvas.usesGlobalState = usesGlobalState
@@ -188,7 +215,7 @@ struct SwiftControls: View {
 @main
 struct FixtureMain {
     static func main() {
-        let app = NSApplication.shared
+        let app = ProbeApplication.shared
         app.setActivationPolicy(.regular)
         let fixture = Fixture()
         app.delegate = fixture
