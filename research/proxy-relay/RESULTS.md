@@ -387,3 +387,49 @@ Chromium's mouse injection calls `widget_host_->Focus()` before forwarding the e
 | `ws-practical-fixed` | Status 0, 7/7 ready; separate window 629963144 on display 41, then search/result/form/submit workflow completed. DOM → external screenshot 149–420 ms. One injected unknown Return, one independent submit, no replay. | B started covered; A retained marked text until deliberate Return. No sampled A focus, cursor, or A/B order/geometry change. |
 
 The older marked-controls timeout occurred after the radio was verified, before dialog completion and the final marker. Its logs do not identify whether opening or handling the dialog stalled. The passing executor explicitly acknowledged both dialog operations; reselecting Hiragana and composing manually addressed a separate marked-text setup failure. The practical run used the same manual IME fallback. See the per-run DOM, relay, watch and stage logs plus the final proxy screenshots. The practical test's submit evidence is fixture-local, not a guarantee that arbitrary sites offer a reliable readback. Physical-Mac behavior remains unverified.
+
+## Video and coordinate relay (normal Chrome 159.0.8154.59, VM)
+
+Capture measured B for three seconds **before** requesting CDP reference screenshots. A was foreground. A heartbeat proves B's JavaScript was alive; rAF and Canvas draw-call counters do not prove a surface was presented to WindowServer. Numbers in the capture columns are distinct fixture colors per valid run, not frame counts.
+
+| B condition | n | rAF Δ / draw Δ | SCStream | SCScreenshotManager | CGWindowList | CDP (later) |
+|---|---:|---|---:|---:|---:|---:|
+| Fully covered, same Chrome | 3 | 0 / 0 | 1 | 1 | 1 | 3 |
+| Partially covered (42%), same Chrome | 3 | 167–169 / 18 | 6 | 6 | 6 | 3 |
+| Extended virtual display reused across trials | 3 | 167–168 / 17 | 6 | 6 | 6 | 3 |
+| Minimized, same Chrome | 3 | 0 / 0 | No images | 1 | No images | 3 |
+| Fully covered, separate Chrome process and profile | 4 | 0 / 0 | 1 | 1 | 1 | 3 |
+| Fully covered, diagnostic `--disable-backgrounding-occluded-windows` | 3 | 167–168 / 17 | 6 | 6 | 6 | 3 |
+| Fully covered, timer writes instead of rAF writes | 3 | 0 / 2 | 1 | 1 | 1 | 2–3 |
+
+In the ordinary rAF fixture the first missing stage is **rAF/draw**, not SCStream callbacks: covered B was `hidden`, and SCStream still returned 21–23 samples with one unchanged marker in the same-process runs. The diagnostic flag restored rAF and fresh pixels across all three OS capture sources at the same full cover; a separate Chrome process/profile did not. The timer control disproves “hidden B cannot update Canvas at all”: B issued two draw calls, but no OS source showed the new markers. That leaves compositor submission/presentation vs OS capture of the hidden surface unresolved; Canvas writes alone cannot separate those stages. Minimized B also had no SCStream image despite a successful start and no legacy CG image. Another Space was not tested.
+
+CDP snapshots were taken afterward for a reason: rAF advanced during the CDP interval (e.g. +2–7 in ordinary covered trials), without a measured A/B placement change. CDP can get fresh pixels, but is not a passive reference for whether B was presenting before capture. Keep a virtual display or explicit CDP fallback as candidates; do not ship the diagnostic Chrome flag on this evidence.
+
+Evidence: `.work/video-matrix-final/` (`page.jsonl`, `capture.jsonl`, `cdp-*.png`, `result.json`). The partial row uses three valid captures in `.work/video-matrix-vm/` for the source comparison; the draw count uses the two later instrumented trials. The separate-profile row includes two valid repeats from `.work/video-gesture-measured/`. Discarded runs never established the intended window order.
+
+Repro from `research/proxy-relay`:
+
+```sh
+clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-deprecated-declarations \
+  generic/VideoProbe.m -framework AppKit -framework ScreenCaptureKit -framework CoreMedia \
+  -framework CoreVideo -o .work/video-probe
+python3 generic/video_probe.py .work/video-repro --reps 3
+python3 generic/video_probe.py .work/gesture-repro --cases ax-gesture pid-gesture hid-gesture --reps 3
+```
+
+### Canvas while A was operated in the same Chrome process
+
+The external native sender interleaved three A mouse/typing bursts with eight agent coordinates (hover, down, five drag points, up). B was partially visible; the generic proxy was on the reused virtual display. No CDP input was sent. The two direct event routes bypassed the proxy receiver but still sampled the same proxy video.
+
+| Route | n | First missing stage | B and proxy result |
+|---|---:|---|---|
+| PID post to generic AX/geometry proxy | 3 | In-window hover, press and four drag points reached the view; outside drag/up reached the helper app but not the view. The bridge bounds guard sends outside events back to AppKit and clears its held state. | No B pointer events or painted press, trail, or release. AX resolves objects at press; it does not forward a raw Canvas pointer stream even inside the view. |
+| Direct PID post to Chrome B (native control) | 3 | No B pointer event after posting. | No target or proxy marker. PID targeting alone did not route the gesture to inactive B. |
+| Direct global HID to B (native comparison) | 3 | Hover reached B; received moves showed no held button. | No matching press/capture/trail/outside release. Not an isolated input path. |
+
+Through the generic proxy and direct PID, A received three presses and typed `111` in each run; no sampled A key-window loss, frontmost change, reorder/geometry change, helper activation, or agent cursor displacement. Global HID moved the cursor by about 1,132 points, lost A key-window focus in samples, and delivered only two of the three A presses despite the three text updates; Chrome still sampled as frontmost. No pointer cross-delivery was identified by coordinate matching and no unexpected B keydown appeared. A missed press is interference, not proof of where it went.
+
+No successful end-to-end trajectory or event-to-frame latency could be measured: there was no B gesture marker to time. In the generic probe, in-window receipt and the external proxy were independently checked; the screenshots before/after remained visually blank in the Canvas area. See `.work/video-gesture-measured/ax-gesture-1/proxy-001.png` and `proxy-018.png`. The table uses `.work/video-gesture-repeat/` for AX/HID and `.work/video-gesture-measured/` for direct PID; initial placement failures are logged separately. Timestamped sender coordinates, view receipts, B event sequence/buttons/capture, and 180 ms external proxy sampling are in the per-trial `driver.jsonl`, `host.jsonl`, `page.jsonl`, and `proxy.jsonl`. The next experiment should keep bounds-independent gesture ownership through release **and** compare a real pointer executor; changing the bounds guard alone would not make AX emit a Canvas trail.
+
+Physical mouse and stock-client tests are separate: [Stock Skydive checks](STOCK-SKYDIVE-CHECKS.md).

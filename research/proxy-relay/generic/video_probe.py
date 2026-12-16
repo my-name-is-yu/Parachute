@@ -1,0 +1,309 @@
+import argparse
+from contextlib import ExitStack
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import math
+from pathlib import Path
+from runpy import run_path
+import shutil
+import subprocess
+import threading
+import time
+
+HERE = Path(__file__).resolve().parent
+relay = run_path(str(HERE.parent / "run.py"))
+lab, BIN = relay["lab"], relay["BIN"]
+NATIVE = HERE.parent / ".work/video-probe"
+HTML = (HERE / "video-fixture.html").read_bytes()
+CASES = ("covered", "partial", "virtual", "minimized", "separate-covered", "diagnostic-covered", "timer-covered")
+GESTURES = ("ax-gesture", "pid-gesture", "hid-gesture")
+
+
+def now():
+    return time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(HTML)
+
+    def do_POST(self):
+        size = int(self.headers.get("Content-Length", 0))
+        if self.path != "/event" or not 0 < size < 2048:
+            self.send_error(400)
+            return
+        row = json.loads(self.rfile.read(size))
+        row["t"] = now()
+        with self.server.lock, self.server.log.open("a") as out:
+            out.write(json.dumps(row) + "\n")
+        self.send_response(204)
+        self.end_headers()
+
+
+def wait_for(check, description, seconds=15):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        if result := check():
+            return result
+        time.sleep(.1)
+    raise RuntimeError("not ready: " + description)
+
+
+def rows(path):
+    return lab.rows(path)
+
+
+def command(*args, timeout=10):
+    return subprocess.check_output(args, text=True, timeout=timeout)
+
+
+def cdp(port, op, role, *args):
+    return command("node", HERE / "video-cdp.mjs", port, op, role, *map(str, args))
+
+
+def windows():
+    return json.loads(command(NATIVE, "windows"))
+
+
+def chosen(snapshot, title, pid):
+    return next((w for w in snapshot["rows"]
+                 if w.get("kCGWindowName") == title and w["kCGWindowOwnerPID"] == pid), None)
+
+
+def geometry(snapshot, a, b):
+    relevant = [w for w in snapshot["rows"] if w["kCGWindowNumber"] in (a, b)]
+    if len(relevant) != 2:
+        raise RuntimeError("A or B is not listed")
+    w = {item["kCGWindowNumber"]: item for item in relevant}
+    def edges(wid):
+        r = w[wid]["kCGWindowBounds"]
+        return r["X"], r["Y"], r["X"] + r["Width"], r["Y"] + r["Height"]
+    a_left, a_top, a_right, a_bottom = edges(a)
+    b_left, b_top, b_right, b_bottom = edges(b)
+    overlap = max(0, min(a_right, b_right)-max(a_left, b_left)) * max(0, min(a_bottom,b_bottom)-max(a_top,b_top))
+    return dict(front=snapshot["front"], aAboveB=relevant[0]["kCGWindowNumber"] == a,
+                visibleB=w[b].get("kCGWindowIsOnscreen", False), samePID=w[a]["kCGWindowOwnerPID"] == w[b]["kCGWindowOwnerPID"],
+                covered=overlap / ((b_right-b_left) * (b_bottom-b_top)), frames={i: w[i]["kCGWindowBounds"] for i in (a,b)})
+
+
+def content(port, role, frame):
+    viewport = json.loads(cdp(port, "viewport", role))
+    return (frame["X"], frame["Y"] + frame["Height"] - viewport["height"], viewport["width"], viewport["height"])
+
+
+def gesture_trial(out, route, layout, a, b, pid, port, display, stack):
+    host_log = out / "host.jsonl"
+    stack.enter_context(lab.child(host_log, BIN, "generic", str(b), f"--reuse-display={display['id']}",
+                                  "--intent-trace", "--video-freshness"))
+    host = lab.wait_for(host_log, lambda r: r["kind"] == "lab-ready")
+    lab.wait_for(host_log, lambda r: r["kind"] == "video-frame")
+    watch = out / "watch.jsonl"
+    stack.enter_context(lab.child(watch, BIN, "watch", str(pid), str(host["pid"]), "Parachute Takeover A"))
+    ax, ay, _, _ = content(port, "A", layout["frames"][a])
+    command(NATIVE, "focus", str(ax + 72), str(ay + 27))
+    baseline = lab.wait_for(watch, lambda r: r["kind"] == "watch" and r["aFocused"])
+    target = content(port, "B", layout["frames"][b])
+    if route == "ax-gesture":
+        frame = layout["frames"][b]
+        px, py, pw, ph = host["content"]
+        rect = (px, py + (target[1]-frame["Y"])*ph/frame["Height"],
+                pw*target[2]/frame["Width"], ph*target[3]/frame["Height"])
+        dest_pid, wid = host["pid"], host["wid"]
+    else:
+        dest_pid, wid, rect = (pid if route == "pid-gesture" else 0), b, target
+    capture = out / "proxy.jsonl"
+    with lab.child(capture, NATIVE, "proxy", str(host["wid"]), "4", out / "proxy") as video:
+        lab.wait_for(capture, lambda r: r["kind"] == "screenshot" and "colors" in r)
+        start = now()
+        status = lab.invoke(out / "driver.jsonl", NATIVE, "drive", str(dest_pid), str(wid),
+                            *map(str, (*rect, ax+72, ay+27)), timeout=6)
+        time.sleep(.4)
+        end = now()
+        video.wait(timeout=6)
+    events = [r for r in rows(out / "page.jsonl") if start <= r["t"] <= end]
+    samples = [r for r in rows(watch) if r["kind"] == "watch" and start <= r["t"] <= end]
+    posts = rows(out / "driver.jsonl")
+    b_pointer = sorted((r for r in events if r["role"] == "B" and r["kind"] == "pointer"),
+                       key=lambda r: r["seq"])
+    b_path = [r for r in b_pointer if r["type"] in ("pointermove","pointerdown","pointerup")]
+    sent = [r for r in posts if r["actor"] == "agent" and r["kind"] == "post"]
+    types = {5:"pointermove", 1:"pointerdown", 6:"pointermove", 2:"pointerup"}
+    expected = [(types[r["type"]], (r["x"]-rect[0])*target[2]/rect[2],
+                 (r["y"]-rect[1])*target[3]/rect[3]) for r in sent]
+    paired = list(zip(expected,b_path))
+    errors = [round(math.hypot(x-r["x"], y-r["y"]), 2)
+              for (type_,x,y),r in paired if type_ == r["type"]]
+    a_pointer = [r for r in events if r["role"] == "A" and r["kind"] == "pointer"]
+    human_posts = [r for r in posts if r["actor"] == "human" and r["kind"] == "post"]
+    def near(event, frame, post):
+        return math.hypot(event["x"]+frame[0]-post["x"], event["y"]+frame[1]-post["y"]) <= 4
+    agent_leak = [r for r in a_pointer if any(near(r, (ax,ay), post) for post in sent)]
+    human_leak = [r for r in b_path if any(near(r, target, post) for post in human_posts)]
+    results = {}
+    for stage, color in (("press",1),("trail",2),("release",3)):
+        frames = [r for r in rows(capture) if r["kind"] == "screenshot" and
+                  r["t"] >= start and "colors" in r and r["colors"][color] > 8]
+        match = next((r for r in b_path if (stage == "press" and r["type"] == "pointerdown") or
+                      (stage == "trail" and r["type"] == "pointermove" and r["buttons"] == 1) or
+                      (stage == "release" and r["type"] == "pointerup")), None)
+        results[stage] = dict(maxPixels=max((r["colors"][color] for r in frames), default=0),
+                              first=frames[0]["t"] if frames else None,
+                              receiptToFrameMs=round((frames[0]["t"]-match["t"])/1e6,1) if frames and match else None,
+                              distinct=len({r["colors"][color] for r in frames}))
+    def relevant(row):
+        return [w for w in row["z"] if w[0] in (a,b,host["wid"])]
+    displacement = [round(math.hypot(after["x"]-before["x"], after["y"]-before["y"]), 2)
+                    for before,after in zip(posts,posts[1:])
+                    if before["actor"] == "agent" and before["kind"] == "pre-cursor" and after["kind"] == "post-cursor"]
+    host_events = [r for r in rows(host_log) if start <= r["t"] <= end]
+    return dict(case=route, status=status, posted=len(sent), bEvents=[r["type"] for r in b_pointer],
+                expected=expected, coordinateErrors=errors,
+                orderMatch=len(expected) == len(b_path) == len(errors),
+                receiverEvents=[r["type"] for r in host_events if r["kind"] == "surface-input"],
+                appEvents=[r["type"] for r in host_events if r["kind"] == "lab-app-input"],
+                bOutsideRelease=any(r["type"] == "pointerup" and r["x"] >= r["w"] for r in b_pointer),
+                proxy=results, aText=[r["value"] for r in events if r["role"] == "A" and r["kind"] == "human"],
+                aDown=sum(r["type"] == "pointerdown" for r in a_pointer), aUnexpectedPointer=len(agent_leak),
+                bUnexpectedPointer=len(human_leak), bKeys=sum(r["kind"] == "unexpected-key" for r in events),
+                watchSamples=len(samples), aFocusLost=any(not r["aFocused"] for r in samples),
+                frontChanged=any(r["front"] != baseline["front"] for r in samples),
+                geometryOrOrderChanged=any(relevant(r) != relevant(baseline) for r in samples),
+                helperActivated=any(r["kind"] in ("app-will-active","app-did-active","window-key")
+                                    and start <= r["t"] <= end for r in rows(host_log)),
+                agentCursorDisplacement=max(displacement, default=None))
+
+
+def matrix_trial(out, case, browser, base, display, server):
+    page = out / "page.jsonl"
+    server.log = page
+    with ExitStack() as stack:
+        def chrome(name, url, diagnose=False):
+            profile = out / (name + "-profile")
+            stack.callback(shutil.rmtree, profile, ignore_errors=True)
+            child = stack.enter_context(lab.child(out / (name + ".log"), browser, "--no-first-run",
+                "--no-default-browser-check", "--disable-background-networking", "--force-renderer-accessibility",
+                "--remote-debugging-port=0", f"--user-data-dir={profile}",
+                *(("--disable-backgrounding-occluded-windows",) if diagnose else ()), url))
+            portfile = profile / "DevToolsActivePort"
+            port = wait_for(lambda: portfile.exists() and portfile.read_text().splitlines(), name + " debugger")[0]
+            return child.pid, port
+
+        paint = "" if case in GESTURES else "&paint=timer" if case == "timer-covered" else "&paint=raf"
+        url_b = base + "?role=B" + paint
+        url_a = base + "?role=A"
+        b_pid, b_port = chrome("b", url_b, case == "diagnostic-covered")
+        wait_for(lambda: any(r["role"] == "B" and r["kind"] == "ready" for r in rows(page)), "B fixture")
+        if case == "separate-covered":
+            a_pid, a_port = chrome("a", url_a)
+        else:
+            a_pid, a_port = b_pid, b_port
+            cdp(a_port, "new", "-", url_a)
+        wait_for(lambda: any(r["role"] == "A" and r["kind"] == "ready" for r in rows(page)), "A fixture")
+        cdp(a_port, "bounds", "A", 40, 95, 760, 710)
+        bounds = (715 if case in GESTURES else 550 if case == "partial" else 100, 150, 600, 500)
+        if case == "virtual":
+            x, y, _, _ = display["bounds"]
+            bounds = (x + 60, y + 90, 600, 500)
+        cdp(b_port, "bounds", "B", *bounds)
+        ids = wait_for(lambda: all((a := chosen(windows(), "Parachute Takeover A", a_pid),
+                                    b := chosen(windows(), "Parachute Takeover B", b_pid))) and
+                                (a["kCGWindowNumber"], b["kCGWindowNumber"]), "A/B window IDs")
+        a, b = ids
+        if case == "minimized":
+            cdp(b_port, "bounds", "B", "minimized")
+        initial = geometry(windows(), a, b)
+        ax, ay, _, _ = content(a_port, "A", initial["frames"][a])
+        for _ in range(3):
+            command(NATIVE, "focus", str(ax + 70), str(ay + 28))
+            time.sleep(.7)
+            before = geometry(windows(), a, b)
+            if before["front"] == a_pid and (before["aAboveB"] or case == "minimized"):
+                break
+        assert before["samePID"] == (case != "separate-covered"), before
+        assert before["front"] == a_pid and (before["aAboveB"] or case == "minimized"), before
+        if case.endswith("covered"):
+            assert before["covered"] == 1 and before["visibleB"], before
+        elif case in ("partial", *GESTURES):
+            assert 0 < before["covered"] < 1 and before["visibleB"], before
+        elif case == "virtual":
+            assert before["covered"] == 0 and before["visibleB"], before
+        else:
+            assert not before["visibleB"], before
+        if case in GESTURES:
+            return gesture_trial(out, case, before, a, b, a_pid, b_port, display, stack)
+        start = now()
+        with (out / "capture.jsonl").open("w") as log:
+            subprocess.run([NATIVE, "capture", str(b), "3"], stdout=log, check=True, timeout=8)
+        end = now()
+        native = rows(out / "capture.jsonl")
+        after = geometry(windows(), a, b)
+        shots = [out / f"cdp-{i}.png" for i in range(3)]
+        cdp(b_port, "snap", "B", *shots)
+        after_cdp = geometry(windows(), a, b)
+        cdp_end = now()
+        reference = [json.loads(line) for line in command(NATIVE, "png", *shots).splitlines()]
+        pulses = [r for r in rows(page) if r["role"] == "B" and r["kind"] == "heartbeat" and start <= r["t"] <= end]
+        cdp_pulses = [r for r in rows(page) if r["role"] == "B" and r["kind"] == "heartbeat" and end < r["t"] <= cdp_end]
+        def summary(kind, source):
+            samples = [r["colors"] for r in source if r["kind"] == kind and "colors" in r]
+            dominant = {sample.index(max(sample)) for sample in samples if max(sample) > 400}
+            return dict(samples=len(samples), colors=len(dominant))
+        result = dict(case=case, placement=before, placementStable=before == after, cdpPlacementStable=after == after_cdp,
+                      heartbeats=len(pulses),
+                      rafDelta=pulses[-1]["raf"]-pulses[0]["raf"] if pulses else None,
+                      drawDelta=pulses[-1]["draws"]-pulses[0]["draws"] if pulses else None,
+                      cdpRafDelta=cdp_pulses[-1]["raf"]-pulses[-1]["raf"] if pulses and cdp_pulses else None,
+                      visible=sorted({r["visible"] for r in pulses}),
+                      **{k: summary(k,native) for k in ("stream","screenshot","cgwindow")}, cdp=summary("cdp",reference))
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--browser", type=Path, default=lab.CHROME)
+    parser.add_argument("--cases", nargs="+", choices=(*CASES, *GESTURES), default=CASES)
+    parser.add_argument("--reps", type=int, default=3)
+    parser.add_argument("--serve", action="store_true", help="serve only the manual pointer fixture")
+    args = parser.parse_args()
+    args.out = args.out.resolve()
+    args.out.mkdir()
+    with ExitStack() as stack, ThreadingHTTPServer(("127.0.0.1",0), Handler) as server:
+        server.lock = threading.Lock()
+        base = f"http://127.0.0.1:{server.server_port}/"
+        if args.serve:
+            server.log = args.out / "page.jsonl"
+            print(f"A: {base}?role=A\nB: {base}?role=B", flush=True)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            return
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        stack.callback(server.shutdown)
+        display = None
+        if any(case in ("virtual", *GESTURES) for case in args.cases):
+            path = args.out / "display.log"
+            stack.enter_context(lab.child(path, BIN, "hold-display"))
+            ready = lab.wait_for(path, lambda r: r["kind"] == "display-ready")
+            display = next(s for s in ready["screens"] if s["id"] == ready["display"])
+        for case in args.cases:
+            for n in range(1, args.reps + 1):
+                out = args.out / f"{case}-{n}"
+                out.mkdir()
+                try:
+                    result = matrix_trial(out, case, args.browser, base, display, server)
+                except (RuntimeError, AssertionError, subprocess.SubprocessError) as e:
+                    result = {"case":case, "failure":str(e)}
+                (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+                print(json.dumps(result), flush=True)
+
+
+if __name__ == "__main__":
+    main()

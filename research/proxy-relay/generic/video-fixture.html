@@ -1,0 +1,72 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Parachute Video</title>
+<style>
+html,body { margin:0; width:100%; height:100%; overflow:hidden }
+canvas { width:100%; height:100%; display:block; touch-action:none }
+input,button { margin:16px; font:18px system-ui }
+</style>
+<body><script>
+const params = new URLSearchParams(location.search), role = params.get("role");
+document.title = "Parachute Takeover " + role;
+const report = (kind, data = {}) => fetch("/event", {
+  method:"POST", body:JSON.stringify({role, kind, now:performance.now(), ...data})
+});
+const colors = ["#e018a6", "#18be4c", "#187ae8", "#f58e1b", "#6827b8", "#18aeb2"];
+const pointer = ["pointermove", "pointerdown", "pointerup", "pointercancel", "gotpointercapture", "lostpointercapture"];
+let seq = 0;
+const details = e => ({seq:++seq, type:e.type, x:e.clientX, y:e.clientY, button:e.button, buttons:e.buttons,
+  id:e.pointerId, captured:e.target.hasPointerCapture(e.pointerId), ts:e.timeStamp,
+  w:innerWidth, h:innerHeight});
+if (role === "A") {
+  document.body.innerHTML = '<input aria-label="Human draft" autofocus><button>Human click</button>';
+  for (const type of pointer) addEventListener(type, e => report("pointer", details(e)));
+  addEventListener("input", e => report("human", {value:e.target.value}));
+  addEventListener("blur", () => report("blur"));
+} else {
+  const canvas = document.body.appendChild(document.createElement("canvas"));
+  const ctx = canvas.getContext("2d");
+  const size = () => { canvas.width = innerWidth; canvas.height = innerHeight; };
+  size();
+  addEventListener("resize", size);
+  let raf = 0, draws = 0, ticks = 0, phase = -1;
+  function paint(index) {
+    ctx.fillStyle = colors[index % colors.length];
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ++draws;
+  }
+  function animate(t) {
+    ++raf;
+    if (params.get("paint") === "raf" && Math.floor(t / 160) !== phase)
+      paint(phase = Math.floor(t / 160));
+    requestAnimationFrame(animate);
+  }
+  requestAnimationFrame(animate);
+  if (params.get("paint") === "timer") setInterval(() => paint(draws), 500);
+  setInterval(() => report("heartbeat", {raf, draws, ticks:++ticks, visible:document.visibilityState}), 400);
+  let last;
+  for (const type of pointer) canvas.addEventListener(type, e => {
+    report("pointer", details(e));
+    if (type === "pointerdown") {
+      canvas.setPointerCapture(e.pointerId);
+      last = [e.clientX, e.clientY];
+      ctx.fillStyle = colors[1];
+      ctx.fillRect(e.clientX - 15, e.clientY - 15, 30, 30);
+    } else if (type === "pointermove" && e.buttons === 1 && last) {
+      ctx.strokeStyle = colors[2];
+      ctx.lineWidth = 18;
+      ctx.beginPath();
+      ctx.moveTo(...last);
+      ctx.lineTo(e.clientX, e.clientY);
+      ctx.stroke();
+      last = [e.clientX, e.clientY];
+    } else if (/pointer(up|cancel)/.test(type)) {
+      ctx.fillStyle = colors[3];
+      ctx.fillRect(8, 8, 44, 44);
+      last = null;
+    }
+  });
+  addEventListener("keydown", () => report("unexpected-key"));
+}
+report("ready");
+</script>
