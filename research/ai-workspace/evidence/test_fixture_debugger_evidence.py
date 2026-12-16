@@ -4,6 +4,59 @@ import unittest
 
 
 class FixtureDebuggerEvidence(unittest.TestCase):
+    def test_ax_hidden_birth_exposes_new_windows(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "cross-app-ax-hidden-birth.jsonl").read_text().splitlines()]
+        self.assertEqual(len(rows), 9)
+        for app in ("Safari", "TextEdit", "Finder"):
+            arms = [row for row in rows if row["app"] == app]
+            self.assertEqual({row["run"] for row in arms}, {
+                "cross-app-ax-hidden", "cross-app-ax-direct", "cross-app-ax-observe"})
+            for row in arms:
+                self.assertTrue(row["hiddenBefore"])
+                self.assertFalse(row["hiddenAtChildReadback"])
+                self.assertEqual(row["firstOnScreen"][2], [1])
+                self.assertEqual(row["firstOnScreen"][0], row["firstPhysical"])
+                self.assertGreater(row["completePhysicalFrames"], 0)
+                self.assertGreater(row["pixelFiles"], 0)
+                self.assertEqual(row["early"], app == "Finder")
+                self.assertIsNone(row["moved"])
+                self.assertIsNone(row["unhide"])
+                if row["run"] == "cross-app-ax-observe":
+                    notification, check = row["observer"]
+                    self.assertEqual(notification["kind"], "notification")
+                    self.assertEqual(check["kind"], "pre-move-hidden")
+                    self.assertFalse(check["hidden"])
+                    self.assertLessEqual(notification["ms"], check["ms"])
+
+    def test_paired_native_drag_button_state(self):
+        rows = [json.loads(line) for line in Path(__file__).with_name(
+            "cross-app-drag-state.jsonl").read_text().splitlines()]
+        self.assertEqual({(row["app"], row["operation"]) for row in rows}, {
+            (app, op) for app in ("Safari", "Electron", "AppKit")
+            for op in ("paired-private", "paired-session")})
+        for row in rows:
+            sent = row["sent"]
+            self.assertEqual([e[0] for e in sent], [1] + [6] * 18 + [2])
+            self.assertEqual({tuple(e[3:6]) for e in sent}, {(2, 0, 1)})
+            self.assertEqual([e[6] for e in sent], [1] * 19 + [0])
+            self.assertEqual({e[7] == 0 for e in sent}, {row["operation"] == "paired-session"})
+            self.assertTrue(all(e[8:] == [False, False] for e in sent))
+            self.assertEqual(row["cursorChanges"], 0)
+            if row["app"] == "AppKit":
+                received = row["dispatch"]
+                self.assertEqual([received[0][0], received[-1][0]], ["down", "up"])
+                self.assertTrue(any(e[0] == "drag" for e in received))
+                self.assertTrue(all(e[1:8] == [2, 0, 1, int(e[0] != "up"), 0, False, False]
+                                    for e in received))
+            else:
+                self.assertEqual(row["early"], [])
+                self.assertEqual(row["confirmation"][0]["marked"], "か")
+                self.assertEqual(row["dom"][0][:4], ["mousedown", 36, 165, int(row["app"] == "Electron")])
+                moves = [e for e in row["dom"] if e[0] == "mousemove"]
+                self.assertTrue(moves)
+                self.assertTrue(all(e[3] == 0 for e in moves))
+
     def test_installed_inactive_park_round_trips(self):
         rows = [json.loads(line) for line in Path(__file__).with_name(
             "cross-app-product-direct.jsonl").read_text().splitlines()]

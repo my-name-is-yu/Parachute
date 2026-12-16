@@ -107,14 +107,16 @@ private final class FrameOutput: NSObject, SCStreamOutput {
             try await stream.stopCapture()
         case "native":
             let variant = args.count == 5 ? args[4] : "baseline"
+            let paired = variant == "paired-private" || variant == "paired-session"
             guard (4...5).contains(args.count),
-                  ["baseline", "move-only", "drag-only", "down-only", "click-only", "scroll-only",
+                  paired || ["baseline", "move-only", "drag-only", "down-only", "click-only", "scroll-only",
                    "no-handler", "pid", "psn", "command-down", "stroke-only", "tracked-stroke"].contains(variant),
                   let library = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
                   let postSymbol = dlsym(library, "SLEventPostToPid"),
                   let locateSymbol = dlsym(library, "CGEventSetWindowLocation"),
                   let stampSymbol = dlsym(library, "SLEventSetIntegerValueField"),
-                  let source = CGEventSource(stateID: .privateState) else { exit(4) }
+                  let source = CGEventSource(stateID: variant == "paired-session" ? .combinedSessionState : .privateState)
+                  else { exit(4) }
             let content: CGRect
             if args[3] == "ax-content", let measured = contentFrame(pid: pid, id: id, frame: frame) {
                 content = measured
@@ -153,7 +155,7 @@ private final class FrameOutput: NSObject, SCStreamOutput {
             if variant == "down-only" { path = path.filter { $0.0 == .leftMouseDown } }
             if variant == "click-only" { path = [(.leftMouseDown, 36, 165), (.leftMouseUp, 36, 165)] }
             if variant == "scroll-only" { path = [(.scrollWheel, 36, 165)] }
-            if variant == "stroke-only" || variant == "tracked-stroke" {
+            if paired || variant == "stroke-only" || variant == "tracked-stroke" {
                 path = path.filter { $0.0 != .mouseMoved }
                 if variant == "tracked-stroke" { path.insert((.mouseMoved, 36, 165), at: 0) }
             }
@@ -166,7 +168,7 @@ private final class FrameOutput: NSObject, SCStreamOutput {
                     : CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: global, mouseButton: .left)
                 guard let event = built else { exit(5) }
                 if type == .scrollWheel { event.location = global }
-                event.flags = variant == "command-down" && type == .leftMouseDown ? .maskCommand : []
+                event.flags = (paired || variant == "command-down") && type == .leftMouseDown ? .maskCommand : []
                 event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(id))
                 if variant != "no-handler" {
                     event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(id))
@@ -176,8 +178,24 @@ private final class FrameOutput: NSObject, SCStreamOutput {
                     if variant == "no-handler" && field == 92 { continue }
                     stamp(event, field, value)
                 }
+                if paired {
+                    event.setIntegerValueField(.mouseEventNumber, value: 2)
+                    event.setIntegerValueField(.mouseEventButtonNumber, value: Int64(CGMouseButton.left.rawValue))
+                    event.setIntegerValueField(.mouseEventClickState, value: 1)
+                    event.setDoubleValueField(.mouseEventPressure, value: type == .leftMouseUp ? 0 : 1)
+                }
                 locate(event, local.x, local.y)
-                emit(["kind": "native-send", "type": type.rawValue, "x": x, "y": y])
+                var sent: [String: Any] = ["kind": "native-send", "type": type.rawValue, "x": x, "y": y]
+                if paired {
+                    sent["number"] = event.getIntegerValueField(.mouseEventNumber)
+                    sent["button"] = event.getIntegerValueField(.mouseEventButtonNumber)
+                    sent["click"] = event.getIntegerValueField(.mouseEventClickState)
+                    sent["pressure"] = event.getDoubleValueField(.mouseEventPressure)
+                    sent["sourceState"] = event.getIntegerValueField(.eventSourceStateID)
+                    sent["hidLeft"] = CGEventSource.buttonState(.hidSystemState, button: .left)
+                    sent["sessionLeft"] = CGEventSource.buttonState(.combinedSessionState, button: .left)
+                }
+                emit(sent)
                 switch variant {
                 case "pid": event.postToPid(pid)
                 case "psn": event.postToPSN(processSerialNumber: &psn)

@@ -26,6 +26,11 @@ final class CommandView: NSView {
     private func report(_ kind: String, _ event: NSEvent) {
         record(["kind": kind, "command": event.modifierFlags.contains(.command),
                 "clickCount": kind == "move" ? 0 : event.clickCount,
+                "eventNumber": kind == "move" ? 0 : event.eventNumber,
+                "button": kind == "move" ? 0 : event.buttonNumber, "pressure": kind == "move" ? 0 : event.pressure,
+                "pressed": NSEvent.pressedMouseButtons,
+                "hidLeft": CGEventSource.buttonState(.hidSystemState, button: .left),
+                "sessionLeft": CGEventSource.buttonState(.combinedSessionState, button: .left),
                 "targetKey": window?.isKeyWindow ?? false, "window": event.windowNumber,
                 "point": [event.locationInWindow.x, event.locationInWindow.y]])
     }

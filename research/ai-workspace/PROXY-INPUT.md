@@ -94,6 +94,20 @@ For Chromium **159.0.8154.107**, the mouse path separates the event's button ide
 
 The VM SkyLight export list contains `SLPSPostEventRecordTo`, `SLEventGetEventRecord`, `SLEventRecordPointer`, `SLEventSourceButtonState`, `SLSGetCurrentMouseButtonState`, and `SLSInputButtonState`. Symbol names alone do not establish a target-only state setter. Mode 7 sends focus records through SLPS, **not** mouse records. The source trace explains why a fix must change the held modifiers seen by unmodified Chrome, not just produce `leftMouseDragged`.
 
+## Paired native drag and AppKit button-state control
+
+For the separate [Safari, Electron, and AppKit paired-stroke control](evidence/cross-app-drag-state.jsonl), use `canvas-window-probe native B_ID ax-content paired-private` or `paired-session` on the disposable web fixtures. Both send the same left down, 18 left drags, and up, with one event number, left button number 0, click state 1, pressure 1 until up, and Command only on down. For the AppKit receiver, build `evidence/CommandView.swift`, run it with `--workspace --cross-regular`, and pass inset `0` instead of `ax-content`. Chrome remained foreground in the AppKit control; the receiver was inactive and never key during delivery.
+
+| Receiver | Private-source drag moves | Combined-session-source drag moves | Held state |
+|---|---:|---:|---|
+| Safari 26.6.2 | 17 | 18 | DOM `buttons=0` on every move and on down |
+| Electron 45.7.0 | 18 | 14 | DOM `buttons=0` on every move; down had `buttons=1` |
+| AppKit fixture | 10 | 17 | Received actual `mouseDragged` calls, paired event number 2, button 0, click count 1, pressure 1; `NSEvent.pressedMouseButtons=0` and Quartz HID/combined left state false on every callback |
+
+The sender likewise saw both Quartz states false across all six strokes, with no sampled cursor displacement. Fresh marked `か` in A survived each of the four browser strokes until Return; AppKit did not use the IME gate. The fixture disproves the idea that the targeted route rewrites every drag into an ordinary move or that the AppKit held bit is required for all drag handlers. Creating an event with a combined-session source is not the same as updating the session's held state.
+
+Electron 45.7.0 pins [Chromium 156.0.8078.129](https://github.com/electron/electron/blob/v45.7.0/DEPS). Its [Cocoa view](https://github.com/chromium/chromium/blob/156.0.8078.129/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm#L1138) builds web mouse events with the [builder](https://github.com/chromium/chromium/blob/156.0.8078.129/components/input/web_input_event_builders_mac.mm#L105), which reads `NSEvent.pressedMouseButtons` for held modifiers independently of drag type and button identity. Upstream WebKit's [macOS mouse event factory](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/Shared/mac/WebEventFactory.mm#L177) also uses [`NSEvent.pressedMouseButtons`](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/platform/mac/PlatformEventFactoryMac.mm#L163) for native, non-touch events. That path matches Safari's result; the exact shipping Safari build was not traced in process. Treat this as a shared OS button-state constraint for the tested non-CDP web paths, not a ban on all native drags. The experiment does not identify whether AppKit implements the query using the HID table or the combined-session table; both stayed false.
+
 ## Direct mouse-record delivery
 
 On this macOS build, disassembly showed `SLSEventRecordLength()` returning `0xf8` and `SLEventGetEventRecord(event, buffer, length)` copying that many bytes after checking the length. [Drive.m](Drive.m) uses those exported routines to copy each stamped synthetic mouse event, then passes it to `SLPSPostEventRecordTo` with the window owner's PSN, independently checked against the requested PID. It aborts if the runtime record size differs. The direct route does not issue the mode 7 focus records or call `SLEventPostToPid`.
