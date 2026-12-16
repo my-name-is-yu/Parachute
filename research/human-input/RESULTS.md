@@ -48,3 +48,59 @@ python3 -B boundaries.py --local
 ```
 
 Use fresh output paths for each run. Ctrl-C asks the runner to stop; the child deadline is 16 s and the hold arm verifies the crash path separately. `boundaries.py` bounds its own optional fixture and never submits raw HID reports. [metrics.jsonl](metrics.jsonl) contains the 18 runs plus the separate recovery record and summary; the runner's unfiltered JSONL additionally contains all DOM, tool and display-position samples. The additional probes are recorded in [boundaries.jsonl](boundaries.jsonl). For external testing use the [real-Mac checklist](REAL-MAC-CHECKLIST.md).
+
+## Phase 3: gesture state follows the real button in Chrome
+
+The fixed Chrome fixture compared targeted SkyLight PID delivery, a flags-word change, explicit event number/button number/subtype, the annotated-session tap, PSN delivery, and direct event-record copy/post. Click state and pressure were already stamped in the baseline. All six kept the exact Japanese selection (**18/18**) and the three overlapping AI clicks (**54/54**), but none delivered the pre-down move (**0/18**) or fixed the eight drag callbacks with `buttons=0` (**144/144**). There were no post errors, sampled cursor leaks or focus changes in those arms. Successful record copying and posting did not imply native capture.
+
+The dual-drag control uses the same human SkyLight posting code but replaces AI clicks with one HID drag: AI down **before** human down; three AI drag callbacks while the human drag is held; AI up **after** human up. Chrome reported `buttons=1` for all eight human drag callbacks, with the global left-button latch sampled held on each one. The missing pre-down move persisted. This is evidence that the live latch influences Chrome's emitted mask, not that Chrome consults a particular API internally. The change also alters the AI event stream, so it is not a single-bit intervention. None of these arms demonstrated private WindowServer capture or separate hardware button latches.
+
+The matching Chromium tag explains the distinction: [Cocoa forwards the accepted event through `WebMouseEventBuilder::Build`](https://github.com/chromium/chromium/blob/154.0.8037.93/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm#L1219-L1224). [The builder sets the drag's left `button` from the event type, but builds its modifiers from `+[NSEvent pressedMouseButtons]`](https://github.com/chromium/chromium/blob/154.0.8037.93/components/input/web_input_event_builders_mac.mm#L84-L121), and [Blink derives DOM `buttons` from those modifiers](https://github.com/chromium/chromium/blob/154.0.8037.93/third_party/blink/renderer/core/input/mouse_event_manager.cc#L89-L103). The source plus the dual-drag result explains why stamping a button number is not enough. We did not instrument the installed binary to confirm these calls at runtime. The move failure is distinct: the owned AppKit tracking callback also did not fire, even when the window was key. We have not isolated whether the targeted move is dropped before AppKit dispatch, or rejected by tracking/hit-testing in the recipient.
+
+| Chrome human / AI during dual drag | Exact selection | Missing human events / 11 | Wrong drag masks / 8 | AI drag callbacks / 3 | Paired AI down/up |
+|---|---:|---:|---:|---:|---:|
+| SkyLight / HID | 3/3 runs | 1 | 0 (global left button held by AI) | 3 | 3/3 runs |
+| CDP / HID | 3/3 | 0 | 0 (explicit CDP mask) | 3 | 3/3 |
+| HID / SkyLight to owned panel | 3/3 | 0 | 0 (native human hold) | 3 | 3/3 |
+
+These are interleaved synthetic streams against a renderer and an owned panel, not two simultaneous native AppKit capture sessions. An AI completion in this table is a paired down/up acknowledged by the panel, not a click performed during the hold. The Phase 2 click experiment remains the separate click reference.
+
+The private entry point named `SLSEventPost` did **not** resolve on this OS; `SLEventPost` did, but its private ABI was not called. `sky-annotated` uses the public annotated-session post, not a direct `SLEventPost` call. We tested copying and resending the OS's event record, not editing undocumented raw byte offsets. Window-number/PID metadata was exercised; no verified connection-local capture setter was found. We did not alter Chrome, TextEdit, Finder, SIP, or TCC. The in-process result below is only from the owned fixture.
+
+### Capability map
+
+**Native-equivalent** below means parity for the named fixture's measured output, not for the entire app. **Degraded** means the route delivered useful input but failed a measured native gate. **Unsupported in the tested configuration** means no useful outcome under the measured setup; it does not claim universal impossibility. Unmeasured cells are not failures.
+
+| Interaction | Real/HID pointer | Targeted SkyLight | Public PID | AppKit in-process shim | CDP |
+|---|---|---|---|---|---|
+| Chrome selection + overlapping AI clicks | Native selection reference; no two-native-stream control | **Degraded:** exact 18/18, AI clicks 54/54; move and button-mask gaps | **Unsupported:** 0/3 selections, 0/33 callbacks (Phase 2) | Not tested in Chrome | **Native-equivalent** on fixture DOM gates; Phase 2 exact 3/3 and AI clicks 9/9 |
+| Chrome selection + overlapping AI drag | **Native-equivalent for selection and mask** with targeted AI panel; exact 3/3, but one extra move per run | **Degraded:** exact 3/3 and correct held mask only with real AI down; missing move | Unmeasured | Unmeasured | **Native-equivalent** on fixture DOM gates; exact 3/3 and 9/9 AI drag callbacks |
+| TextEdit Japanese selection | Reference: exact 3/3 | **Native-equivalent for selection result only:** exact 15/15, no sampled cursor movement from V; hover and focus transitions beyond frontmost readback unmeasured | **Unsupported in this fixture:** 0/3 selections | Not tested in TextEdit | Outside route scope |
+| AppKit content down/drag/up | Reference: 3/3 sequences, buttons 1/1/0 | **Degraded:** 15/15 sequences, 0/0/0 buttons, sampled cursor stays on V | **Unsupported in this view:** 0/9 callbacks | **Native-equivalent for event coordinates and held mask only:** 3/3 sequences at programmed points, 1/1/0 buttons, independent logical location and I-beam query | Outside route scope |
+| AppKit pre-down tracking / tooltips | Entry callback 3/3; tooltip visibility unmeasured | **Unsupported for tested pre-down entry:** 0/15; tooltip unmeasured | **Unsupported for tested entry:** 0/3 | **Degraded for the whole pointer stream:** forged move reached no view in 3/3; query override does not render the real cursor | Outside route scope |
+| AppKit synthetic phased/momentum wheel callbacks | Reference: 18/18; phase 1/4/8 and momentum 1/4/8 | **Native-equivalent at callback level:** 90/90 with matching phase, momentum and delta, cursor on V; no physical trackpad or rendered-scroll claim | **Unsupported in this view:** 0/18 | Unmeasured | Unmeasured for phases/momentum |
+| AppKit titlebar move | Reference: expected (+75,+45) pt in 3/3 | **Unsupported in this fixture:** (0,0) pt in 15/15 | **Unsupported in this fixture:** (0,0) pt in 3/3 | Unmeasured | Outside route scope |
+| Resize, Finder drag/drop, `NSDraggingSession`, menus/Dock/popups | Unmeasured here | Unmeasured | Unmeasured | Unmeasured | Outside native UI scope |
+
+The owned shim overrides `+[NSEvent mouseLocation]`, `+[NSEvent pressedMouseButtons]`, and `+[NSCursor currentCursor]` while dispatching forged `NSEvent` objects through `NSWindow.sendEvent:`. It restores all original implementations; Chrome and system processes were not injected. A constant returned I-beam is not per-app cursor rendering, and the move failure shows that these three overrides do not reproduce native tracking by themselves. No explicit enter/exit injection or capture forgery was measured in Phase 3.
+
+TextEdit was frontmost on the primary display. Before each arm, AX reset the insertion point to UTF-16 range `(19, 0)` and verified it; AX then read the result of the posted drag. This negative control mattered: an earlier run reused the previous selection, making PID posts appear to pass. With readback after reset, PID left `(19, 0)` in all three trials, while all five SkyLight variants and all three HID controls selected `青い空に白い雲が流れる` at `(4, 11)`. The maximum distance from the virtual cursor waypoint during targeted holds was **0 pt**, versus **1005.3 pt** in the native controls. This does not establish TextEdit's received button mask, independent native capture, or overlap with live AI input.
+
+### Architecture recommendation
+
+1. Prefer the native-human route when AI can use CDP, an application adapter, or measured targeted delivery. Leave physical hit-testing, cursor shape, acceleration, IME, tracking, and momentum on their original paths. A successful content drag is not a reason to switch a whole app to targeted events.
+2. When AI must hold the real cursor, start only on a gesture boundary and virtualize the human path only where it has passed the relevant interaction gates. Keep a separate button mask, pinned target window/PID and display generation per stream. Renderer-local CDP is the strongest measured substitute; do not use the AI's coincident physical hold as a substitute for independent button state.
+3. Treat titlebar/resize, OS menus, Dock, native drag sessions and opaque popup tracking as ownership boundaries until tested. Do not steal the cursor mid-gesture. If an essential operation requires the real cursor while the other stream needs it too, use separate GUI sessions/VMs or defer the AI operation. Deferral is not full simultaneous-work equivalence.
+
+Phase 3 commands (same isolated VM and grants, fresh path each time):
+
+```sh
+mkdir -p .work/phase3
+python3 -B run.py --output .work/phase3/chrome.jsonl --modes native sky sky-flags sky-meta sky-annotated sky-psn sky-record sky-dual cdp-dual alternative-dual hold
+python3 -B native.py appkit --output .work/phase3/appkit.jsonl
+python3 -B native.py textedit --output .work/phase3/textedit.jsonl
+```
+
+Run serially. The native runner starts a disposable AppKit fixture or launches TextEdit only when it is not already running, opens a uniquely named synthetic document and checks its PID/window and AX value before posting. Use Ctrl-C to stop, with a separate per-trial watchdog restoring the cursor and clearing a latched button on the experimental display on timeout. The native runner does not install a tap or intercept hardware input.
+
+The Chrome matrix exited 0 with **30/30** normal restores; the separate hold trial deliberately killed the helper (status −9) and verified one fresh click, released buttons, and cursor restore. The AppKit and reset-controlled TextEdit matrices exited 0 (**24/24** and **21/21** trial exits) and restored `(10,10)` with no sampled left-button latch in every trial. A forced crash was verified only in the Chrome hold arm, not in the new native runner.

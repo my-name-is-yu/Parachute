@@ -21,6 +21,7 @@ WORK = HERE / ".work"
 CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 EXPECTED = "青い空に白い雲が流れる"
 MODES = ("native", "pid", "sky", "rewrite", "alternative", "cdp")
+EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "cdp-dual", "alternative-dual")
 
 
 def build_binary(source, output, frameworks):
@@ -137,7 +138,7 @@ def summarize(mode, rows, status):
     clicks = only(rows, "probe", "ai-click")
     leaks = 0
     for event in events:
-        if mode not in ("pid", "sky", "rewrite", "cdp") or not before:
+        if not (mode.startswith(("sky", "cdp")) or mode in ("pid", "rewrite")) or not before:
             continue
         prior = [row for row in overlaps if row["ns"] < event["ns"]]
         expected = prior[-1]["target"] if prior else before[0]["ai"]
@@ -162,10 +163,11 @@ def summarize(mode, rows, status):
             "maxPointErrorPt": max(errors, default=None), "domCounts": dict(counts),
             "aiClicks": len(clicks), "aiWhileHumanHeld": len([r for r in overlaps if r["humanHeld"]]),
             "aiDuringObservedSelection": actual_overlap,
-            "aiAimMaxPt": max((math.dist(x["system"], x["target"]) for x in overlaps if mode != "alternative"),
+            "aiDragCallbacks": len(only(rows, "probe", "ai-drag")),
+            "aiAimMaxPt": max((math.dist(x["system"], x["target"]) for x in overlaps if not mode.startswith("alternative")),
                              default=None),
             "nativeCursorMaxPt": max((math.dist(x["system"], x["point"]) for x in events
-                                      if mode in ("native", "hold", "alternative")), default=None),
+                                      if mode.startswith("alternative") or mode in ("native", "hold")), default=None),
             "humanGlobalHeldSamples": sum(row["globalHeld"] for row in events),
             "systemLeaks": leaks, "overlayMaxPointErrorPt": max(overlay_errors, default=None),
             "markerCalibrated": calibrated, "firstSelectionCaptureMs": latency,
@@ -229,7 +231,7 @@ def trial(mode, display, ordinal, output, snapshot):
             if not setup:
                 return
             record({"stage": "runner", "kind": "watchdog-recover"})
-            config.update(mode="recover", window=setup["chromeWindow"], initial=setup["initial"])
+            config.update(mode="recover", window=setup["chromeWindow"], initial=setup["initial"], ai=setup["ai"])
             settings.write_text(json.dumps(config))
             recovery = subprocess.run([str(WORK / "probe"), str(settings)], stdout=subprocess.PIPE,
                                       text=True, timeout=8)
@@ -240,7 +242,7 @@ def trial(mode, display, ordinal, output, snapshot):
 
         try:
             url = f"http://127.0.0.1:{server.server_port}/"
-            extra = ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"] if mode == "cdp" else []
+            extra = ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"] if mode.startswith("cdp") else []
             with (WORK / "chrome.log").open("ab") as diagnostic:
                 chrome = subprocess.Popen([str(CHROME), f"--user-data-dir={profile}", "--no-first-run",
                     "--no-default-browser-check", "--disable-sync", "--disable-background-networking",
@@ -255,7 +257,7 @@ def trial(mode, display, ordinal, output, snapshot):
                 time.sleep(.1)
             if not ready:
                 raise RuntimeError("Chrome fixture did not load")
-            if mode == "cdp":
+            if mode.startswith("cdp"):
                 driver, messages = open_cdp(profile, url)
             config = {"mode": mode, "pid": chrome.pid, "display": display, "page": ready}
             if snapshot:
@@ -316,7 +318,7 @@ def main():
     parser = argparse.ArgumentParser(description="Run only in an isolated, unlocked research VM; keep physical input idle.")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--runs", type=int, default=3)
-    parser.add_argument("--modes", nargs="+", choices=(*MODES, "hold"), default=[*MODES, "hold"])
+    parser.add_argument("--modes", nargs="+", choices=(*MODES, *EXTRA_MODES, "hold"), default=[*MODES, "hold"])
     parser.add_argument("--snapshot", type=Path)
     args = parser.parse_args()
     if args.output.exists() or not args.output.parent.is_dir() or not 1 <= args.runs <= 5:
@@ -326,10 +328,10 @@ def main():
     if args.snapshot and (args.snapshot.exists() or not args.snapshot.parent.is_dir() or
                           args.runs != 1 or args.modes != ["cdp"]):
         parser.error("--snapshot requires a fresh path and --runs 1 --modes cdp")
-    if "cdp" in args.modes:
+    if any(mode.startswith("cdp") for mode in args.modes):
         subprocess.run(["node", "-e", "if (typeof WebSocket !== 'function') process.exit(1)"], check=True)
     WORK.mkdir(exist_ok=True)
-    build_binary(HERE / "Probe.mm", WORK / "probe", ["AppKit", "ScreenCaptureKit", "CoreMedia", "CoreVideo"])
+    build_binary(HERE / "Probe.mm", WORK / "probe", ["AppKit", "Carbon", "ScreenCaptureKit", "CoreMedia", "CoreVideo"])
     build_binary(HERE.parent / "concurrent-window-control" / "VirtualDisplay.mm", WORK / "display", ["AppKit"])
     display = subprocess.Popen([str(WORK / "display"), "--persistent"], text=True, stdout=subprocess.PIPE)
     summaries = []

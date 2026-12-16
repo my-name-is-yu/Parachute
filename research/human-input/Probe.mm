@@ -1,6 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
-#import <dlfcn.h>
+#include "PointerDelivery.h"
 #include <initializer_list>
 #include <poll.h>
 
@@ -68,6 +68,10 @@ static BOOL IsChrome(pid_t pid) {
 @implementation Counter
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)mouseDown:(NSEvent *)event { self.held = YES; Log(@"ai-down", @{@"local":XY(event.locationInWindow)}); }
+- (void)mouseDragged:(NSEvent *)event {
+    if (self.held) Log(@"ai-drag", @{@"local":XY(event.locationInWindow), @"system":XY(Pointer()),
+        @"globalButtons":@(NSEvent.pressedMouseButtons)});
+}
 - (void)mouseUp:(NSEvent *)event {
     if (!self.held) return;
     self.held = NO;
@@ -183,19 +187,6 @@ static CGEventRef Rewrite(CGEventTapProxy proxy, CGEventType type, CGEventRef e,
     return e;
 }
 
-struct Route {
-    void (*post)(pid_t, CGEventRef);
-    void (*locate)(CGEventRef, double, double);
-    void (*stamp)(CGEventRef, uint32_t, int64_t);
-    Route() {
-        void *lib = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
-        post = reinterpret_cast<decltype(post)>(dlsym(lib, "SLEventPostToPid"));
-        locate = reinterpret_cast<decltype(locate)>(dlsym(lib, "CGEventSetWindowLocation"));
-        stamp = reinterpret_cast<decltype(stamp)>(dlsym(lib, "SLEventSetIntegerValueField"));
-    }
-    bool available() const { return post && locate && stamp; }
-};
-
 static void Send(NSString *route, const Route &sky, CGEventSourceRef source, pid_t pid, CGWindowID wid,
                  CGRect bounds, CGEventType type, CGPoint point, CGPoint previous, CGPoint raw, int64_t group) {
     BOOL hidRewrite = [route isEqual:@"rewrite"];
@@ -211,18 +202,9 @@ static void Send(NSString *route, const Route &sky, CGEventSourceRef source, pid
         }
         CGEventPost(kCGHIDEventTap, event);
     } else {
-        CGEventSetIntegerValueField(event, kCGMouseEventWindowUnderMousePointer, wid);
-        CGEventSetIntegerValueField(event, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, wid);
-        if ([route isEqual:@"pid"]) {
-            CGEventPostToPid(pid, event);
-        } else {
-            const uint32_t fields[] = {0, 1, 3, 7, 40, 51, 58, 91, 92};
-            const int64_t values[] = {type == kCGEventMouseMoved || type == kCGEventLeftMouseDown ? 2 : 3,
-                type == kCGEventMouseMoved ? 0 : 1, 0, 3, pid, wid, group, wid, wid};
-            for (size_t i = 0; i < sizeof(fields)/sizeof(*fields); i++) sky.stamp(event, fields[i], values[i]);
-            sky.locate(event, point.x - bounds.origin.x, point.y - bounds.origin.y);
-            sky.post(pid, event);
-        }
+        int status = PostTargeted(route, sky, event, pid, wid,
+            CGPointMake(point.x - bounds.origin.x, point.y - bounds.origin.y), group);
+        if (status) Log(@"post-error", @{@"route":route, @"status":@(status), @"type":@(type)});
     }
     CFRelease(event);
 }
@@ -256,14 +238,24 @@ static int Run(NSDictionary *config) {
     CGPoint recovery = global(page[@"recovery"]), start = global(page[@"start"]), end = global(page[@"end"]);
     if (!CGRectContainsPoint(box, recovery) || !CGRectContainsPoint(box, start) || !CGRectContainsPoint(box, end)) return 3;
     Route sky;
-    if (([mode isEqual:@"sky"] || [mode isEqual:@"alternative"]) && !sky.available()) return 4;
+    if (([mode hasPrefix:@"sky"] || [mode hasPrefix:@"alternative"]) && !sky.available()) return 4;
     CGEventSourceRef source = CGEventSourceCreate([mode isEqual:@"hold"] || [mode isEqual:@"recover"]
         ? kCGEventSourceStateHIDSystemState : kCGEventSourceStatePrivate);
     if (!source) return 4;
     CGPoint initial = Pointer();
     int64_t group = Now();
     if ([mode isEqual:@"recover"]) {
-        if (![config[@"window"] isEqual:@(wid)] || !CGRectContainsPoint(box, initial)) return 3;
+        BOOL ownedVirtualPoint = [config[@"ai"] isKindOfClass:NSArray.class] &&
+            CGRectContainsPoint(virtualBox, initial) &&
+            fabs(initial.x - ReadPoint(config[@"ai"]).x) <= 65 && fabs(initial.y - ReadPoint(config[@"ai"]).y) <= 25;
+        if (![config[@"window"] isEqual:@(wid)] || (!CGRectContainsPoint(box, initial) && !ownedVirtualPoint)) return 3;
+        if (ownedVirtualPoint) {
+            NSArray *rows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
+            for (NSDictionary *item in rows) {
+                if ([item[(__bridge NSString *)kCGWindowLayer] intValue] == 0 && CGRectContainsPoint(Bounds(item), initial))
+                    return 3;
+            }
+        }
         BOOL wasHeld = CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
         if (wasHeld) {
             Send(@"native", sky, source, pid, wid, box, kCGEventLeftMouseUp, initial, initial, initial, group);
@@ -325,9 +317,11 @@ static int Run(NSDictionary *config) {
         CFRunLoopAddSource(CFRunLoopGetCurrent(), runLoopSource, kCFRunLoopCommonModes);
         CFRelease(runLoopSource);
     }
-    BOOL native = [mode isEqual:@"native"] || [mode isEqual:@"hold"] || [mode isEqual:@"alternative"];
+    BOOL inverse = [mode hasPrefix:@"alternative"];
+    BOOL dual = [mode hasSuffix:@"-dual"];
+    BOOL native = [mode isEqual:@"native"] || [mode isEqual:@"hold"] || inverse;
     BOOL hasAI = ![mode isEqual:@"native"] && ![mode isEqual:@"hold"];
-    BOOL cdp = [mode isEqual:@"cdp"];
+    BOOL cdp = [mode hasPrefix:@"cdp"];
     CGPoint ai = CGPointMake(CGRectGetMidX(virtualBox), CGRectGetMidY(virtualBox));
     CGPoint marker = global(page[@"marker"]);
     MarkerStream *capture = CGPreflightScreenCaptureAccess()
@@ -343,6 +337,9 @@ static int Run(NSDictionary *config) {
         Pump(0.13);
     }
     CGPoint last = start;
+    CGPoint aiLast = ai;
+    NSString *aiRoute = inverse ? @"sky" : @"native";
+    BOOL aiHeld = NO;
     BOOL healthy = YES;
     BOOL held = NO;
     int seq = 0;
@@ -387,10 +384,19 @@ static int Run(NSDictionary *config) {
             healthy = NO;
             break;
         }
-        if (hasAI && (i == 2 || i == 4 || i == 6)) {
+        if (dual && (i == -1 || i == 2 || i == 4 || i == 6 || i == 9)) {
+            if (panel.screen != virtualScreen || !panel.visible || Front() != pid) { healthy = NO; break; }
+            CGEventType phase = i == -1 ? kCGEventLeftMouseDown : i == 9 ? kCGEventLeftMouseUp : kCGEventLeftMouseDragged;
+            CGPoint target = CGPointMake(ai.x + (i == 9 ? 44 : i == -1 ? 0 : i * 7), ai.y);
+            Send(aiRoute, sky, source, getpid(), panelID, panelBounds, phase, target, aiLast, target, group + 100);
+            aiHeld = i != 9;
+            aiLast = target;
+            Pump(0.13);
+            Log(@"overlap", @{@"humanSeq":@(seq), @"humanHeld":@(held), @"aiCount":@(counter.count),
+                @"aiHeld":@(aiHeld), @"system":XY(Pointer()), @"target":XY(target), @"front":@(Front() == pid)});
+        } else if (hasAI && !dual && (i == 2 || i == 4 || i == 6)) {
             if (panel.screen != virtualScreen || !panel.visible || Front() != pid) { healthy = NO; break; }
             CGPoint target = CGPointMake(ai.x + (i-4)*22, ai.y);
-            NSString *aiRoute = [mode isEqual:@"alternative"] ? @"sky" : @"native";
             for (CGEventType t : {kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventLeftMouseUp}) {
                 Send(aiRoute, sky, source, getpid(), panelID, panelBounds, t, target, target, target, group + i);
                 Pump(0.09);
@@ -403,6 +409,8 @@ static int Run(NSDictionary *config) {
             }
         }
     }
+    if (aiHeld && panel.screen == virtualScreen && panel.visible)
+        Send(aiRoute, sky, source, getpid(), panelID, panelBounds, kCGEventLeftMouseUp, aiLast, aiLast, aiLast, group + 100);
     if (held && !cdp && Front() == pid && WID(ChromeWindow(pid)) == wid)
         Send(native ? @"native" : ([mode isEqual:@"rewrite"] ? @"native" : mode), sky,
             source, pid, wid, box, kCGEventLeftMouseUp, last, last, ai, group);
