@@ -54,6 +54,23 @@ Display add/remove did not reach the operation: four setup attempts timed out wa
 
 See [trial summary](evidence/key-history-strip.jsonl). Raw VM logs and crops are under `~/.devin-files/parachute-virtual-windows/` (`window-strip-loop-{second,third,fourth,topology}.log`; each log starts with its evidence directory). Build the shield, drag and SCWindow probe with `swiftc -parse-as-library -O research/ai-workspace/evidence/WindowStrip.swift -o window-strip`.
 
+### Offscreen-majority placement
+
+With the same disposable Chrome fixture and IME gate, requested display geometry was checked before moving B. A disconnected upper-left virtual display was normalized to corner contact at (−1280, −720). A requested 1 px horizontal offset from that corner was also normalized. An above-left display at (−1184, −720), sharing 96 px of edge with the physical display, held its requested origin.
+
+| Requested placement, with A composing | Actual placement |
+|---|---|
+| Above-left virtual display, 640 × 540 B at (95, −537): 640 × 3 physical and a 1 × 537 virtual strip | AX returned success, but WindowServer reported (95, 30), entirely physical (**1 gated trial**). |
+| Left virtual display offset down 8 px, B at (−1, −531): 639 × 9 physical and exactly 1 virtual pixel | AX returned success, but WindowServer reported (−1, 30): 639 × 540 physical and 1 × 540 virtual (**2 gated trials**). |
+
+Both requests targeted more than 98% offscreen and landed at the physical visible frame's top. The three gated trials retained Space 1 and A's AX focus through both the placement and the relays, and Return committed `か` in A. This is not evidence for an offscreen-majority membership rule. The experiment does not identify whether Chrome, AppKit, or WindowServer imposed the clamp. The intended geometry never existed at readback, so there was no menu-bar strip to compare to a no-B crop.
+
+The clamped windows produced 23, 27, and 23 distinct complete SCWindow frames. With A composing, coordinate AXPress refused to post on the above-left placement; it incremented B's DOM counter in both left-offset trials. SkyLight scroll advanced B by 160 px in all three. Moving A by (+32, +32) left B's frame and Space unchanged. In two post-commit minimize attempts on A, the AX setter returned success but minimized-state readback failed; B's geometry and Space did not change, and B gave 23 and 22 distinct complete frames. A's minimize/restore was not independently verified. No Space switch was attempted with the clamped placements; the measured physical display had only one Space. These controls were not run against an isolated window.
+
+The zero-physical request targeted (−1823, −1) with the above-left virtual display, leaving exactly one virtual pixel and the rest outside all displays. No trial reached the position setter: the gated attempts stopped at B's AX window lookup or A's marked-text gate, and a fresh process failed to surface fixture A. An ABC-only placement control then timed out waiting for the virtual-display ready record; input-source restore also timed out, though a later query confirmed ABC. The Space behavior of the zero-physical placement remains unmeasured.
+
+See [trial evidence](evidence/offscreen-majority.jsonl). The raw `offscreen-majority*.log` traces and the VM-only runner `window-strip-loop.py` are in `~/.devin-files/parachute-virtual-windows/`.
+
 ### Installed build: three parked windows and a physical Space switch
 
 On the VM, park the three Chrome fixture windows from the app menu before entering Japanese text in same-PID A. Move A using the existing AX position probe, then switch the physical desktop from Space 1 to Space 386 and back using Mission Control or Control–Right/Left. Keep the previews closed, sample the three B windows with `VirtualWindowProbe.swift`, and restore each from the menu.
