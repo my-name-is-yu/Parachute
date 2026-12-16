@@ -24,20 +24,25 @@ static pid_t Front(void) { return NSWorkspace.sharedWorkspace.frontmostApplicati
 static void *Sky(void) {
     return dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
 }
-static int Focus(void *sky, pid_t pid, CGWindowID wid, BOOL windowOnly) {
+static int WindowPSN(void *sky, pid_t pid, CGWindowID wid, ProcessSerialNumber *psn) {
     uint32_t (*connection)(void) = dlsym(sky, "CGSMainConnectionID");
     int (*owner)(uint32_t, uint32_t, uint32_t *) = dlsym(sky, "SLSGetWindowOwner");
     int (*getPSN)(uint32_t, ProcessSerialNumber *) = dlsym(sky, "SLSGetConnectionPSN");
-    int (*record)(ProcessSerialNumber *, const void *) = dlsym(sky, "SLPSPostEventRecordTo");
-    ProcessSerialNumber psn = {0};
     uint32_t ownerID = 0;
-    if (!connection || !owner || !getPSN || !record ||
-        owner(connection(), wid, &ownerID) || !ownerID || getPSN(ownerID, &psn)) return -1;
+    if (!connection || !owner || !getPSN ||
+        owner(connection(), wid, &ownerID) || !ownerID || getPSN(ownerID, psn)) return -1;
     pid_t resolved=-1;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    if (GetProcessPID(&psn,&resolved) || resolved!=pid) return -2;
+    return GetProcessPID(psn,&resolved) == noErr && resolved == pid ? 0 : -2;
 #pragma clang diagnostic pop
+}
+static int Focus(void *sky, pid_t pid, CGWindowID wid, BOOL windowOnly) {
+    int (*record)(ProcessSerialNumber *, const void *) = dlsym(sky, "SLPSPostEventRecordTo");
+    ProcessSerialNumber psn = {0};
+    if (!record) return -1;
+    int status = WindowPSN(sky, pid, wid, &psn);
+    if (status) return status;
     uint8_t bytes[0xf8] = {0};
     bytes[4] = 0xf8;
     memcpy(bytes + 0x3c, &wid, sizeof(wid));
@@ -45,7 +50,7 @@ static int Focus(void *sky, pid_t pid, CGWindowID wid, BOOL windowOnly) {
         bytes[0x3a] = 0x10;
         memset(bytes + 0x20, 0xff, 16);
         bytes[8] = 1;
-        int status = record(&psn,bytes);
+        status = record(&psn,bytes);
         if (status) return status;
         bytes[8] = 2;
     } else {
@@ -98,7 +103,7 @@ static void Event(void *sky, CGEventRef e, pid_t pid, CGWindowID wid, int mode, 
         void (*post)(pid_t, CGEventRef) = dlsym(sky, "SLEventPostToPid");
         void (*location)(CGEventRef, double, double) = dlsym(sky, "CGEventSetWindowLocation");
         void (*stamp)(CGEventRef, uint32_t, int64_t) = dlsym(sky, "SLEventSetIntegerValueField");
-        if (!post || !location) exit(5);
+        if ((!post && mode != 8) || !location) exit(5);
         if (mode >= 3) {
             if (!stamp) exit(5);
             const uint32_t fields[] = {0, 1, 3, 7, 40, 51, 58, 91, 92};
@@ -135,7 +140,22 @@ static void Event(void *sky, CGEventRef e, pid_t pid, CGWindowID wid, int mode, 
                    CGEventSourceButtonState(kCGEventSourceStateHIDSystemState,kCGMouseButtonLeft) ? "true" : "false",
                    CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonLeft) ? "true" : "false");
         }
-        post(pid, e);
+        if (mode == 8) {
+            int (*getRecord)(CGEventRef, void *, uint32_t) = dlsym(sky, "SLEventGetEventRecord");
+            int (*postRecord)(ProcessSerialNumber *, const void *) = dlsym(sky, "SLPSPostEventRecordTo");
+            uint32_t (*recordLength)(void) = dlsym(sky, "SLSEventRecordLength");
+            ProcessSerialNumber psn = {0};
+            uint8_t record[0xf8] = {0};
+            if (!getRecord || !postRecord || !recordLength || recordLength() != sizeof(record) ||
+                WindowPSN(sky, pid, wid, &psn)) exit(5);
+            int copied = getRecord(e, record, sizeof(record));
+            int posted = copied ? -1 : postRecord(&psn, record);
+            printf("{\"type\":%u,\"recordCopy\":%d,\"recordPost\":%d,\"eventUserData\":%lld}\n",
+                   CGEventGetType(e), copied, posted, (long long)CGEventGetIntegerValueField(e, kCGEventSourceUserData));
+            if (copied || posted) exit(6);
+        } else {
+            post(pid, e);
+        }
     } else {
         CGEventPostToPid(pid, e);
     }
@@ -155,10 +175,18 @@ int main(int argc, const char **argv) {
             [@[@"Parachute Lab B",@"Parachute Route B",@"Parachute IME B"] containsObject:@(argv[6])];
         BOOL fixture = argc == 10 && [@"Parachute Takeover B" isEqual:@(argv[6])];
         BOOL sameText = fixture && [op isEqual:@"same-window-unicode"] && (mode == 1 || mode == 2);
-        BOOL compareDragFields = fixture && [op isEqual:@"drag-fields"] && mode == 7;
+        BOOL sameScroll = mode == 7 && fixture && [op isEqual:@"same-window-scroll"];
+        BOOL sameClick = mode == 7 && argc == 9 && [@"Parachute Takeover B" isEqual:@(argv[6])] &&
+            [op isEqual:@"same-window-click"];
+        BOOL directDrag = fixture && mode == 8 &&
+            [@[@"drag-record",@"drag-record-hid",@"drag-record-session",@"drag-record-tag"] containsObject:op];
+        NSString *recordVariant = directDrag ? op : @"";
+        BOOL compareDragFields = (fixture && [op isEqual:@"drag-fields"] && mode == 7) || directDrag;
         if (sameText) op = @"unicode";
+        if (sameScroll) op = @"scroll";
+        if (sameClick) op = @"click";
         if (compareDragFields) op = @"drag";
-        if (mode < 0 || mode > 7 || pid < 2 || front < 2 || (mode == 0 || routeProbe || sameMouse || sameText ? pid != front : pid == front) ||
+        if (mode < 0 || (mode > 7 && !directDrag) || pid < 2 || front < 2 || (mode == 0 || routeProbe || sameMouse || sameText || sameClick || sameScroll ? pid != front : pid == front) ||
             (human && mode != 0 && argc != 9)) return 2;
         if ([op isEqual:@"route-probe"] && (!routeProbe || mode>3)) return 2;
         NSString *variant = (sameMouse || (routeProbe && argc==10)) ? @(argv[9]) : @"";
@@ -250,10 +278,15 @@ int main(int argc, const char **argv) {
             count = 1;
         }
         if (!count && ![@[@"click", @"field", @"double", @"right", @"drag", @"scroll"] containsObject:op]) return 2;
-        CGEventSourceStateID sourceID = [variant isEqual:@"hid-source"] ? kCGEventSourceStateHIDSystemState :
-            [variant isEqual:@"session-source"] ? kCGEventSourceStateCombinedSessionState : kCGEventSourceStatePrivate;
+        CGEventSourceStateID sourceID = ([variant isEqual:@"hid-source"] || [recordVariant isEqual:@"drag-record-hid"])
+            ? kCGEventSourceStateHIDSystemState :
+            ([variant isEqual:@"session-source"] || [recordVariant isEqual:@"drag-record-session"])
+            ? kCGEventSourceStateCombinedSessionState : kCGEventSourceStatePrivate;
         CGEventSourceRef source = CGEventSourceCreate(sourceID);
         if (!source) return 4;
+        if ([recordVariant isEqual:@"drag-record-tag"]) CGEventSourceSetUserData(source, 0x50415241);
+        if (directDrag) printf("{\"sourceStateID\":%d,\"sourceUserData\":%lld}\n",
+                               sourceID, (long long)CGEventSourceGetUserData(source));
         int focusStatus = -999;
         if (routeProbe && variant.length) {
             focusStatus = Focus(sky,pid,wid,YES);

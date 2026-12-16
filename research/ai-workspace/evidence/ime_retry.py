@@ -1,0 +1,57 @@
+import time
+
+
+def marked_a(events, started):
+    recent = [e for e in events if e["role"] == "A" and e["received"] >= started]
+    updates = [e.get("compositionData") for e in recent if e["kind"] == "compositionupdate"]
+    return updates[-1:] == ["か"] and not any(e["kind"] in ("blur", "compositionend") for e in recent)
+
+
+def compose_a(*, events, focused, focus, select_abc, clear, select_japanese, post_keys, emit,
+              clock=lambda: time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)):
+    def poll(condition, seconds):
+        deadline = time.monotonic() + seconds
+        while True:
+            if condition():
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(.12)
+
+    def empty():
+        human = [e["human"] for e in events() if e["role"] == "A" and "human" in e]
+        return human[-1:] == [""]
+
+    for attempt in range(1, 6):
+        try:
+            focus()
+            if not poll(focused, 3):
+                raise RuntimeError("A is not focused")
+            select_abc()
+            for _ in range(2):
+                if empty():
+                    break
+                clear()
+                poll(empty, .4)
+            if not empty():
+                raise RuntimeError("A field did not clear")
+            select_japanese()
+            time.sleep(1)
+            focus()
+            if not poll(focused, 3):
+                raise RuntimeError("A is not focused after selecting Japanese")
+            started = clock()
+            exit_code = post_keys()
+            if exit_code == 0:
+                poll(lambda: marked_a(events(), started), 1.5)
+            snapshot = events()
+            usable = exit_code == 0 and marked_a(snapshot, started)
+            emit(imeAttempt=attempt, usable=usable, helperExit=exit_code,
+                 input=[[e["kind"], e.get("compositionData"), e.get("human")] for e in snapshot
+                        if e["role"] == "A" and e["received"] >= started
+                        and e["kind"] in ("compositionupdate", "compositionend", "input")])
+            if usable:
+                return started
+        except RuntimeError as error:
+            emit(imeAttempt=attempt, usable=False, reason=str(error))
+    raise RuntimeError("no marked A composition in five setup attempts")

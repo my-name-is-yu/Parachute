@@ -92,4 +92,44 @@ For Chromium **159.0.8154.107**, the mouse path separates the event's button ide
 2. [`PointerEventManager`](https://github.com/chromium/chromium/blob/159.0.8154.107/third_party/blink/renderer/core/input/pointer_event_manager.cc#L1115-L1146) passes the mouse event through `WebPointerEvent`; its [mouse constructor](https://github.com/chromium/chromium/blob/159.0.8154.107/third_party/blink/common/input/web_pointer_event.cc#L64-L74) copies both the modifiers and `WebPointerProperties`, and sets `hovering(true)`.
 3. [`PointerEventFactory::ConvertIdTypeButtonsEvent`](https://github.com/chromium/chromium/blob/159.0.8154.107/third_party/blink/renderer/core/events/pointer_event_factory.cc#L237-L278) uses `MouseEvent::WebInputEventModifiersToButtons(web_pointer_event.GetModifiers())` for hovering events and passes the result to `setButtons`. [The converter](https://github.com/chromium/chromium/blob/159.0.8154.107/third_party/blink/renderer/core/events/mouse_event.cc#L238-L254) maps `kLeftButtonDown` to the left bit. It does not read `WebPointerProperties::button`; setting the drag type or button identity alone cannot make `pointermove.buttons` equal 1 on this path. The factory's non-hovering fallback is not reached by the mouse constructor.
 
-The VM SkyLight export list contains `SLPSPostEventRecordTo`, `SLEventGetEventRecord`, `SLEventRecordPointer`, `SLEventSourceButtonState`, `SLSGetCurrentMouseButtonState`, and `SLSInputButtonState`. Symbol names alone do not establish the raw mouse record ABI or a target-only state setter. The existing mode 7 sends focus records through SLPS, **not** mouse records; direct SLPS mouse delivery, source-state-ID variants and source user-data variants were not run. No per-connection button-state override was identified. The source trace explains why a fix must change the held modifiers seen by unmodified Chrome, not just produce `leftMouseDragged`.
+The VM SkyLight export list contains `SLPSPostEventRecordTo`, `SLEventGetEventRecord`, `SLEventRecordPointer`, `SLEventSourceButtonState`, `SLSGetCurrentMouseButtonState`, and `SLSInputButtonState`. Symbol names alone do not establish a target-only state setter. Mode 7 sends focus records through SLPS, **not** mouse records. The source trace explains why a fix must change the held modifiers seen by unmodified Chrome, not just produce `leftMouseDragged`.
+
+## Direct mouse-record delivery
+
+On this macOS build, disassembly showed `SLSEventRecordLength()` returning `0xf8` and `SLEventGetEventRecord(event, buffer, length)` copying that many bytes after checking the length. [Drive.m](Drive.m) uses those exported routines to copy each stamped synthetic mouse event, then passes it to `SLPSPostEventRecordTo` with the window owner's PSN, independently checked against the requested PID. It aborts if the runtime record size differs. The direct route does not issue the mode 7 focus records or call `SLEventPostToPid`.
+
+Run `.work/drive 8 drag-record B_PID B_CGWID A_PID "Parachute Takeover B" 56 412 100,10` against the disposable 640×540 parked Canvas fixture with A on ABC and frontmost. Do not count a zero copy/post status as a drag; verify actual B events and held buttons separately. The generated record is private ABI research, not a shipping input path.
+
+The direct probe completed on the parked shadow fixture with A frontmost and ABC selected: four records (down, two drags, up) each returned `recordCopy=0` and `recordPost=0`, and B received the same Canvas sequence as the mode-7 control. Both routes produced `buttons=1` on down but `buttons=0` on both moves; neither made a held Canvas drag. The mode-8 route left the sampled front PID and A AX focus unchanged. This validates record serialization/posting, not a B-only pressed-button state.
+
+A fresh parked shadow fixture repeated the direct route first, before any mode-7 focus records, with private, HID, combined-session and tagged private sources (`drag-record`, `drag-record-hid`, `drag-record-session`, `drag-record-tag`). All four sequences reached Canvas; every move had `buttons=0`. Both sender button-state samples were false for all events, and the sampled pointer, front PID and A AX focused window stayed unchanged. The tag was visible in the sender's CGEvent before posting; receiver-side tag retention and Chrome's in-process AppKit state were not measured.
+
+## Bounded same-PID composition preflight
+
+The [retry gate](evidence/ime_retry.py) prepares A up to five times, verifies the field cleared before retyping, and requires a fresh page `compositionupdate("か")` with no `compositionend` or blur during that attempt. Plain text and helper refusal are setup failures, not relay trials. The initial run with B created in the background hit the five-attempt cap on two trials each of click, text + submit and scroll; it was stopped after three more plain inputs in the first Canvas setup. This run had **0 usable A-composing trials**. In a separate setup-only run the gate subsequently composed and confirmed `か` three times, after 3, 1 and 1 attempts.
+
+The [ABC controls and direct-record evidence](evidence/proxy-ime-retry.jsonl) keep activation, window key appearance and input recipients separate:
+
+| Same-PID route with A on ABC | B effect | Focus |
+|---|---|---|
+| Coordinate hit test → validated AXPress | **2/2**, increment button | A kept AX input focus; B's local DOM/AX focus changed to the button. |
+| AXValue → AXPress submit | **2/2**, exact synthetic text and form submit | A kept AX input focus; B's local DOM/AX focus changed to Submit. |
+| Window-targeted SkyLight scroll | **2/2**, 220 px | A kept AX input focus; no B DOM focus event. |
+| SLPS focus record + SkyLight Canvas click | **0/2** Canvas clicks. B's document focused instead. | A blurred and B took the AX input target **2/2** even though the front PID did not change. |
+
+WindowServer recorded two active key-appearance requests for B, during the two Canvas attempts, none in the preceding six controls. These are external appearance records, not in-process AppKit key-window samples. The second Canvas attempt reused B after it had already taken focus once. ABC controls do not establish IME preservation.
+
+After warming the disposable Chrome process with three setup-only compose/Return controls before creating B, the next matrix did reach B with verified marked text in A. The AX point press incremented B's button and AXValue + AXPress inserted the exact payload and submitted B's form. Both wheel trials scrolled B 220 px. In each delivered AX and wheel trial, A remained frontmost with its AX focused window and text recipient unchanged, no blur or early `compositionend`, and a subsequent Return committed `か` in A. The first matrix also had two AX-window lookup failures (one during point-press setup, one at AXValue invocation); these are not successful relay trials.
+
+The Canvas route behaved differently. It produced no Canvas click, but B's document took focus, A blurred, and its `compositionend` arrived before Return. Chrome's front PID and the sampled global pointer did not change. There were active key-appearance requests for B. In the first matrix the second Canvas attempt reused the now previously-key B, so it is a repetition of the focus/IME failure but not a second never-key control.
+
+A fresh Chrome and B supplied the missing controls. Counting only trials with verified composition and a fresh or still-never-key B before dispatch:
+
+| Route | Result while A was composing |
+|---|---|
+| Coordinate → AXPress | **2/2** delivered with A's mark preserved until Return. |
+| AXValue + AXPress submit | **2/2** exact text and submit with A's mark preserved until Return. |
+| SkyLight window-targeted scroll | **2/2**, 220 px with A's mark preserved until Return. |
+| SLPS focus record + SkyLight Canvas click | **0/2** Canvas clicks; **2/2** took B key appearance and AX input focus and ended A's composition early, with no front PID change. The two counted attempts used different B windows. |
+
+The fresh window logged one active key-appearance request, matching its Canvas focus change. These results do not make a statement about future Chrome-created windows or prove the source of the intermittent IME setup; the warm-up and verified retry are a fixture procedure, not a product prerequisite. ABC was restored.

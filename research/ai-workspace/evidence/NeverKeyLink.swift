@@ -36,7 +36,9 @@ func actions(_ node: AXUIElement) -> [String] {
 }
 
 let args = CommandLine.arguments
-guard (3...4).contains(args.count), let pid = Int32(args[1]), AXIsProcessTrusted() else { exit(2) }
+let pointPress = args.count == 6 && args[2] == "fixture-point"
+let fixtureSubmit = args.count == 4 && args[2] == "fixture-submit"
+guard ((3...4).contains(args.count) || pointPress), let pid = Int32(args[1]), AXIsProcessTrusted() else { exit(2) }
 let app = AXUIElementCreateApplication(pid)
 AXUIElementSetMessagingTimeout(app, 0.25)
 let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
@@ -54,7 +56,7 @@ if ["fixture", "fixture-scroll"].contains(args[2]), args.count == 4, let wid = U
     exit(action(button, args[2] == "fixture-scroll" ? "AXScrollToVisible" : kAXPressAction) == .success ? 0 : 12)
 }
 let matchingWindow: AXUIElement?
-if args.count == 4, let wid = UInt32(args[3]),
+if (args.count == 4 || pointPress), let wid = UInt32(args[3]),
    let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow") {
     let getID = unsafeBitCast(symbol, to: (@convention(c) (AXUIElement, UnsafeMutablePointer<UInt32>) -> Int32).self)
     matchingWindow = windows.first { candidate in
@@ -62,9 +64,32 @@ if args.count == 4, let wid = UInt32(args[3]),
         return getID(candidate, &identifier) == 0 && identifier == wid
     }
 } else {
+    if pointPress || fixtureSubmit { exit(25) }
     matchingWindow = windows.first { string($0, kAXTitleAttribute).hasPrefix("Parachute Takeover B") }
 }
 guard let window = matchingWindow else { exit(3) }
+if pointPress {
+    guard let x = Float(args[4]), let y = Float(args[5]), x.isFinite, y.isFinite,
+          string(window, kAXTitleAttribute).hasPrefix("Parachute Takeover B") else { exit(25) }
+    var hit: AXUIElement?
+    let status = AXUIElementCopyElementAtPosition(app, x, y, &hit)
+    guard status == .success, let hit,
+          string(hit, kAXRoleAttribute) == kAXButtonRole,
+          string(hit, kAXTitleAttribute) == "Fixture increment",
+          descendants(window, 14).contains(where: { CFEqual($0, hit) }) else {
+        print("hit=\(status.rawValue) validated=false")
+        exit(25)
+    }
+    exit(action(hit, kAXPressAction) == .success ? 0 : 26)
+}
+if fixtureSubmit {
+    guard string(window, kAXTitleAttribute).hasPrefix("Parachute Takeover B") else { exit(25) }
+    let buttons = descendants(window, 14).filter {
+        string($0, kAXRoleAttribute) == kAXButtonRole && string($0, kAXTitleAttribute) == "Fixture submit"
+    }
+    guard buttons.count == 1 else { exit(25) }
+    exit(action(buttons[0], kAXPressAction) == .success ? 0 : 26)
+}
 if ["fixture-selected-text", "fixture-value"].contains(args[2]) {
     guard string(window, kAXTitleAttribute).hasPrefix("Parachute Takeover B"),
           let field = descendants(window, 14).first(where: { node in
