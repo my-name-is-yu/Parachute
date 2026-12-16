@@ -349,10 +349,10 @@ static CGEventRef Rewrite(CGEventTapProxy proxy, CGEventType type, CGEventRef e,
 
 static void Send(NSString *route, const Route &sky, CGEventSourceRef source, pid_t pid, CGWindowID wid,
                  CGRect bounds, CGEventType type, CGPoint point, CGPoint previous, CGPoint raw, int64_t group,
-                 bool zeroDelta = false, CGEventFlags flags = 0) {
+                 bool zeroDelta = false, CGEventFlags flags = 0, int clickCount = 1) {
     BOOL hidRewrite = [route isEqual:@"rewrite"];
     CGEventRef event = CGEventCreateMouseEvent(source, type, hidRewrite ? raw : point, kCGMouseButtonLeft);
-    CGEventSetIntegerValueField(event, kCGMouseEventClickState, type == kCGEventMouseMoved ? 0 : 1);
+    CGEventSetIntegerValueField(event, kCGMouseEventClickState, type == kCGEventMouseMoved ? 0 : clickCount);
     CGEventSetIntegerValueField(event, kCGMouseEventDeltaX, zeroDelta ? 0 : llround(point.x - previous.x));
     CGEventSetIntegerValueField(event, kCGMouseEventDeltaY, zeroDelta ? 0 : llround(point.y - previous.y));
     CGEventSetDoubleValueField(event, kCGMouseEventPressure, type == kCGEventLeftMouseDown || type == kCGEventLeftMouseDragged ? 1 : 0);
@@ -776,7 +776,8 @@ struct DragEventTrace {
         if (CGEventGetIntegerValueField(event,kCGEventSourceUserData) == dragTraceTag)
             Log(@"drag-trace-event", @{@"tap":@((uintptr_t)context), @"type":@(type),
                 @"point":XY(CGEventGetLocation(event)), @"eventNs":@(CGEventGetTimestamp(event)),
-                @"targetPID":@(CGEventGetIntegerValueField(event,kCGEventTargetUnixProcessID))});
+                @"targetPID":@(CGEventGetIntegerValueField(event,kCGEventTargetUnixProcessID)),
+                @"clickCount":@(CGEventGetIntegerValueField(event,kCGMouseEventClickState))});
         return event;
     }
     void start(pid_t pid) {
@@ -1048,6 +1049,127 @@ static NSEvent *DragMouse(NSEventType type, NSPoint local, NSInteger window, NSI
     return [NSEvent mouseEventWithType:type location:local modifierFlags:0
         timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window
         context:nil eventNumber:number clickCount:1 pressure:type == NSEventTypeLeftMouseUp ? 0 : 1];
+}
+
+static bool CompareClickHistory(NSDictionary *config, const Route &sky, CGEventSourceRef source,
+                                Counter *view, pid_t pid, CGWindowID wid, CGRect box, CGPoint origin) {
+    NSString *mode = config[@"mode"];
+    NSDictionary *page = config[@"page"];
+    CGPoint start = ReadPoint(page[@"clickHistory"][0]), next = ReadPoint(page[@"clickHistory"][1]);
+    start.x += origin.x; start.y += origin.y;
+    next.x += origin.x; next.y += origin.y;
+    id editor = nil;
+    if ([mode containsString:@"-text-human-"]) {
+        id window = DisposableWindow(@"com.apple.TextEdit",config[@"humanTitle"],pid,
+                                     CGPointMake(70,65),CGSizeMake(495,350));
+        editor = FindAX(window,@"AXTextArea",6);
+        auto app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        [app activateWithOptions:0];
+        Pump(.25);
+        box = AXBounds(window);
+        CGRect word = TextGlyph(editor,16), other = TextGlyph(editor,29);
+        if (!editor || CGRectIsNull(word) || CGRectIsNull(other)) {
+            Log(@"phase29-gate", @{@"editor":@(editor != nil)});
+            return false;
+        }
+        start = CGPointMake(CGRectGetMidX(word),CGRectGetMidY(word));
+        next = CGPointMake(CGRectGetMidX(other),CGRectGetMidY(other));
+    }
+    if (Front() != pid || !CGRectContainsPoint(box,start) || !CGRectContainsPoint(box,next)) {
+        Log(@"phase29-gate", @{@"front":@(Front()), @"pid":@(pid), @"start":XY(start), @"next":XY(next)});
+        return false;
+    }
+    DragEventTrace trace;
+    CGEventSourceSetUserData(source,dragTraceTag);
+    trace.start(pid);
+    int interval = (int)ceil(NSEvent.doubleClickInterval * 1000);
+    Log(@"comparison-begin", @{@"doubleClickIntervalMs":@(interval), @"humanPID":@(pid)});
+    CGPoint previous = Pointer();
+    int sampleID = 0;
+    auto send = [&](NSString *step, CGEventType type, CGPoint point, int count) {
+        uint64_t sent = Now();
+        Log(@"phase29-a", @{@"step":step, @"type":@(type), @"clickCount":@(count), @"point":XY(point),
+            @"sendNs":@(sent), @"bHeld":@(view.held), @"buttons":Phase25Buttons(), @"front":@(Front())});
+        Send(@"native",sky,source,pid,wid,box,type,point,previous,previous,sent,false,0,count);
+        previous = point;
+    };
+    auto local = [&](NSEventType type, CGFloat x) {
+        NSEvent *event = DragMouse(type,NSMakePoint(x,80),view.window.windowNumber,411);
+        if (type == NSEventTypeLeftMouseDown) [view mouseDown:event];
+        else if (type == NSEventTypeLeftMouseUp) [view mouseUp:event];
+        else [view mouseDragged:event];
+        Log(@"phase29-b", @{@"type":@(type), @"held":@(view.held), @"point":XY(event.locationInWindow),
+            @"buttons":Phase25Buttons()});
+    };
+    auto sample = [&](NSString *step) {
+        if (!editor) return;
+        CFRange range = {};
+        bool valid = ReadAXValue(editor,kAXSelectedTextRangeAttribute,kAXValueTypeCFRange,range);
+        auto ax = (__bridge AXUIElementRef)editor;
+        CGRect glyph = TextGlyph(editor,0);
+        Log(@"phase29-ax", @{@"step":step, @"range":valid ? @[@(range.location),@(range.length)] : NSNull.null,
+            @"selection":ReadAX(ax,kAXSelectedTextAttribute) ?: NSNull.null,
+            @"firstGlyph":CGRectIsNull(glyph) ? NSNull.null : (id)XY(glyph.origin)});
+    };
+    bool held = [mode hasSuffix:@"-held"], inside = [mode hasSuffix:@"-inside"], between = [mode hasSuffix:@"-between"];
+    for (bool twice : {false,true}) for (int movement : {0,1,2,3,5}) {
+        if ((twice && movement > 2) || (!twice && between)) continue;
+        Log(@"phase29-case", @{@"id":@(++sampleID), @"double":@(twice), @"movement":@(movement)});
+        send(@"reset-move",kCGEventMouseMoved,next,0);
+        Pump(.02);
+        send(@"reset-down",kCGEventLeftMouseDown,next,1);
+        Pump(.04);
+        send(@"reset-up",kCGEventLeftMouseUp,next,1);
+        send(@"approach",kCGEventMouseMoved,start,0);
+        Pump((interval+40)/1000.0);
+        sample(@"baseline");
+        uint64_t begin = Now();
+        auto at = [&](int ms) {
+            double seconds = ms/1000.0 - (Now()-begin)/1e9;
+            if (seconds > 0) Pump(seconds);
+        };
+        if (held || between) local(NSEventTypeLeftMouseDown,120);
+        at(20);
+        send(@"first-down",kCGEventLeftMouseDown,start,1);
+        at(38);
+        if (inside) local(NSEventTypeLeftMouseDown,120);
+        if (view.held) local(NSEventTypeLeftMouseDragged,126);
+        sample(@"first-pressed");
+        CGPoint moved = CGPointMake(start.x+movement,start.y);
+        at(65);
+        if (movement) send(@"first-move",kCGEventLeftMouseDragged,moved,1);
+        at(85);
+        if (held || inside) local(NSEventTypeLeftMouseUp,126);
+        sample(@"first-before-up");
+        at(115);
+        send(@"first-up",kCGEventLeftMouseUp,moved,1);
+        at(140);
+        if (between) local(NSEventTypeLeftMouseUp,126);
+        sample(@"first-released");
+        if (twice) {
+            at(200);
+            send(@"second-down",kCGEventLeftMouseDown,moved,2);
+            at(225);
+            sample(@"second-pressed");
+            at(250);
+            send(@"second-up",kCGEventLeftMouseUp,moved,2);
+            at(275);
+            sample(@"second-released");
+        }
+        send(@"next-move",kCGEventMouseMoved,next,0);
+        at(twice ? 310 : 175);
+        send(@"next-down",kCGEventLeftMouseDown,next,1);
+        Pump(.025);
+        sample(@"next-pressed");
+        send(@"next-up",kCGEventLeftMouseUp,next,1);
+        Pump(.06);
+        sample(@"next-released");
+        Log(@"phase29-case-end");
+    }
+    CGEventSourceSetUserData(source,0);
+    bool healthy = !view.held && Front() == pid;
+    Log(@"comparison-end", @{@"healthy":@(healthy)});
+    return healthy;
 }
 
 struct LogicalDragInput {
@@ -2633,6 +2755,7 @@ static int Run(NSDictionary *config) {
         @"chromeOrigin":XY(origin), @"page":page, @"ai":XY(ai), @"panelWindow":@(panelID), @"markerCalibrated":@(capture.baseline)});
     if (comparison) {
         BOOL ok = [mode hasPrefix:@"compare-finder-phase23-"] ? FinderNativeSource(config,sky,source,main)
+            : [mode containsString:@"-phase29-"] ? CompareClickHistory(config,sky,source,counter,pid,wid,box,origin)
             : [mode hasPrefix:@"compare-proxy-file-"]
             ? CompareProxyFile(config,sky,source,(FileDragSource *)counter,pid,wid,box,origin,ai,main)
             : [mode isEqual:@"compare-geometry-stream"]

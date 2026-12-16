@@ -816,6 +816,46 @@ python3 -B run.py --runs 3 --modes \
   --output .work/phase28/reproduce-release.jsonl
 ```
 
+## Phase 29: small-motion clicks and the next action
+
+Stock Chrome and TextEdit on the 25G83 VM. A uses the native HID-posting route with synthetic Quartz events; B calls the owned, non-activating proxy view's down, drag and up handlers only. B posts no OS mouse event and creates no OS drag session. Each cell ran three times. Single-click motion was 0/1/2/3/5 Quartz points horizontally; double-click motion was 0/1/2 points during the first press, with the second click at the new point. The nominal down-to-down interval was 180 ms (system setting 500 ms); supplied native click counts were 1, 2 and then 1 for a separate, stationary follow-up click on another word. This tests preservation of the supplied history and app effects, not how physical mouse input generates click counts or a universal drag threshold. Motion and text geometry are specific to these fixtures.
+
+- **Held:** B down before A's first down, B up while A is still down.
+- **Inside:** B down and up after A's first down and before A's first up.
+- **Between:** B down before A's first down and B up after A's first up, before the second down (double-clicks only).
+
+All B releases fell in the intended posting interval. The log separates A's posts and B's local state, tagged native events at three taps, Chrome DOM counts/buttons/selection/drag/scroll, and TextEdit AX selection range, selected text and first-glyph position (a scroll proxy). Each case includes a reset click, and TextEdit samples before the gesture, during the first press, before and after its release, during and after the second click, and during and after the follow-up.
+
+| A / B condition | A cases | A button edges at PID tap | First click at Chrome DOM | Word selected at second release | Correct caret on next click |
+|---|---:|---:|---:|---:|---:|
+| Chrome / solo | 24 | 114/114 | 23/24 | 9/9 | 24/24 |
+| Chrome / held | 24 | 114/114 | 24/24 | 9/9 | 24/24 |
+| Chrome / inside | 24 | 114/114 | 24/24 | 9/9 | 24/24 |
+| Chrome / between | 9 | 54/54 | 9/9 | 9/9 | 9/9 |
+| TextEdit / solo | 24 | 114/114 | — | 9/9 | 23/24 |
+| TextEdit / held | 24 | 114/114 | — | 9/9 | 24/24 |
+| TextEdit / inside | 24 | 114/114 | — | 8/9 | 23/24 |
+| TextEdit / between | 9 | 54/54 | — | 8/9 | 7/9 |
+
+**Reception.** Each app's PID tap logged all 396 tagged tested down/up edges and 60/60 programmed in-press motion events; there was no extra tagged drag at the follow-up. Click count matched the supplied count at the PID taps. Chrome had 197/198 expected DOM downs and 197/198 ups, with correct buttons and count on the received edges. The one missing pair and `click` occurred in the first solo 0-point case, which also logged a blur before the down and focus afterward. This does not identify which code discarded the click. The timing printouts include cases where multiple received events bunched long after posting; DOM order and coordinates, not HTTP receipt deadlines, were used to match clicks.
+
+**Effect.** A matched Chrome single click left a caret, all double-clicks selected `alpha`, and all follow-up clicks collapsed to the intended caret. There was no Chrome `dragstart` or sampled scroll change. TextEdit selected one character with as little as 1 point of movement even in solo; that is selection-drag behavior of the tested text geometry, not evidence of B turning a click into a drag. Zero-motion singles did not select text. No follow-up was observed to drag or extend selection, but some sampled TextEdit follow-ups left the previous caret or selection in place. No first-glyph movement was sampled.
+
+Comparing the TextEdit AX range at **every** sample against the same-round solo cell, all samples matched in 16/24 held, 13/24 inside, and 3/9 between cases. In 7, 9 and 4 cases respectively the final sampled range matched but at least one earlier sample did not. These are sampled differences, not a count of B-caused behavior. The next-caret misses include one solo and three overlap cases. The overlap misses were all read before the respective next down reached the PID tap (down arrival 209–429 ms after posting); the logs do not prove the eventual caret after dispatch in those cases. One missed word read was likewise 245 ms before its second down reached the PID tap; the other followed a scheduling stall (470 ms between downs and a 0.3 ms second press, versus about 50 ms nominal). TextEdit's private handlers and exact application-observed click count were not instrumented. This does not reproduce the Tiled next-click-as-drag result, and it does not establish full intermediate equivalence or resolve the cause of the VM stalls.
+
+**Shared state.** On the arms with B already locally held, all four shared reads reported released during 33/42 Chrome and 34/42 TextEdit A edges. These are primarily pre-post A down samples, when A itself should be up: the reads describe the shared stream, not B's ownership. The two edges sampled with B held in the between arm were A's first down and first up; the inside arm intentionally has B held only between A edges. Keep B's logical button and click/drag state separate, and qualify A's action using app effects, not PID arrival or a single final screen. IME is still physical-Mac pending; no inter-app DnD or physical tests were rerun.
+
+Raw rows and readback: `.work/phase29/matrix.jsonl` and `.work/phase29/readback.log`. From this directory:
+
+```sh
+p=compare-proxy-file-chrome-phase29-timing-
+mkdir -p .work/phase29
+python3 -B run.py --runs 3 --modes \
+  "${p}solo" "${p}held" "${p}inside" "${p}between" \
+  "${p}text-human-solo" "${p}text-human-held" "${p}text-human-inside" "${p}text-human-between" \
+  --output .work/phase29/reproduce.jsonl
+```
+
 ## Still open
 
 - Finder's in-app drag events, TextEdit's incoming-drop callbacks, TextEdit hover, selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. Native thumb tests and Chrome's explicit DOM pointer capture are distinct tests, not proof of arbitrary OS capture.

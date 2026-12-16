@@ -124,6 +124,11 @@ PHASE28_RELEASE = tuple(
     for offset in ("m100", "m30", "p0", "p10", "p30", "p60", "p150")
 )
 COMPARISON_MODES += (*PHASE28_IME, PHASE28_DROP, *PHASE28_RELEASE)
+PHASE29_MODES = tuple(
+    f"compare-proxy-file-chrome-phase29-timing-{app}{arm}"
+    for app in ("", "text-human-") for arm in ("solo", "held", "inside", "between")
+)
+COMPARISON_MODES += PHASE29_MODES
 COMPARISON_MODES += (
     "compare-proxy-file-text-phase22-input-separate-peer-solo",
     "compare-proxy-file-text-phase22-input-separate-peer-primed-selection-overlap",
@@ -175,7 +180,7 @@ class Page(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path != "/":
+        if self.path not in ("/", "/?clickHistory"):
             self.send_error(404)
             return
         self.send_response(200)
@@ -475,6 +480,8 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                 text_gesture = text_human or mode.startswith("compare-textedit-")
                 destination = Path(profile) / ("Parachute gesture.txt" if text_gesture else "Parachute drop destination.txt")
                 contents = "前置き｜青い空に白い雲が流れる｜後書き" if text_gesture else "Parachute drop destination\n"
+                if mode in PHASE29_MODES:
+                    contents = "Start marker alpha bravo charlie end"
                 if mode.startswith("compare-textedit-scrollbar-"):
                     contents += "".join(f"\nSynthetic line {i:03}" for i in range(150))
                 destination.write_text(contents)
@@ -518,6 +525,8 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                     subprocess.run(["open", "-R", str(finder_marker)], check=True, timeout=5)
                     time.sleep(.5)
             url = f"http://127.0.0.1:{server.server_port}/"
+            if mode in PHASE29_MODES:
+                url += "?clickHistory"
             extra = ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"] if mode.startswith("cdp") else []
             executable = LAB_TARGETS.get(target, chromium_snapshot or CHROME)
             if target == "electron":
