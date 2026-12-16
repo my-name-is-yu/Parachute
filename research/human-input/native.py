@@ -54,7 +54,7 @@ def trial(mode, route, display, title, output, index):
 
 def main():
     parser = argparse.ArgumentParser(description="Unlocked research VM only: leave all hardware input idle.")
-    parser.add_argument("target", choices=("appkit", "textedit"))
+    parser.add_argument("target", choices=("appkit", "textedit", "geometry"))
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--runs", default=3, type=int, choices=range(1, 6))
     args = parser.parse_args()
@@ -89,12 +89,16 @@ def main():
                     raise RuntimeError("Expected exactly one disposable TextEdit process")
                 time.sleep(1)
             routes = ["native", "pid", "sky", "sky-meta", "sky-annotated", "sky-psn", "sky-record"]
-            if not title:
+            if args.target == "geometry":
+                routes = ["geometry-native-move", "geometry-ax-move", "geometry-native-resize",
+                          "geometry-ax-resize", "handover", "tracking"]
+            elif not title:
                 routes.append("shim")
             ok = True
             for index in range(1, args.runs + 1):
                 for route in routes:
-                    ok = trial(args.target, route, info["did"], title, output, index) and ok
+                    target = "appkit" if args.target == "geometry" else args.target
+                    ok = trial(target, route, info["did"], title, output, index) and ok
             if not ok:
                 raise SystemExit("A probe failed; inspect JSONL")
     finally:

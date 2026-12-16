@@ -104,3 +104,37 @@ python3 -B native.py textedit --output .work/phase3/textedit.jsonl
 Run serially. The native runner starts a disposable AppKit fixture or launches TextEdit only when it is not already running, opens a uniquely named synthetic document and checks its PID/window and AX value before posting. Use Ctrl-C to stop, with a separate per-trial watchdog restoring the cursor and clearing a latched button on the experimental display on timeout. The native runner does not install a tap or intercept hardware input.
 
 The Chrome matrix exited 0 with **30/30** normal restores; the separate hold trial deliberately killed the helper (status −9) and verified one fresh click, released buttons, and cursor restore. The AppKit and reset-controlled TextEdit matrices exited 0 (**24/24** and **21/21** trial exits) and restored `(10,10)` with no sampled left-button latch in every trial. A forced crash was verified only in the Chrome hold arm, not in the new native runner.
+
+## Phase 4: logical geometry works; logical pointer queries still do not create tracking
+
+### Capability map additions
+
+Same VM; three runs per route. The geometry fixture was a frontmost, owned, resizable AppKit window. For each geometry run, three requests translated logical deltas to the original window's position or size. The native control used three separate HID strokes with the same endpoints. At the final waypoint the move was `(+75,+45) pt`, or the resize was `(+75,+45) pt` with the origin fixed.
+
+| Interaction / route | Result | Measurement |
+|---|---|---|
+| Titlebar move / native HID | Reference | **9/9** exact readbacks; median **63.4 ms** (59.0–68.4) |
+| Titlebar move substitute / AX position | **Native-equivalent geometry only** | **9/9** exact, 0 pt cursor displacement from V at readbacks; **6.6 ms** (3.5–16.5) |
+| Bottom-right resize / native HID | Reference | **9/9** exact readbacks; **134.9 ms** (127.6–145.9) |
+| Bottom-right resize substitute / AX size | **Native-equivalent geometry only** | **9/9** exact, 0 pt cursor displacement from V at readbacks; **7.5 ms** (4.1–18.0) |
+| Owned AppKit tracking / forged enter, move, exit | **Unsupported by this dispatch path** | Explicit `NSWindow.sendEvent:` with an owned `addTrackingRect` tag and subclassed `mouseLocationOutsideOfEventStream`: **9/9** location-query samples correct at the programmed points, **0/9** view callbacks, cursor unchanged at `(-640,360)` |
+| Gesture-boundary handover / native HID move | **Native delivery, single owner** | **3/3** received a native AppKit enter or move. V → primary: cursor sample **4.2 ms** (3.8–4.4), first tracking callback **4.6 ms** (3.9–6.3); warp back to V **0.19 ms** (0.13–0.20), 0 pt return error |
+
+Geometry timing is from operation issuance to the first matching WindowServer bounds readback, not to paint. Native starts at down and includes the programmed 55 ms down-to-drag delay; the AX setter starts directly at the geometry change. The figures are not an AX-vs-native responsiveness comparison. The AX arm addressed this process's own window through AX and did not enter a native drag or live-resize session. Snap behavior, redraw, app constraints, and a simultaneous AI gesture were not measured. The handover timings start with an idle button state and exclude waiting for a gesture to finish, app activation, menu acquisition, and visual latency; hardware input stayed idle.
+
+The tracking dispatch test adds an independently correct window-local cursor query to the Phase 3 class-query shim evidence. It does not prove the OS cannot route forged tracking events: it shows that this override plus a forged legacy tracking tag did not reach this view. Modern `NSTrackingArea` and `cursorUpdate:` were not independently forced. There was no tooltip-rendering check.
+
+### Boundaries and next discriminants
+
+- **Chrome, TextEdit, Finder:** signature inspection showed installed Chrome has hardened runtime and library validation, TextEdit is platform-signed, and Finder is platform-signed with library validation. SIP stayed enabled. No third-party or system process was injected or re-signed, so these are signature observations, not measured loader failures. The clean comparison for native Chrome tracking is an instrumented Chromium build compiled from source: put the logical state provider at the Cocoa event builder and hit-testing call sites, then compare `buttons`, pointer capture across sibling widgets, and tooltip presentation with the Phase 3 controls. CG/Carbon state interposition and independent concurrent native capture remain unmeasured.
+- **Window operations:** AX geometry updates are an option when the interaction needs a position/size result, not when it needs native drag/resize semantics. Private SLS window-drag APIs and in-process native window drag were not exercised. Next test AX on a separate-process disposable document, then check resize callbacks and constraints while the AI pointer moves.
+- **Dock, menus, popups, drag-and-drop:** Dock and Finder were observed as separate platform processes. This says nothing about a particular menu or popup's dispatch owner. No `NSDraggingSession` overlap, Finder/TextEdit drop, AX-driven menu/Dock action, or popup handover was verified. The AppKit handover result is a lower-scope routing measurement, not a system-menu result. Treat these as native-ownership boundaries pending a per-surface test; defer or isolate the AI if the human already needs the real pointer.
+
+Reproduce with a fresh path in the isolated VM:
+
+```sh
+mkdir -p .work/phase4
+python3 -B native.py geometry --output .work/phase4/geometry-tracking.jsonl
+```
+
+The geometry/tracking matrix exited 0 with **18/18** normal restores to `(10,10)` and no sampled held button. This matrix was not visually verified.

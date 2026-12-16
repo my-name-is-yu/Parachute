@@ -91,6 +91,7 @@ struct Sender {
 }
 - (void)record:(NSString *)type event:(NSEvent *)event {
     NSMutableDictionary *row = [@{@"type":type, @"location":XY(event.locationInWindow), @"system":XY(Pointer()),
+        @"ns":@(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)),
         @"logical":XY(NSEvent.mouseLocation), @"buttons":@(NSEvent.pressedMouseButtons),
         @"ibeam":@([NSCursor.currentCursor.image.TIFFRepresentation isEqual:NSCursor.IBeamCursor.image.TIFFRepresentation])} mutableCopy];
     if ([type isEqual:@"wheel"]) {
@@ -114,6 +115,46 @@ static NSUInteger logicalButtons;
 static CGPoint LogicalPoint(id, SEL) { return logicalPoint; }
 static NSUInteger LogicalButtons(id, SEL) { return logicalButtons; }
 static NSCursor *LogicalCursor(id, SEL) { return NSCursor.IBeamCursor; }
+
+@interface LogicalWindow : NSWindow
+@property BOOL logicalTracking;
+@end
+@implementation LogicalWindow
+- (NSPoint)mouseLocationOutsideOfEventStream {
+    return self.logicalTracking ? [self convertPointFromScreen:logicalPoint] : [super mouseLocationOutsideOfEventStream];
+}
+@end
+
+static int Tracking(LogicalWindow *window, Surface *view) {
+    NSTrackingRectTag tag = [view addTrackingRect:NSMakeRect(40, 55, 280, 145) owner:view userData:NULL assumeInside:NO];
+    [view.seen removeAllObjects];
+    CGPoint before = Pointer();
+    window.logicalTracking = YES;
+    const NSEventType types[] = {NSEventTypeMouseEntered, NSEventTypeMouseMoved, NSEventTypeMouseExited};
+    NSArray *local = @[@[@80,@90], @[@120,@110], @[@350,@110]];
+    NSMutableArray *samples = [NSMutableArray array];
+    for (int i = 0; i < 3; ++i) {
+        CGPoint point = CGPointMake([local[i][0] doubleValue], [local[i][1] doubleValue]);
+        logicalPoint = [window convertPointToScreen:point];
+        NSEvent *event;
+        NSTimeInterval timestamp = NSProcessInfo.processInfo.systemUptime;
+        if (types[i] == NSEventTypeMouseMoved) {
+            event = [NSEvent mouseEventWithType:types[i] location:point modifierFlags:0 timestamp:timestamp
+                windowNumber:window.windowNumber context:nil eventNumber:i clickCount:0 pressure:0];
+        } else {
+            event = [NSEvent enterExitEventWithType:types[i] location:point modifierFlags:0 timestamp:timestamp
+                windowNumber:window.windowNumber context:nil eventNumber:i trackingNumber:tag userData:NULL];
+        }
+        [window sendEvent:event];
+        [samples addObject:XY(window.mouseLocationOutsideOfEventStream)];
+    }
+    window.logicalTracking = NO;
+    [view removeTrackingRect:tag];
+    CGPoint after = Pointer();
+    Emit(@"tracking-dispatch", @{@"samples":samples, @"expected":local, @"events":view.seen,
+        @"systemBefore":XY(before), @"systemAfter":XY(after)});
+    return [samples isEqual:local] && CGPointEqualToPoint(before, after) ? 0 : 5;
+}
 
 static void Shim(NSWindow *window, Surface *view) {
     [view.seen removeAllObjects];
@@ -143,11 +184,13 @@ static void Activate(NSApplication *app) {
 #pragma clang diagnostic pop
 }
 
+static int Geometry(NSString *route, NSWindow *window, Surface *view, CGRect origin, CGPoint waypoint);
+
 static int AppKit(NSString *route, CGPoint virtualPoint) {
     NSApplication *app = NSApplication.sharedApplication;
     app.activationPolicy = NSApplicationActivationPolicyRegular;
     [app finishLaunching];
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(320,480,520,320)
+    LogicalWindow *window = [[LogicalWindow alloc] initWithContentRect:NSMakeRect(320,480,520,320)
         styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
     window.title = @"Parachute Phase 3 AppKit Fixture";
     window.acceptsMouseMovedEvents = YES;
@@ -162,6 +205,9 @@ static int AppKit(NSString *route, CGPoint virtualPoint) {
     if (!window.keyWindow || Front() != getpid() || !CGRectContainsRect(Primary(), b)) return 3;
     if (CGWarpMouseCursorPosition(virtualPoint) != kCGErrorSuccess) return 3;
     Pump(.1);
+    if ([route hasPrefix:@"geometry-"] || [route isEqual:@"handover"])
+        return Geometry(route, window, view, b, virtualPoint);
+    if ([route isEqual:@"tracking"]) return Tracking(window, view);
     if ([route isEqual:@"shim"]) {
         Shim(window, view);
         return 0;
@@ -202,6 +248,94 @@ static int AppKit(NSString *route, CGPoint virtualPoint) {
 static id AXRead(AXUIElementRef element, CFStringRef key) {
     CFTypeRef value = NULL;
     return AXUIElementCopyAttributeValue(element, key, &value) == kAXErrorSuccess ? CFBridgingRelease(value) : nil;
+}
+
+static uint64_t Now() { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+static double Distance(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); }
+
+static int Geometry(NSString *route, NSWindow *window, Surface *view, CGRect origin, CGPoint waypoint) {
+    auto sender = std::make_shared<Sender>(@"native", getpid(), (CGWindowID)window.windowNumber, origin);
+    if ([route isEqual:@"handover"]) {
+        CGPoint target = CGPointMake(CGRectGetMinX(origin) + 140, CGRectGetMinY(origin) + 100);
+        if (NSEvent.pressedMouseButtons || Front() != getpid() || Distance(Pointer(), waypoint) > 1) return 5;
+        [view.seen removeAllObjects];
+        uint64_t start = Now(), motion = 0, receipt = 0;
+        sender->mouse(kCGEventMouseMoved, target);
+        while (Now() - start < 400000000 && (!motion || !receipt)) {
+            Pump(.002);
+            if (!motion && Distance(Pointer(), target) <= 1) motion = Now();
+            for (NSDictionary *event in view.seen) {
+                if (!receipt && [@[@"enter", @"move"] containsObject:event[@"type"]] &&
+                    Distance(Pointer(), target) <= 1) receipt = [event[@"ns"] unsignedLongLongValue];
+            }
+        }
+        if (NSEvent.pressedMouseButtons || !motion || !receipt) return 5;
+        uint64_t back = Now();
+        if (CGWarpMouseCursorPosition(waypoint) != kCGErrorSuccess) return 5;
+        while (Now() - back < 400000000 && Distance(Pointer(), waypoint) > 1) Pump(.002);
+        Emit(@"handover", @{@"cursorMs":@((motion - start)/1e6), @"callbackMs":@((receipt - start)/1e6),
+            @"returnMs":@((Now() - back)/1e6), @"returnErrorPt":@(Distance(Pointer(), waypoint))});
+        return Distance(Pointer(), waypoint) <= 1 ? 0 : 5;
+    }
+    bool resize = [route hasSuffix:@"resize"];
+    bool native = [route hasPrefix:@"geometry-native"];
+    CGPoint start = resize ? CGPointMake(CGRectGetMaxX(origin)-2, CGRectGetMaxY(origin)-2) :
+        CGPointMake(CGRectGetMidX(origin), CGRectGetMinY(origin)+12);
+    for (int step = 1; step <= 3; ++step) {
+        if (Front() != getpid() || !window.keyWindow) return 5;
+        CGPoint delta = CGPointMake(25 * step, 15 * step);
+        CGPoint end = CGPointMake(start.x + delta.x, start.y + delta.y);
+        CGRect expected = origin;
+        if (resize) {
+            expected.size.width += delta.x;
+            expected.size.height += delta.y;
+        } else {
+            expected.origin.x += delta.x;
+            expected.origin.y += delta.y;
+        }
+        CGRect previous = Box(Window(getpid(), window.title));
+        if (CGRectIsNull(previous) || !CGRectContainsRect(Primary(), expected)) return 5;
+        uint64_t issued, timer;
+        AXError axStatus = kAXErrorSuccess;
+        if (native) {
+            CGPoint grip = CGPointMake(start.x + 25 * (step - 1), start.y + 15 * (step - 1));
+            sender->mouse(kCGEventMouseMoved, grip); Pump(.06);
+            issued = Now();
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                sender->mouse(kCGEventLeftMouseDown, grip);
+                usleep(55000);
+                sender->mouse(kCGEventLeftMouseDragged, end);
+                usleep(55000);
+                sender->mouse(kCGEventLeftMouseUp, end);
+            });
+            timer = issued + 200000000;
+        } else {
+            AXUIElementRef app = AXUIElementCreateApplication(getpid());
+            id focused = AXRead(app, kAXFocusedWindowAttribute);
+            CFRelease(app);
+            if (!focused || ![AXRead((__bridge AXUIElementRef)focused, kAXTitleAttribute) isEqual:window.title]) return 5;
+            AXValueRef value = resize ? AXValueCreate(kAXValueTypeCGSize, &expected.size) :
+                AXValueCreate(kAXValueTypeCGPoint, &expected.origin);
+            issued = Now();
+            axStatus = AXUIElementSetAttributeValue((__bridge AXUIElementRef)focused,
+                resize ? kAXSizeAttribute : kAXPositionAttribute, value);
+            CFRelease(value);
+            timer = issued + 100000000;
+        }
+        uint64_t reached = 0;
+        do {
+            Pump(.002);
+            if (!reached && CGRectEqualToRect(Box(Window(getpid(), window.title)),expected)) reached = Now();
+        } while (Now() < timer && (native || !reached));
+        CGRect actual = Box(Window(getpid(), window.title));
+        if (CGRectIsNull(actual)) return 5;
+        Emit(@"geometry-step", @{@"step":@(step), @"axStatus":@(axStatus),
+            @"errorPt":@(fmax(Distance(actual.origin,expected.origin),
+                hypot(actual.size.width-expected.size.width,actual.size.height-expected.size.height))),
+            @"matchMs":reached ? (id)@((reached-issued)/1e6) : NSNull.null, @"fromVirtualPt":@(Distance(Pointer(),waypoint)),
+            @"actualOrigin":XY(actual.origin), @"actualSize":@[@(actual.size.width),@(actual.size.height)]});
+    }
+    return 0;
 }
 static id Editor(AXUIElementRef element, NSUInteger depth) {
     if (CFGetTypeID(element) != AXUIElementGetTypeID()) return nil;
