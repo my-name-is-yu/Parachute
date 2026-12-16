@@ -50,21 +50,58 @@ static CGRect Bounds(NSDictionary *row) {
 }
 static CGWindowID WID(NSDictionary *row) { return [row[(__bridge NSString *)kCGWindowNumber] unsignedIntValue]; }
 static pid_t Front() { return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier; }
-static int ReassertFront(CGWindowID window) {
+enum class FocusRequest { WithOptions, WindowRecords, Legacy };
+
+static int ReassertFront(CGWindowID window, FocusRequest request = FocusRequest::WithOptions) {
     void *sky = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",RTLD_LAZY);
+    if (!sky) return -1;
     auto main = reinterpret_cast<uint32_t (*)()>(dlsym(sky,"CGSMainConnectionID"));
     auto owner = reinterpret_cast<int (*)(uint32_t,uint32_t,uint32_t *)>(dlsym(sky,"SLSGetWindowOwner"));
     auto getPSN = reinterpret_cast<int (*)(uint32_t,ProcessSerialNumber *)>(dlsym(sky,"SLSGetConnectionPSN"));
     auto setFront = reinterpret_cast<int (*)(ProcessSerialNumber *,uint32_t,uint32_t)>(
         dlsym(sky,"_SLPSSetFrontProcessWithOptions"));
-    if (!main || !owner || !getPSN || !setFront) return -1;
     uint32_t connection = 0;
-    int status = owner(main(),window,&connection);
+    int status = main && owner && getPSN ? owner(main(),window,&connection) : -1;
     ProcessSerialNumber psn = {};
     if (!status) status = getPSN(connection,&psn);
-    if (!status) status = setFront(&psn,window,0x200);
+    if (!status) {
+        switch (request) {
+        case FocusRequest::WithOptions:
+            status = setFront ? setFront(&psn,window,0x200) : -1;
+            break;
+        case FocusRequest::WindowRecords: {
+            auto post = reinterpret_cast<int (*)(ProcessSerialNumber *,const void *)>(dlsym(sky,"SLPSPostEventRecordTo"));
+            uint8_t bytes[0xf8] = {};
+            bytes[4] = sizeof(bytes);
+            bytes[8] = 1;
+            bytes[0x3a] = 0x10;
+            memset(bytes+0x20,0xff,16);
+            memcpy(bytes+0x3c,&window,sizeof(window));
+            status = post ? post(&psn,bytes) : -1;
+            if (!status) {
+                bytes[8] = 2;
+                status = post(&psn,bytes);
+            }
+            break;
+        }
+        case FocusRequest::Legacy: {
+            auto front = reinterpret_cast<OSErr (*)(const ProcessSerialNumber *)>(dlsym(RTLD_DEFAULT,"SetFrontProcess"));
+            status = front ? front(&psn) : -1;
+            break;
+        }
+        }
+    }
     dlclose(sky);
     return status;
+}
+
+static void FocusSample(NSString *stage, CGWindowID window, uint64_t created = 0, int status = 0) {
+    NSArray *rows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly,kCGNullWindowID));
+    NSMutableArray *order = [NSMutableArray array];
+    for (NSDictionary *row in rows)
+        if ([row[(__bridge NSString *)kCGWindowLayer] intValue] == 0) [order addObject:@(WID(row))];
+    Log(@"phase25-focus", @{@"stageName":stage, @"front":@(Front()), @"window":@(window),
+        @"order":order, @"system":XY(Pointer()), @"sessionNs":@(created), @"status":@(status)});
 }
 static NSString *const ChromeBundle = @"com.google.Chrome";
 static BOOL IsChrome(pid_t pid, BOOL snapshot) {
@@ -458,6 +495,75 @@ static NSDictionary *ButtonSample() {
     return @{@"appKit":@(NSEvent.pressedMouseButtons),
         @"combined":@(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft)),
         @"hid":@(CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, kCGMouseButtonLeft))};
+}
+
+static NSDictionary *Phase25Buttons() {
+    static auto read = reinterpret_cast<bool (*)(CGEventSourceStateID,CGMouseButton)>(
+        dlsym(RTLD_DEFAULT,"SLEventSourceButtonState"));
+    NSMutableDictionary *buttons = [ButtonSample() mutableCopy];
+    if (read) buttons[@"slCombined"] = @(read(kCGEventSourceStateCombinedSessionState,kCGMouseButtonLeft));
+    return buttons;
+}
+
+static TISInputSourceRef CopyInputSource(NSString *identifier) {
+    NSDictionary *filter = @{(__bridge NSString *)kTISPropertyInputSourceID:identifier};
+    NSArray *matches = CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter,true));
+    return (__bridge_retained TISInputSourceRef)matches.firstObject;
+}
+
+static void ComposeJapanese(const Route &sky, CGEventSourceRef source, pid_t pid, CGWindowID window,
+                            CGRect box, CGPoint point, void (^whileMarked)() = nil,
+                            bool twoStrokes = false) {
+    TISInputSourceRef previous = TISCopyCurrentKeyboardInputSource();
+    if (!previous) {
+        Log(@"phase25-ime", @{@"selectionStatus":@(-1)});
+        return;
+    }
+    NSString *parentID = @"com.apple.inputmethod.Kotoeri.RomajiTyping";
+    TISInputSourceRef parent = CopyInputSource(parentID);
+    bool enabled = parent && TISGetInputSourceProperty(parent,kTISPropertyInputSourceIsEnabled) == kCFBooleanTrue;
+    OSStatus enableStatus = parent ? (enabled ? noErr : TISEnableInputSource(parent)) : paramErr;
+    TISInputSourceRef japanese = enableStatus ? nullptr : CopyInputSource([parentID stringByAppendingString:@".Japanese"]);
+    OSStatus status = japanese ? TISSelectInputSource(japanese) : paramErr;
+    Pump(.22);
+    TISInputSourceRef current = TISCopyCurrentKeyboardInputSource();
+    NSString *active = current ? (__bridge NSString *)TISGetInputSourceProperty(current,kTISPropertyInputSourceID) : nil;
+    Log(@"phase25-ime", @{@"enableStatus":@(enableStatus), @"selectionStatus":@(status),
+        @"front":@(Front()), @"source":active ?: @""});
+    if (!status && Front() == pid) {
+        for (CGEventType type : {kCGEventMouseMoved,kCGEventLeftMouseDown,kCGEventLeftMouseUp}) {
+            Send(@"native",sky,source,pid,window,box,type,point,point,point,Now());
+            Pump(.08);
+        }
+        void (^key)(CGKeyCode) = ^(CGKeyCode code) {
+            Log(@"phase25-ime-key", @{@"code":@(code), @"front":@(Front())});
+            for (bool down : {true,false}) {
+                CGEventRef event = CGEventCreateKeyboardEvent(source,code,down);
+                if (event) {
+                    CGEventPost(kCGHIDEventTap,event);
+                    CFRelease(event);
+                }
+            }
+            Pump(.2);
+        };
+        key(kVK_ANSI_A);
+        if (whileMarked) {
+            whileMarked();
+            if (Front() == pid) key(kVK_ANSI_I);
+        }
+        if (Front() == pid) key(kVK_Return);
+        if (twoStrokes && Front() == pid) {
+            key(kVK_ANSI_U);
+            if (Front() == pid) key(kVK_Return);
+        }
+    }
+    if (current) CFRelease(current);
+    OSStatus restore = status ? noErr : TISSelectInputSource(previous);
+    OSStatus disable = !enabled && !enableStatus ? TISDisableInputSource(parent) : noErr;
+    Log(@"phase25-ime-restore", @{@"status":@(restore), @"disableStatus":@(disable)});
+    if (japanese) CFRelease(japanese);
+    if (parent) CFRelease(parent);
+    CFRelease(previous);
 }
 
 static constexpr int64_t dragTraceTag = 0x50413230;
@@ -1004,6 +1110,17 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     bool native = [mode hasSuffix:@"-native"];
     bool overlap = [mode hasSuffix:@"-overlap"];
     bool humanOnly = [mode hasSuffix:@"-human"];
+    bool phase25 = [mode containsString:@"-phase25-"];
+    bool timing25 = phase25 && [mode containsString:@"-timing-"];
+    bool imeContinuity25 = timing25 && [mode containsString:@"-compose-"];
+    bool twoStrokes25 = imeContinuity25 && [mode containsString:@"-two-"];
+    bool textHuman25 = timing25 && [mode containsString:@"-text-human-"];
+    bool ordinary25 = timing25 && [mode containsString:@"-local-"];
+    bool delayedFocus = phase25 && !timing25 && ![mode containsString:@"-baseline-"] && overlap;
+    int offset25 = [mode containsString:@"-early-"] ? -100 : [mode containsString:@"-inside-"] ? 30 :
+        [mode containsString:@"-after-"] ? 65 : 200;
+    FocusRequest focusRequest = [mode containsString:@"-records-"] ? FocusRequest::WindowRecords :
+        [mode containsString:@"-legacy-"] ? FocusRequest::Legacy : FocusRequest::WithOptions;
     bool phase24Reassert = [mode containsString:@"-reassert-"];
     bool phase24NoAnimation = [mode containsString:@"-no-animation-"];
     bool phase24Formation = [mode containsString:@"-formation-"];
@@ -1018,7 +1135,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     bool phase20 = [mode containsString:@"-phase20-"];
     bool phase23 = [mode containsString:@"-phase23-"];
     bool phase21 = [mode containsString:@"-phase21-"] || [mode containsString:@"-phase22-"] ||
-        [mode containsString:@"-phase24-"] || phase23;
+        [mode containsString:@"-phase24-"] || phase23 || phase25;
     bool mousePeer = [mode containsString:@"-appkit-"];
     bool sameApp = [mode containsString:@"-sameapp-"];
     bool separateDisplay = [mode containsString:@"-virtual-dest-"];
@@ -1027,7 +1144,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     bool finderCentered = [mode containsString:@"-centered-"];
     bool logicalOnly = [mode containsString:@"-logical-"];
     bool deferred = [mode containsString:@"-deferred-"];
-    bool primed = [mode containsString:@"-primed-"] || (overlap && [mode containsString:@"-phase24-"]);
+    bool primed = [mode containsString:@"-primed-"] || (overlap && (phase25 || [mode containsString:@"-phase24-"]));
     bool peer = [mode containsString:@"-peer-"];
     bool separatePeer = [mode containsString:@"-separate-peer-"];
     bool pauseFeed = [mode containsString:@"-pause-feed-"];
@@ -1136,6 +1253,39 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
         CGWarpMouseCursorPosition(old);
         Log(@"proxy-finder-foreground", @{@"front":@(Front()), @"finderPID":@(destPID)});
     }
+    id humanEditor = nil;
+    CGPoint imePoint = ReadPoint(page[@"ime"]);
+    imePoint.x += origin.x; imePoint.y += origin.y;
+    if (textHuman25) {
+        id window = DisposableWindow(@"com.apple.TextEdit",config[@"humanTitle"],chromePID,
+                                     CGPointMake(70,65),CGSizeMake(495,350));
+        humanEditor = FindAX(window,@"AXTextArea",6);
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:chromePID];
+        [app activateWithOptions:0];
+        Pump(.25);
+        chromeWID = 0;
+        chromeBox = AXBounds(window);
+        for (NSDictionary *row in CFBridgingRelease(CGWindowListCopyWindowInfo(
+                kCGWindowListOptionOnScreenOnly,kCGNullWindowID))) {
+            if ([row[(__bridge NSString *)kCGWindowOwnerPID] intValue] == chromePID &&
+                [row[(__bridge NSString *)kCGWindowLayer] intValue] == 0 &&
+                CGRectEqualToRect(chromeBox,Bounds(row))) {
+                chromeWID = WID(row);
+                break;
+            }
+        }
+        CGRect first = TextGlyph(humanEditor,4), last = TextGlyph(humanEditor,14);
+        CGRect final = TextGlyph(humanEditor,18);
+        if (!window || !humanEditor || !chromeWID || CGRectIsNull(first) ||
+            CGRectIsNull(last) || CGRectIsNull(final)) {
+            Log(@"phase25-text-gate", @{@"window":@(window != nil), @"editor":@(humanEditor != nil)});
+            return false;
+        }
+        hover = humanStart = CGPointMake(CGRectGetMinX(first)+2,CGRectGetMidY(first));
+        humanEnd = CGPointMake(CGRectGetMaxX(last)-2,CGRectGetMidY(last));
+        next = CGPointMake(CGRectGetMinX(first)-2,CGRectGetMidY(first));
+        imePoint = CGPointMake(CGRectGetMaxX(final)+20,CGRectGetMidY(final));
+    }
     pid_t expectedFront = finderForeground ? destPID : chromePID;
     if (!sky.available() || !CGRectContainsPoint(targetDisplay,target) || !CGRectContainsPoint(destBox,target) ||
         !CGRectContainsPoint(chromeBox,next) || !CGRectContainsPoint(chromeBox,hover) || Front() != expectedFront) {
@@ -1144,6 +1294,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
         return false;
     }
     ProxyDrag *delegate = [ProxyDrag new];
+    dispatch_semaphore_t started25 = dispatch_semaphore_create(0);
     FinderFileTrace finderTrace{};
     if (finderWindow && phase21) finderTrace.start(path);
     DragEventTrace eventTrace;
@@ -1181,7 +1332,8 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     Log(@"comparison-begin", @{@"target":XY(target), @"destination":destination,
         @"inputPID":@(chromePID), @"wallSeconds":@(NSDate.date.timeIntervalSince1970)});
     const char *trace = getenv("PARACHUTE_DRAG_TRACE");
-    if (trace && ([[@(trace) lowercaseString] isEqual:@"observe"] || ([@(trace) isEqual:@"override"] && input))) {
+    if (trace && ([@(trace) isEqual:@"observe"] || [@(trace) isEqual:@"session-start"] ||
+            ([@(trace) isEqual:@"override"] && input))) {
         Log(@"proxy-file-trace-ready", @{@"pid":@(getpid())});
         sleep(6);
     }
@@ -1204,6 +1356,16 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
             [NSApp postEvent:event atStart:NO];
         });
         CFRunLoopWakeUp(CFRunLoopGetMain());
+    };
+    void (^sampleHuman)(NSString *, int) = ^(NSString *phase, int step) {
+        if (!humanEditor) return;
+        CFRange range = {};
+        bool sampled = ReadAXValue(humanEditor,kAXSelectedTextRangeAttribute,kAXValueTypeCFRange,range);
+        auto ax = (__bridge AXUIElementRef)humanEditor;
+        Log(@"phase25-text-human", @{@"phase":phase, @"step":@(step),
+            @"range":sampled ? @[@(range.location),@(range.length)] : NSNull.null,
+            @"selection":ReadAX(ax,kAXSelectedTextAttribute) ?: NSNull.null,
+            @"value":ReadAX(ax,kAXValueAttribute) ?: NSNull.null, @"front":@(Front() == chromePID)});
     };
     void (^drive)(NSInteger, NSInteger) = ^(NSInteger sequence, NSInteger mouseNumber) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
@@ -1386,15 +1548,16 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     } else if (peerOnly) {
         launchPeer();
         dispatch_semaphore_signal(done);
-    } else if (humanOnly || semantic || sameThumb || logicalOnly) {
+    } else if ((humanOnly && !imeContinuity25 && !textHuman25) || semantic || sameThumb || logicalOnly) {
         drive(0,0);
     } else {
         __weak FileDragSource *dragView = view;
-        view.startDrag = ^(NSEvent *event) {
+        void (^startDrag)(NSEvent *) = ^(NSEvent *event) {
+            delegate.ended = NO;
             if (input) {
                 logicalDrag = {ai,true,true,0,0,0};
 #if defined(PARACHUTE_DRAG_INPUT)
-                if (!trace) SetDragButtonReader(ReadLogicalDragButton);
+                if (!trace || [@(trace) isEqual:@"session-start"]) SetDragButtonReader(ReadLogicalDragButton);
                 delegate.onEnd = ^{ SetDragButtonReader(nullptr); };
 #endif
                 if (scheduled) Log(@"proxy-file-logical-down", @{@"shared":ButtonSample()});
@@ -1409,6 +1572,23 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
             if (phase24Formation) session.draggingFormation = NSDraggingFormationStack;
             Log(@"proxy-file-session", @{@"created":@(session != nil),
                 @"sequence":@(session.draggingSequenceNumber), @"mouseNumber":@(event.eventNumber)});
+            if (timing25) {
+                if (session) Log(@"phase25-b-start", @{@"os":@YES, @"buttons":Phase25Buttons()});
+                dispatch_semaphore_signal(started25);
+            }
+            if (phase25 && !timing25 && session) {
+                uint64_t created = Now();
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,60000000),dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+                    FocusSample(@"before",chromeWID,created);
+                    if (delayedFocus) {
+                        int status = ReassertFront(chromeWID,focusRequest);
+                        FocusSample(@"after",chromeWID,created,status);
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,90000000),dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+                            FocusSample(@"settled",chromeWID,created);
+                        });
+                    }
+                });
+            }
             if (phase24Reassert && session) {
                 int status = ReassertFront(chromeWID);
                 Log(@"proxy-file-reassert", @{@"status":@(status), @"front":@(Front()), @"window":@(chromeWID)});
@@ -1425,7 +1605,84 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
                 dispatch_semaphore_signal(done);
             });
         };
-        if (scheduled) {
+        view.startDrag = startDrag;
+        if (timing25) {
+            if (ordinary25) view.startDrag = nil;
+            dispatch_group_t gestures = dispatch_group_create();
+            dispatch_semaphore_t marked = dispatch_semaphore_create(0);
+            dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0);
+            if (!humanOnly) dispatch_group_async(gestures,queue,^{
+                if (imeContinuity25 && dispatch_semaphore_wait(marked,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC)))
+                    return;
+                if (offset25 < 0) usleep((25-offset25)*1000);
+                for (int stroke = 1; stroke <= (twoStrokes25 ? 2 : 1); ++stroke) {
+                    if (stroke == 2) usleep(320000);
+                    NSInteger number = 410+stroke;
+                    CFRunLoopPerformBlock(CFRunLoopGetMain(),kCFRunLoopCommonModes,^{
+                        if (!ordinary25 && stroke == 2) view.startDrag = startDrag;
+                        if (ordinary25) Log(@"phase25-b-start", @{@"os":@NO, @"buttons":Phase25Buttons()});
+                        [view mouseDown:DragMouse(NSEventTypeLeftMouseDown,NSMakePoint(120,80),panelWID,number)];
+                        if (ordinary25) dispatch_semaphore_signal(started25);
+                    });
+                    CFRunLoopWakeUp(CFRunLoopGetMain());
+                    for (int step = 1; step <= 11; ++step) {
+                        usleep(step == 1 ? 145000 : 125000);
+                        bool release = step == 11;
+                        if (ordinary25) {
+                            CFRunLoopPerformBlock(CFRunLoopGetMain(),kCFRunLoopCommonModes,^{
+                                NSEvent *event = DragMouse(release ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDragged,
+                                    NSMakePoint(120+step*4,80+step+stroke-1),panelWID,number);
+                                if (release) [view mouseUp:event]; else [view mouseDragged:event];
+                                Log(@"phase25-b-local", @{@"stroke":@(stroke), @"step":@(step), @"point":XY(event.locationInWindow),
+                                    @"held":@(view.held), @"buttons":Phase25Buttons(), @"system":XY(Pointer())});
+                            });
+                            CFRunLoopWakeUp(CFRunLoopGetMain());
+                        } else {
+                            double f = fmin(1,(step-1)/7.0);
+                            feed(number,step,CGPointMake(round(ai.x+12+(target.x-ai.x-12)*f),
+                                                      round(ai.y+(target.y-ai.y)*f)),release);
+                        }
+                    }
+                }
+            });
+            if (imeContinuity25) {
+                if (CGRectContainsPoint(chromeBox,imePoint))
+                    ComposeJapanese(sky,source,chromePID,chromeWID,chromeBox,imePoint,^{
+                        Log(@"phase25-ime-overlap", @{@"front":@(Front())});
+                        dispatch_semaphore_signal(marked);
+                        Pump(twoStrokes25 ? 3.65 : .22);
+                        sampleHuman(@"before-return",0);
+                    },twoStrokes25);
+                sampleHuman(@"after-ime",0);
+            } else dispatch_group_async(gestures,queue,^{
+                CGPoint home = parked;
+                Send(@"native",*route,source,chromePID,chromeWID,chromeBox,kCGEventMouseMoved,humanStart,home,home,Now());
+                if (!humanOnly && offset25 >= 0) {
+                    if (dispatch_semaphore_wait(started25,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC))) return;
+                    usleep(offset25*1000);
+                } else usleep(25000);
+                home = humanStart;
+                for (int step = 0; step <= 10; ++step) {
+                    double f = fmin(1,step/9.0);
+                    CGPoint point = CGPointMake(round(humanStart.x+(humanEnd.x-humanStart.x)*f),
+                                                round(humanStart.y+(humanEnd.y-humanStart.y)*f));
+                    CGEventType type = step == 0 ? kCGEventLeftMouseDown :
+                        step == 10 ? kCGEventLeftMouseUp : kCGEventLeftMouseDragged;
+                    uint64_t sent = Now();
+                    Send(@"native",*route,source,chromePID,chromeWID,chromeBox,type,point,home,home,sent);
+                    home = point;
+                    usleep(45000);
+                    Log(@"comparison-human", @{@"step":@(step), @"type":@(type), @"point":XY(point),
+                        @"client":XY(CGPointMake(point.x-origin.x,point.y-origin.y)), @"sendNs":@(sent),
+                        @"system":XY(Pointer()), @"buttons":Phase25Buttons(), @"front":@(Front() == chromePID)});
+                    if (humanEditor) CFRunLoopPerformBlock(CFRunLoopGetMain(),kCFRunLoopCommonModes,^{
+                        sampleHuman(@"gesture",step);
+                    });
+                    usleep(90000);
+                }
+            });
+            dispatch_group_notify(gestures,queue,^{ dispatch_semaphore_signal(done); });
+        } else if (scheduled) {
             drive(0,411);
         } else if (native) {
             Send(@"native",sky,source,getpid(),panelWID,CGRectNull,kCGEventMouseMoved,ai,parked,parked,Now());
@@ -1475,7 +1732,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     }
     Log(@"proxy-file-result", @{@"finished":@(finished), @"sessionEnded":@(delegate.ended),
         @"operation":@(delegate.operation), @"pathInserted":@(pathInserted), @"fileCopied":@(fileCopied)});
-    if (!humanOnly && !sameThumb && !peerOnly && finished && (delegate.ended || semantic)) {
+    if (!humanOnly && !sameThumb && !peerOnly && finished && (delegate.ended || semantic || ordinary25)) {
         NSInteger prior = view.count;
         [view mouseDown:DragMouse(NSEventTypeLeftMouseDown,NSMakePoint(120,80),panelWID,412)];
         [view mouseUp:DragMouse(NSEventTypeLeftMouseUp,NSMakePoint(120,80),panelWID,412)];
@@ -1490,13 +1747,18 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
             Send(@"native",sky,source,chromePID,chromeWID,chromeBox,type,next,next,next,Now());
             Pump(.085);
         }
+        sampleHuman(@"next",0);
+        if (timing25 && !imeContinuity25 && CGRectContainsPoint(chromeBox,imePoint)) {
+            ComposeJapanese(sky,source,chromePID,chromeWID,chromeBox,imePoint);
+            sampleHuman(@"after-ime",0);
+        }
     }
     if (finderWindow) {
         id button = ReadAX((__bridge AXUIElementRef)finderWindow,kAXCloseButtonAttribute);
         if (button) AXUIElementPerformAction((__bridge AXUIElementRef)button,kAXPressAction);
     }
     if (phase20 || phase21 || finderWindow) CGEventSourceSetUserData(source,0);
-    bool healthy = finished && (humanOnly || logicalOnly || sameThumb ||
+    bool healthy = finished && (humanOnly || logicalOnly || sameThumb || ordinary25 ||
         (separatePeer ? peerTask.processIdentifier > 0 && !peerTask.running && peerTask.terminationStatus == 0 :
             peerOnly || delegate.ended) ||
         (semantic && (pathInserted || fileCopied)));

@@ -24,11 +24,15 @@ def trace_hit(frame, _location, _):
     thread = frame.GetThread()
     stack = [f.GetFunctionName() or f.GetSymbol().GetName() or "?"
              for f in (thread.GetFrameAtIndex(i) for i in range(min(8, thread.GetNumFrames())))]
-    if any("CoreDrag" in s or s in ("DragInApplication", "SampleMouseAndKeyboard") for s in stack):
+    drag_stack = any("CoreDrag" in s or s in ("DragInApplication", "SampleMouseAndKeyboard") for s in stack)
+    if os.environ["PARACHUTE_DRAG_LLDB"] == "session-start":
+        drag_stack |= any("DraggingSession" in s or "NSDrag" in s for s in stack)
+    if drag_stack:
         trace_hits[stack[0]] += 1
         if trace_hits[stack[0]] <= 16:
             regs = " ".join(f"{r}={frame.FindRegister(r).GetValue()}" for r in ("pc", "lr", "x0", "x1"))
-            print(f"drag-trace {regs} {' <- '.join(stack)}", flush=True)
+            stamp = time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
+            print(f"drag-trace ns={stamp} {regs} {' <- '.join(stack)}", flush=True)
     return False
 
 
@@ -58,9 +62,15 @@ def __lldb_init_module(debugger, _):
     if Path(str(target.GetExecutable())).resolve() != PROBE:
         raise RuntimeError("Only the owned research probe may be instrumented")
     method = os.environ["PARACHUTE_DRAG_LLDB"]
-    if method == "observe":
+    if method in ("observe", "session-start"):
         trace_hits = collections.Counter()
-        for name in SYMBOLS:
+        names = SYMBOLS if method == "observe" else (
+            "CoreDragStartDraggingAsync", "SLSNewWindow", "SLSNewWindowWithOpaqueShape",
+            "SLSOrderWindow", "SLSSetWindowTags", "SLSSetWindowLevel", "SLSSetConnectionProperty",
+            "SLSSetMouseFocusWindow", "SLSSetWindowHasKeyAppearance",
+            "SLSRegisterConnectionNotifyProc", "SLPSPostEventRecordTo", "_SLPSSetFrontProcessWithOptions",
+        )
+        for name in names:
             bp = target.BreakpointCreateByName(name)
             bp.SetScriptCallbackFunction(__name__ + ".trace_hit")
             print(f"drag-bp {bp.GetNumLocations()} {name}", flush=True)
@@ -89,7 +99,7 @@ def __lldb_init_module(debugger, _):
 
 def main():
     parser = argparse.ArgumentParser(description="Run CoreDrag LLDB experiments on the owned probe only.")
-    parser.add_argument("--method", choices=("observe", "both", "button", "location"), required=True)
+    parser.add_argument("--method", choices=("observe", "both", "button", "location", "session-start"), required=True)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--modes", nargs="+", required=True)
@@ -99,7 +109,8 @@ def main():
         parser.error("Use a fresh JSONL path and disposable compare-proxy-file modes")
     if args.method != "observe" and not any("-input-" in mode for mode in args.modes):
         parser.error("An override requires an input mode")
-    runner_env = dict(os.environ, PARACHUTE_DRAG_TRACE="observe" if args.method == "observe" else "override")
+    observation = args.method in ("observe", "session-start")
+    runner_env = dict(os.environ, PARACHUTE_DRAG_TRACE=args.method if observation else "override")
     command = [sys.executable, "-B", str(HERE / "run.py"), "--runs", str(args.runs), "--modes",
                *args.modes, "--output", str(output)]
     observed = set()
@@ -131,7 +142,7 @@ def main():
                     with output.with_name(detail).open("x") as debugger_log:
                         result = subprocess.run(attach, stdout=debugger_log, stderr=subprocess.STDOUT, timeout=16)
                     trace = output.with_name(detail).read_text()
-                    marker = "drag-trace " if args.method == "observe" else " ok=True"
+                    marker = "drag-trace " if observation else " ok=True"
                     failure |= result.returncode != 0 or marker not in trace or "ok=False" in trace
                     print(f"{row['mode']} #{row['trial']}: LLDB exit={result.returncode}", flush=True)
         except (KeyboardInterrupt, OSError, RuntimeError, subprocess.SubprocessError):

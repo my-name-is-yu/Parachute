@@ -73,7 +73,29 @@ SNAPSHOT_DRAG_MODES = (
     "compare-proxy-file-text-phase22-solo-selection-human",
     "compare-proxy-file-text-phase22-input-primed-selection-overlap",
 )
+PHASE25_DRAG_MODES = tuple(f"compare-proxy-file-text-phase25-input-{arm}" for arm in (
+    "solo-selection-human", "baseline-selection-overlap", "records-selection-overlap",
+    "legacy-selection-overlap", "options-selection-overlap",
+)) + ("compare-proxy-file-text-phase25-input-timing-solo-selection-human",) + tuple(
+    f"compare-proxy-file-text-phase25-input-timing-{source}-{when}-selection-overlap"
+    for source in ("local", "os") for when in ("early", "inside", "after", "late")
+) + (
+    "compare-proxy-file-text-phase25-input-timing-compose-solo-selection-human",
+    "compare-proxy-file-text-phase25-input-timing-compose-local-selection-overlap",
+    "compare-proxy-file-text-phase25-input-timing-compose-os-selection-overlap",
+)
 COMPARISON_MODES += SNAPSHOT_DRAG_MODES
+COMPARISON_MODES += PHASE25_DRAG_MODES
+PHASE25_FOLLOWUP_MODES = tuple(
+    f"compare-proxy-file-{target}-phase25-input-timing-{arm}"
+    for target, prefix in (("text", ""), ("chrome", "text-human-"))
+    for arm in (f"{prefix}compose-two-solo-selection-human",
+                f"{prefix}compose-two-local-selection-overlap", f"{prefix}compose-two-os-selection-overlap")
+) + ("compare-proxy-file-chrome-phase25-input-timing-text-human-solo-selection-human",) + tuple(
+    f"compare-proxy-file-chrome-phase25-input-timing-text-human-{source}-{when}-selection-overlap"
+    for source in ("local", "os") for when in ("early", "inside", "after", "late")
+)
+COMPARISON_MODES += PHASE25_FOLLOWUP_MODES
 COMPARISON_MODES += (
     "compare-proxy-file-text-phase22-input-separate-peer-solo",
     "compare-proxy-file-text-phase22-input-separate-peer-primed-selection-overlap",
@@ -415,13 +437,14 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
             finder_native_source = mode.startswith("compare-finder-phase23-")
             proxy_file = mode.startswith("compare-proxy-file-")
             file_destination = mode.split("-")[3] if proxy_file else None
-            use_textedit = (mode.startswith(("compare-drop-", "compare-textedit-", "compare-finder-text-")) or
+            text_human = "-timing-text-human-" in mode
+            use_textedit = (text_human or mode.startswith(("compare-drop-", "compare-textedit-", "compare-finder-text-")) or
                             file_destination == "text" or mode == "compare-finder-phase23-textedit-source")
             use_finder = mode.startswith("compare-finder-") and not (finder_native_source and use_textedit)
             if use_textedit:
                 if subprocess.run(["pgrep", "-x", "TextEdit"], capture_output=True).returncode != 1:
                     raise RuntimeError("TextEdit must be closed before the disposable inter-app probe")
-                text_gesture = mode.startswith("compare-textedit-")
+                text_gesture = text_human or mode.startswith("compare-textedit-")
                 destination = Path(profile) / ("Parachute gesture.txt" if text_gesture else "Parachute drop destination.txt")
                 contents = "前置き｜青い空に白い雲が流れる｜後書き" if text_gesture else "Parachute drop destination\n"
                 if mode.startswith("compare-textedit-scrollbar-"):
@@ -537,7 +560,7 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                         ready = None
                     else:
                         ready = {**ready, **{key: samples[-1][key] for key in ("viewportOrigin", "viewport")}}
-                if ready and mode in SNAPSHOT_DRAG_MODES:
+                if ready and mode in SNAPSHOT_DRAG_MODES + PHASE25_DRAG_MODES:
                     samples = [row for row in dom if row["kind"] == "sample"][-5:]
                     if (len(samples) < 5 or samples[-1]["browserMs"] - ready["browserMs"] < 1200 or
                             any(row["viewport"] != samples[-1]["viewport"] for row in samples)):
@@ -556,6 +579,8 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                       "generic": target is not None, "target": target}
             if use_textedit:
                 config["comparisonDropTitle"] = destination.name
+            if text_human:
+                config["humanTitle"] = destination.name
             if use_finder:
                 config.update(finderTitle=folder.name, finderFile=finder_file.name)
             if finder_native_source:
@@ -738,12 +763,13 @@ def main():
             mode.startswith("shim-") for mode in args.modes):
         parser.error("Disposable browser options are only for shim modes")
     if args.chromium_snapshot is not None and not all(
-            mode.startswith("shim-") or mode in SNAPSHOT_DRAG_MODES for mode in args.modes):
-        parser.error("Chromium snapshots are only for disposable shim and Phase 22 drag trials")
+            mode.startswith("shim-") or mode in SNAPSHOT_DRAG_MODES + PHASE25_DRAG_MODES for mode in args.modes):
+        parser.error("Chromium snapshots are only for disposable shim and snapshot-compatible drag trials")
     if set(args.modes).intersection(SNAPSHOT_DRAG_MODES) and args.target != "chromium":
         parser.error("Phase 22 drag trials require the Chromium target")
-    if args.trace_chromium_drag and (args.chromium_snapshot is None or not set(args.modes) <= set(SNAPSHOT_DRAG_MODES)):
-        parser.error("Drag tracing requires only Phase 22 drag modes in a disposable Chromium snapshot")
+    if args.trace_chromium_drag and (args.chromium_snapshot is None or
+            not set(args.modes) <= set(SNAPSHOT_DRAG_MODES + PHASE25_DRAG_MODES)):
+        parser.error("Drag tracing requires snapshot-compatible drag modes in a disposable Chromium snapshot")
     if args.source_state is not None and not all(mode in ("sky", "sky-dual", "sky-hover-dual") for mode in args.modes):
         parser.error("--source-state requires SkyLight control modes")
     fixture_modes = {"shim-click-hit", "shim-hover-hit", "shim-click", "shim-hover", "shim-click-post", "shim-hover-post"}
@@ -795,7 +821,7 @@ def main():
                      ("-dynamiclib", "-install_name", "@loader_path/drag-button.dylib", "-F", private))
         probe_flags.extend(("-DPARACHUTE_DRAG_INPUT", str(drag_button)))
     build_binary(HERE / "Probe.mm", WORK / "probe", probe_frameworks, probe_flags)
-    if os.environ.get("PARACHUTE_DRAG_TRACE") in ("observe", "override"):
+    if os.environ.get("PARACHUTE_DRAG_TRACE") in ("observe", "override", "session-start"):
         subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements",
                         str(HERE / "OwnedDebug.entitlements"), str(WORK / "probe")], check=True)
     build_binary(HERE.parent / "concurrent-window-control" / "VirtualDisplay.mm", WORK / "display", ["AppKit"])

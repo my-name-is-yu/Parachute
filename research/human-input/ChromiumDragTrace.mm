@@ -63,10 +63,25 @@ static bool Tagged(NSEvent *event) {
 static thread_local bool tracingMouseDown;
 
 static void KeyTrace(const char *name, NSWindow *window) {
+    NSEvent *event = NSApp.currentEvent;
     fprintf(stderr,"drag-key pid=%d t=%.9f method=%s window=%ld isKey=%d appActive=%d appKey=%ld current=%lu\n",
         getpid(),NSProcessInfo.processInfo.systemUptime,name,(long)window.windowNumber,
         window.isKeyWindow,NSApp.isActive,
-        (long)NSApp.keyWindow.windowNumber,(unsigned long)NSApp.currentEvent.type);
+        (long)NSApp.keyWindow.windowNumber,(unsigned long)event.type);
+    if (strcmp(name,"resignKeyWindow") || event.type != 21) return;
+    CGEventRef cg = event.CGEvent;
+    fprintf(stderr,"drag-key-event pid=%d t=%.9f event=%.9f nsType=%lu cgType=%u flags=%llx source=%lld target=%lld\n",
+        getpid(),NSProcessInfo.processInfo.systemUptime,event.timestamp,(unsigned long)event.type,
+        cg ? CGEventGetType(cg) : UINT32_MAX,(unsigned long long)(cg ? CGEventGetFlags(cg) : 0),
+        cg ? CGEventGetIntegerValueField(cg,kCGEventSourceUnixProcessID) : -1,
+        cg ? CGEventGetIntegerValueField(cg,kCGEventTargetUnixProcessID) : -1);
+    @try { fprintf(stderr,"drag-key-subtype subtype=%d\n",event.subtype); }
+    @catch (NSException *) { fprintf(stderr,"drag-key-subtype unavailable\n"); }
+    @try { fprintf(stderr,"drag-key-data data1=%ld data2=%ld\n",(long)event.data1,(long)event.data2); }
+    @catch (NSException *) { fprintf(stderr,"drag-key-data unavailable\n"); }
+    for (NSString *frame in [NSThread.callStackSymbols subarrayWithRange:NSMakeRange(0,
+            MIN(NSThread.callStackReturnAddresses.count,14))])
+        fprintf(stderr,"drag-key-stack %s\n",frame.UTF8String);
 }
 
 static void Trace(id self, Class cls, SEL selector, NSEvent *event, const char *stage) {

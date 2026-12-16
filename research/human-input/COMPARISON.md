@@ -595,6 +595,84 @@ The final matrix used established-session scheduling. Earlier exploratory runs u
     python3 -B run.py --runs 3 --chromium-snapshot 1774315 --trace-chromium-drag --modes compare-proxy-file-text-phase22-solo-selection-human compare-proxy-file-text-phase22-input-primed-selection-overlap --output .work/phase24-repro/key.jsonl
     python3 -B run.py --runs 3 --modes compare-proxy-file-text-phase24-input-solo-selection-human compare-proxy-file-text-phase24-input-nonactivating-selection-overlap compare-proxy-file-text-phase24-input-level-selection-overlap compare-proxy-file-text-phase24-input-no-animation-selection-overlap compare-proxy-file-text-phase24-input-formation-selection-overlap compare-proxy-file-text-phase24-input-reassert-selection-overlap compare-proxy-file-text-phase24-background-input-selection-overlap compare-proxy-file-text-phase24-nonkey-input-selection-overlap --output .work/phase24-repro/stock.jsonl
 
+## Phase 25: ordinary proxy gestures versus OS drag startup
+
+The same owned source view and stock Chrome fixture were used throughout. The local arm delivered press, ten moves, and release directly to the view's mouse handlers; it did not start an OS drag, write a drag pasteboard, or warp the cursor. The OS arm used the same view to start an AppKit drag with an exact path read back from TextEdit. A's offsets are measured from local press or return from OS session creation, not from an inferred WindowServer event.
+
+| B operation / A down offset | A exact selection on release | A matched DOM phases (of 11) | B exact insertion | A / B next click |
+|---|---:|---|---:|---:|
+| A alone | 3/3 | 11 / 11 / 11 | — | 3/3 / — |
+| Local, −99 to −98 ms | 3/3 | 11 / 11 / 11 | — | 3/3 / 3/3 |
+| Local, +36 to +37 ms | 3/3 | 10 / 11 / 11 | — | 3/3 / 3/3 |
+| Local, +71 to +72 ms | 3/3 | 11 / 11 / 11 | — | 3/3 / 3/3 |
+| Local, +204 to +207 ms | 3/3 | 11 / 11 / 11 | — | 3/3 / 3/3 |
+| OS, −101 to −98 ms | 3/3 | 9 / 11 / 11 | 3/3 | 3/3 / 3/3 |
+| OS, +35 ms | 1/3 | 11 / 0 / 0 | 3/3 | 3/3 / 3/3 |
+| OS, +70 ms | 0/3 | 0 / 0 / 0 | 3/3 | 3/3 / 3/3 |
+| OS, +205 ms | 0/3 | 0 / 0 / 0 | 3/3 | 3/3 / 3/3 |
+
+All 27 timing trials restored normally. Both initial down and release matched in 12/12 local overlaps. The solo focus offsets at the eleven matched events were `0,4,5,6,8,9,10,11,13,14,15`; 11/12 local trials matched the whole sequence. The remaining run missed phase 6 and phase 7 read offset 10 instead of 11; release still reached offset 15. The local handler delivered all ten moves and cleared its local hold at release, 12/12. At B's release the four global queries (AppKit, SkyLight combined, CG combined, HID) agreed: in 9/12 trials they still showed A down, in the three A-first trials A was already up. No in-gesture DOM `mouseout` was observed. Cursor samples were taken while the human gesture intentionally moved the pointer: max sampled error against A's last posted point was 0 pt solo, 77 pt local, 78 pt OS; these are delivery/readback differences, not measured warps to B.
+
+The Chromium snapshot agreed on exact selection in all 12 local trials and all three OS early trials. OS inside was 2/3; after and late were 0/3 each, including one replacement for a TextEdit setup failure. The snapshot local arm did miss some intermediate events and one next click, so exact endpoints are not evidence of identical trajectories.
+
+### Japanese IME continuity
+
+The first timing run did not establish Japanese composition. In a separate follow-up, selecting Kotoeri succeeded and the first post-gesture JP commit was exactly あ in 3/3 each for solo, local-late and OS-late. This tests recovery, not continuity.
+
+The marked-text arm starts B after the first Japanese keystroke and posts the second keystroke and Return without re-clicking A. Solo and local B retained the same composition and ended with exactly あい in 3/3 each. With local B the update to あい arrived **245–502 ms** after B's down and the composition ended **443–504 ms** after it, before all three B releases (**1,444–1,450 ms**). Marked start/update and input events were trusted; this fixture reported the final compositionend as untrusted in all arms. OS B also retained the marked string and eventually committed あい (3/3, exact AI insertion 3/3), but the second update arrived **1,501–1,515 ms** after session creation, after the posted B release in all three trials (**1,435–1,438 ms**). This is not a pass for live IME responsiveness during an OS drag. Trial timing is from recorded fixture receipt, not a direct OS delivery trace.
+
+In the two-stroke control, A kept あ marked while B completed two local strokes or two OS drag sessions. About 0.6 s after the second release, A sent I and then an explicit Return; A then sent U and another Return. The same keyboard schedule ran in the solo control. All nine trials reported the same marked updates (あ → あい, then う), no premature composition end, and exact committed values あい then あいう. First compositionend was **7.0–14.3 ms** after Return solo, **7.8–8.4 ms** with local B, and **11.5–16.3 ms** with OS B. In this control the acts of confirmation were A's, not B's; it does not retroactively attribute the later commits in team ②'s b30bab1 adaptive continuous-typing workload. Its report likewise found no commit before the second release, but the workloads and input schedules differ.
+
+In the single-stroke OS IME test, the second update arrived **20–32 ms after the source's drag-ended callback** (not just after the release post).
+
+### Rekeying is a diagnostic, not prevention
+
+| Stock Chrome / TextEdit | A exact selection | A matched phases (of 11) | Exact AI insertion | A / B next click |
+|---|---:|---|---:|---:|
+| Human alone | 3/3 | 11 / 11 / 11 | — | 3/3 / — |
+| OS drag, no re-key | 0/3 | 0 / 0 / 0 | 3/3 | 3/3 / 3/3 |
+| Window-only SLPS records, types 1 then 2 | 3/3 | 11 / 11 / 11 | 3/3 | 3/3 / 3/3 |
+| Legacy `SetFrontProcess` wrapper | 0/3 | 0 / 0 / 0 | 3/3 | 3/3 / 3/3 |
+| Delayed `_SLPSSetFrontProcessWithOptions` | 0/3 | 0 / 0 / 0 | 3/3 | 3/3 / 3/3 |
+
+The 0xf8-byte window-only pair used the layout already exercised in [Drive.m](../ai-workspace/Drive.m). The nominal request delay was 60 ms after session creation; stock records completed and were logged at 84 ms in all three trials. Sampled frontmost PID, layer-zero window order, and cursor coordinates did not change across the record request and the later sample. The record arm had 0 pt sampled human-request cursor error and no in-gesture mouseout. These are readbacks, not a visual check or proof of uninterrupted focus. Neither a verified direct `SLSSetKeyWindow`-style setter nor a call to the private legacy SLPS symbol was used; the legacy arm calls the Carbon wrapper.
+
+In the snapshot, the first human down read `_isKeyWindow=true` and reached the renderer in all three valid record trials; exact selection, AI insertion and both next clicks were also 3/3. One setup failure each for records, legacy and options was replaced serially and is excluded. The traced window really resigned and only became key again **91–97 ms later** in the records arm. No suppression of the original loss was demonstrated.
+
+### What raw event type 21 does
+
+In the snapshot, resign delivered through `-[NSApplication(NSEventRouting) sendEvent:]` → `-[NSApplication _handleKeyFocusNotification:withEvent:]` → `-[NSWindow _resignKeyFocus]` → Chromium's window override and AppKit's `resignKeyWindow`. The NSEvent and CGEvent types were both 21, subtype 16384 (0x4000), flags 0, data1 0, data2 variable, source PID field 0 and target PID field the Chromium browser. In the timing trials the recorded event timestamps were 14–90 ms after session creation and before the first forged point; dispatch could occur later. The fields and stack identify the AppKit key-focus path, not the process or call that asked the server to change focus. The local gesture did not produce this resignation.
+
+Separate owned-source LLDB traces (3/3) observed `CoreDragStartDraggingAsync`, drag-image creation through `SLSNewWindow`, its level/tags, `SLSSetConnectionProperty` in the tracking path, and `SLSOrderWindow`. The legacy drag-image window was created later through its timer path. No focus setter was hit in the traced drag stacks. These breakpoints perturb timing and the traces were not simultaneous with the Chromium trace; none of the observed calls was independently suppressed or identified as the sender.
+
+To reproduce, use the `PHASE25_DRAG_MODES` groups from `run.py` with `--runs 3` and run matrices serially. Use `--chromium-snapshot 1774315 --trace-chromium-drag` for key-state traces, and `drag_lldb.py --method session-start` with the baseline overlap mode for the owned source trace. Raw logs and separately recorded setup retries are in `.work/phase25/`.
+
+### Stock TextEdit as A
+
+Here A is TextEdit and B's OS destination is the disposable Chrome file-drop fixture. TextEdit was not instrumented: the first-down column is a caret change to the expected offset at the scheduled AX read, not a hook in AppKit. The release column is the exact Japanese selection. B's success is an exact trusted Chrome drop, not just a source callback.
+
+| B operation / scheduled A down | A initial caret | A exact selection | A next click | A exact post-gesture あ | B exact drop |
+|---|---:|---:|---:|---:|---:|
+| A alone | 3/3 | 3/3 | 3/3 | 2/3 | — |
+| Local, −100 ms | 3/3 | 3/3 | 3/3 | 2/3 | — |
+| Local, +30 ms | 3/3 | 3/3 | 3/3 | 2/3 | — |
+| Local, +65 ms | 3/3 | 3/3 | 3/3 | 2/3 | — |
+| Local, +200 ms | 2/3 | 3/3 | 3/3 | 2/3 | — |
+| OS, −100 ms | 3/3 | 3/3 | 0/3 dispatched | not attempted | 3/3 |
+| OS, +30 ms | 2/3 | 2/3 | 0/3 dispatched | not attempted | 3/3 |
+| OS, +65 ms | 0/3 | 0/3 | 0/3 dispatched | not attempted | 2/3 |
+| OS, +200 ms | 0/3 | 0/3 | 0/3 dispatched | not attempted | 3/3 |
+
+All 27 restored normally. One local late initial sample still had the original caret, despite eventual exact selection. The A down reached TextEdit's PID tap even in all seven OS trials with unchanged selection; the tap does not say which code subsequently handled it. Observed A-down offsets for OS were −106 to −104, +34 to +35, +67 to +71 and +205 ms. The OS trials that achieved the exact selection could still deviate from the solo intermediate AX ranges. B's next owned-view click succeeded in 24/24 overlaps. In the failed post-gesture composition trials, even the solo control could insert literal `a` and a newline despite reporting Japanese selected. Do not attribute that failure to B. The OS arm's next click and IME were skipped by the harness's foreground guard; failure to dispatch is not dropped input. No reactivation was attempted during those trials.
+
+In the TextEdit two-stroke IME comparison, the exact final AX suffix あいう appeared in **1/3 solo** and **2/3 local** trials. The other trials typed literal characters despite the input source selection. AX text can contain marked text; it does not identify a commit boundary. In **3/3 OS** trials both Chrome drops were exact and the harness did not send I, Return or U because A was no longer frontmost; TextEdit retained the AX suffix あ once and literal `a` twice. These are not three valid TextEdit composition/commit trials or proof of premature commit.
+
+### Integration boundary and repeatable procedure
+
+- **Ordinary press/move/release:** Keep A's native focus and hardware-cursor path; deliver B's down, each move and its up to the owned view only. Maintain B's hold locally, never as a global button, and do not ask AppKit to start a drag session. B need not wait for A to release or finish composing. Chrome's initial press and local marked-text test met the target in these sampled cells. The missing intermediate Chrome event, ambiguous first AX sample in TextEdit, and unreliable TextEdit IME setup prevent a claim of unconditional equivalence.
+- **OS inter-app DnD:** The no-warp source driver preserves a B logical button, but creating the OS session can still cause A's private key loss before B motion. In both stock apps the late initial action failed despite many exact B drops. Do not put ordinary B actions onto this path. Keep OS DnD an explicit separate operation; deferral serializes the OS work, and delayed re-key restores state after loss. Neither is a solution for a human who may press at any instant. The exact sender and continuous OS DnD avoidance remain open.
+- **Reproduce the extensions:** Run `python3 -B run.py --runs 3 --modes <modes> --output <fresh.jsonl>` serially from this directory. Use `PHASE25_FOLLOWUP_MODES` in `run.py`: `compose-two` with A in Chrome (`two-chrome.jsonl`) or TextEdit (`two-text.jsonl`), and the nine `text-human` non-compose cells (`timing-text.jsonl`). Raw outputs are in `.work/phase25/`; compare `phase25-ime-key` against fixture `ime` receipt and B release, and `phase25-text-human` against the TextEdit solo caret/range and text.
+
 ## Still open
 
 - Finder's in-app drag events, TextEdit's incoming-drop callbacks, TextEdit hover, selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. Native thumb tests and Chrome's explicit DOM pointer capture are distinct tests, not proof of arbitrary OS capture.
