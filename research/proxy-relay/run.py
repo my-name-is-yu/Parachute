@@ -94,7 +94,9 @@ def run(out, chrome, series, variant, route, operation, draft_only, video_target
         if not any(r.get("occluded") for r in lab.rows(out / "place-behind.log")):
             raise RuntimeError("B is not fully occluded by A")
     host_args = ("generic", str(target), f"--reuse-display={workspace}", "--intent-trace", "--video-freshness",
-                 *(("--extra", "--edit-intents") if workflow else ())) if workspace else ("host", policy, chrome, str(target), mode)
+                 *(("--extra", "--edit-intents") if workflow else ()),
+                 *(("--tap-redelivery",) if route.startswith("intercept-") else ())) if workspace else (
+                     "host", policy, chrome, str(target), mode)
     with ExitStack() as stack:
         host = stack.enter_context(lab.child(out / "host.log", BIN, *host_args))
         ready = lab.wait_for(out / "host.log", lambda row: row["kind"] == "lab-ready")

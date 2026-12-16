@@ -1,4 +1,5 @@
 #include <signal.h>
+#include <libproc.h>
 
 #define main checkpointMain
 #include "../proxy-window/Proxy.m"
@@ -114,6 +115,7 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
 @property(nonatomic) BOOL yieldBefore;
 @property(nonatomic) BOOL held;
 @property(nonatomic) BOOL keyDiagnostics;
+@property(nonatomic) BOOL tapRedelivery;
 @property(nonatomic, strong) CursorRestore *cursorRestore;
 @end
 
@@ -184,7 +186,15 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
     NSPoint screen = NSMakePoint(point.x, top - point.y);
     NSPoint local = [window convertPointFromScreen:screen];
     Surface *surface = (Surface *)window.contentView;
-    if (hypot(cursor.x - screen.x, cursor.y - screen.y) < 2 ||
+    BOOL replay = NO;
+    if (_tapRedelivery && CGEventGetIntegerValueField(raw, kCGEventSourceUserData) == 0x50415249) {
+        char path[PROC_PIDPATHINFO_MAXSIZE];
+        NSString *expected = [NSBundle.mainBundle.bundlePath.stringByDeletingLastPathComponent
+            stringByAppendingPathComponent:@"discover"];
+        replay = proc_pidpath((pid_t)sender, path, sizeof(path)) > 0 &&
+            [expected isEqual:[NSString stringWithUTF8String:path]];
+    }
+    if ((!replay && hypot(cursor.x - screen.x, cursor.y - screen.y) < 2) ||
         !NSPointInRect([surface convertPoint:local fromView:nil], surface.bounds)) {
         _held = NO;
         [super sendEvent:event];
@@ -430,8 +440,15 @@ int main(int argc, const char **argv) {
             return 2;
         }
         NSArray *flags = genericLaunch ? [args subarrayWithRange:NSMakeRange(3, args.count - 3)] : @[];
+        NSString *pairingFile = nil;
         CGDirectDisplayID reuseDisplay = 0;
         for (NSString *flag in flags) {
+            if ([flag hasPrefix:@"--cdp-pairing="]) {
+                if (pairingFile) return 2;
+                pairingFile = [flag substringFromIndex:@"--cdp-pairing=".length];
+                if (!pairingFile.isAbsolutePath) return 2;
+                continue;
+            }
             if ([flag hasPrefix:@"--reuse-display="]) {
                 NSString *arg = [flag substringFromIndex:@"--reuse-display=".length];
                 long long value = arg.longLongValue;
@@ -443,8 +460,12 @@ int main(int argc, const char **argv) {
             if (![@[@"--physical", @"--read-only", @"--extra", @"--native-input", @"--hit-only", @"--chrome-gestures", @"--selection-drag",
                     @"--chrome-ax-manual", @"--chrome-ax-enhanced", @"--chrome-zero-height-scroll",
                     @"--key-diagnostics", @"--video-freshness", @"--restore-cursor", @"--ax-text-proxy",
-                    @"--intent-trace", @"--edit-intents"] containsObject:flag]) return 2;
+                    @"--intent-trace", @"--edit-intents", @"--chrome-cdp", @"--tap-redelivery"] containsObject:flag]) return 2;
         }
+        BOOL chromeCDP = [flags containsObject:@"--chrome-cdp"];
+        if (chromeCDP != (pairingFile != nil) || (chromeCDP && [flags containsObject:@"--ax-text-proxy"])) return 2;
+        CDPRelay *cdp = chromeCDP ? [[CDPRelay alloc] initWithPairing:pairingFile] : nil;
+        if (chromeCDP && !cdp) return 2;
         if (reuseDisplay && [flags containsObject:@"--physical"]) return 2;
         if ([flags containsObject:@"--chrome-ax-manual"] && [flags containsObject:@"--chrome-ax-enhanced"]) return 2;
         NSString *kind = genericLaunch ? @"generic" : standalone ? @"pixels-bridge" : args[5];
@@ -461,6 +482,7 @@ int main(int argc, const char **argv) {
         app.human = human;
         app.yieldBack = [policy isEqual:@"yield"];
         app.yieldBefore = [policy isEqual:@"pre-yield"];
+        app.tapRedelivery = [flags containsObject:@"--tap-redelivery"];
         BOOL axTextProxy = [flags containsObject:@"--ax-text-proxy"] || [kind isEqual:@"pixels-generic-ax-text-proxy"];
         if (axTextProxy && !generic) return 2;
         app.keyDiagnostics = axTextProxy || [flags containsObject:@"--key-diagnostics"] || [kind isEqual:@"generic-key-diagnostics"];
@@ -491,6 +513,12 @@ int main(int argc, const char **argv) {
                 [kind hasPrefix:@"pixels-"] ? VideoSurface.class : Surface.class;
             NSMutableSet *options = [NSMutableSet setWithArray:@[
                 @"--video", @"--test-input", @"--first-mouse", @"--interactive", @"--metrics"]];
+            if (cdp) {
+                pid_t pid = [Window(origin)[@"kCGWindowOwnerPID"] intValue];
+                if (![[NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier
+                    isEqual:@"com.google.Chrome"]) return 2;
+                [options removeObject:@"--video"];
+            }
             if (virtual) [options addObject:@"--virtual-panel"];
             if ([flags containsObject:@"--video-freshness"] || [kind isEqual:@"generic-video-freshness"])
                 [options addObject:@"--video-freshness"];
@@ -502,6 +530,13 @@ int main(int argc, const char **argv) {
                 surface.extra = [flags containsObject:@"--extra"] || [kind containsString:@"extra"] ||
                     [kind isEqual:@"generic-key-diagnostics"];
                 surface.readOnly = [flags containsObject:@"--read-only"];
+                if (cdp) {
+                    surface.cdp = cdp;
+                    surface.executor = cdp;
+                    __weak GenericSurface *weakSurface = surface;
+                    cdp.frameChanged = ^{ [weakSurface setNeedsDisplay:YES]; };
+                    [cdp startWithBounds:Bounds(Ref(surface.mirror.origin))];
+                }
                 surface.hitOnly = [flags containsObject:@"--hit-only"];
                 surface.selectionDrag = [flags containsObject:@"--selection-drag"];
                 surface.axTextProxy = axTextProxy;

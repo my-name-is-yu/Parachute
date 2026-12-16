@@ -8,6 +8,7 @@ typedef NS_ENUM(NSUInteger, RelayIntentKind) {
 @property(nonatomic) NSPoint targetPoint;
 @property(nonatomic, copy) NSArray<NSValue *> *dragPath;
 @property(nonatomic) CGFloat scrollDelta;
+@property(nonatomic) CGFloat scrollDeltaX;
 @property(nonatomic) NSEventModifierFlags modifiers;
 @property(nonatomic) unsigned short keyCode;
 @property(nonatomic) NSInteger clickCount;

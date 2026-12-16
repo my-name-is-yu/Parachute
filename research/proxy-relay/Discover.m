@@ -152,6 +152,7 @@ static NSNumber *DockLists(NSString *name) {
 }
 
 static int64_t const InterceptTag = 0x50415249;
+typedef struct { pid_t pid; CGWindowID window; } TapTarget;
 
 static CGEventTapLocation TapLocation(NSString *route) {
     return [route hasSuffix:@"hid"] ? kCGHIDEventTap : kCGSessionEventTap;
@@ -165,13 +166,19 @@ static CGEventRef InterceptInput(CGEventTapProxy proxy, CGEventType type, CGEven
     int64_t sender = CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID);
     if (sender != getpid() || CGEventGetIntegerValueField(event, kCGEventSourceUserData) != InterceptTag)
         return event;
-    CGEventRef copy = CGEventCreateCopy(event);
-    if (!copy) return NULL;
-    CGEventSetIntegerValueField(copy, kCGEventSourceUserData, 0);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        CGEventPostToPid((pid_t)(intptr_t)context, copy);
-        CFRelease(copy);
-    });
+    TapTarget target = *(TapTarget *)context;
+    if (type != kCGEventMouseMoved) {
+        CGEventRef copy = CGEventCreateCopy(event);
+        if (!copy) return NULL;
+        if (type == kCGEventLeftMouseDown || type == kCGEventLeftMouseUp) {
+            CGEventSetIntegerValueField(copy, kCGMouseEventWindowUnderMousePointer, target.window);
+            CGEventSetIntegerValueField(copy, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, target.window);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CGEventPostToPid(target.pid, copy);
+            CFRelease(copy);
+        });
+    }
     Output(@{@"stage": @"intercepted", @"type": @(type), @"sender": @(sender),
              @"t": @(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))});
     return NULL;
@@ -244,6 +251,17 @@ static void PixelStep(SCContentFilter *filter, SCStreamConfiguration *config, CG
         if (FrontPID() != front) { Output(@{@"stage": @"front changed"}); exit(8); }
         uint64_t mouseUp = 0;
         BOOL restore = [route hasPrefix:@"session-restore"];
+        if ([route hasPrefix:@"intercept-"]) {
+            CGEventRef moved = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, point, kCGMouseButtonLeft);
+            if (!moved) exit(8);
+            PixelPost(route, pid, moved);
+            CFRelease(moved);
+            usleep(35000);
+            CGEventRef observed = CGEventCreate(NULL);
+            CGPoint cursor = observed ? CGEventGetLocation(observed) : CGPointZero;
+            if (observed) CFRelease(observed);
+            Output(@{@"stage": @"after-intercept-move", @"step": @(stage), @"x": @(cursor.x), @"y": @(cursor.y)});
+        }
         CGEventRef before = restore ? CGEventCreate(NULL) : NULL;
         BOOL canRestore = before != NULL;
         CGPoint initial = before ? CGEventGetLocation(before) : CGPointZero;
@@ -325,9 +343,11 @@ int main(int argc, const char **argv) {
         if (intercept) {
             if (![appName isEqual:@"Parachute Relay Research"] || ![windowName isEqual:@"Parachute Video Proxy"]) return 2;
             CGEventMask mask = CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventLeftMouseUp) |
-                CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
+                CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) | CGEventMaskBit(kCGEventMouseMoved);
+            static TapTarget target;
+            target = (TapTarget){pid, wid};
             CFMachPortRef tap = CGEventTapCreate(TapLocation(route), kCGHeadInsertEventTap, kCGEventTapOptionDefault,
-                                                mask, InterceptInput, (void *)(intptr_t)pid);
+                                                mask, InterceptInput, &target);
             Output(@{@"stage": @"intercept-ready", @"enabled": @(tap && CGEventTapIsEnabled(tap)), @"scope": route});
             if (!tap || !CGEventTapIsEnabled(tap)) return 9;
             CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(NULL, tap, 0);

@@ -1,3 +1,5 @@
+importScripts("relay.js");
+
 chrome.runtime.onMessage.addListener((message, sender) => {
   if (message !== "run-fixture" || !sender.tab || sender.frameId !== 0 || !sender.url) return;
   const url = new URL(sender.url);

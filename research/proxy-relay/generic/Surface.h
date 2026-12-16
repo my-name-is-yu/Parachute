@@ -1,4 +1,5 @@
 #import "Intent.h"
+#import "CDP.h"
 
 @implementation RelayIntent
 @end
@@ -214,6 +215,7 @@ static BOOL TextIndex(id item, NSPoint point, CFIndex *index) {
 @property(nonatomic, weak) Node *axTextFocus;
 @property(nonatomic) NSTimeInterval axTextChecked;
 @property(nonatomic, strong) id<RelayExecutor> executor;
+@property(nonatomic, strong) CDPRelay *cdp;
 @property(nonatomic) BOOL traceIntents;
 @property(nonatomic) BOOL editIntents;
 @property(nonatomic, copy) NSString *relayClipboard;
@@ -389,10 +391,18 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
     RelayIntent *intent = [RelayIntent new];
     intent.kind = kind;
     intent.proxyPoint = point;
-    intent.targetPoint = SourcePoint(self, point);
+    intent.targetPoint = self.cdp ? [self cdpPoint:point] : SourcePoint(self, point);
+    if (self.cdp && kind == RelayPointerDown) intent.clickCount = event.clickCount;
     intent.modifiers = event.modifierFlags;
     intent.timestamp = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     return intent;
+}
+- (NSPoint)cdpPoint:(NSPoint)point {
+    return NSMakePoint(point.x / NSWidth(self.bounds), 1 - point.y / NSHeight(self.bounds));
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    if (!self.cdp.frame) [super drawRect:dirtyRect];
+    else [self.cdp.frame drawInRect:self.bounds fromRect:NSZeroRect operation:NSCompositingOperationCopy fraction:1];
 }
 - (BOOL)executeTextWrite:(RelayIntent *)intent {
     for (TextProxyNode *target in self.axTextNodes) {
@@ -451,13 +461,23 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
     return self;
 }
 - (BOOL)ready {
-    return !self.readOnly && self.window.isVisible && !self.window.isKeyWindow &&
-        !NSApp.isActive && NSEqualSizes(self.sourceSize, Bounds(Ref(self.mirror.origin)).size);
+    if (self.readOnly || !self.window.isVisible || self.window.isKeyWindow ||
+        NSApp.isActive || !NSEqualSizes(self.sourceSize, Bounds(Ref(self.mirror.origin)).size)) return NO;
+    if (self.cdp && Front() == self.mirror.pid) {
+        id focused = Read(Ref(self.mirror.app), @"AXFocusedWindow");
+        return focused && ![focused isEqual:self.mirror.origin];
+    }
+    return YES;
 }
 - (void)mouseDown:(NSEvent *)event {
     [self receipt:event];
     NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
     self.dragPoints = [NSMutableArray arrayWithObject:[NSValue valueWithPoint:local]];
+    if (self.cdp) {
+        if (![self ready]) return;
+        self.dragStart = local;
+        self.dragged = NO;
+    }
     [self dispatchIntent:[self eventIntent:event kind:RelayPointerDown point:local]];
 }
 - (void)executePointerDown:(RelayIntent *)intent {
@@ -472,7 +492,7 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
     [self receipt:event];
     if (self.dragPoints.count < 128)
         [self.dragPoints addObject:[NSValue valueWithPoint:[self convertPoint:event.locationInWindow fromView:nil]]];
-    if (!self.dragged && self.chromeGestures && !self.hitOnly && [self ready] &&
+    if (!self.cdp && !self.dragged && self.chromeGestures && !self.hitOnly && [self ready] &&
         NSPointInRect(self.dragStart, self.bounds))
         self.rangePath = RangePath(self.mirror, SourcePoint(self, self.dragStart));
     self.dragged = YES;
@@ -483,7 +503,12 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
     RelayIntent *intent = [self eventIntent:event kind:self.dragged ? RelayDrag : RelayClick point:local];
     intent.clickCount = event.clickCount;
     [self.dragPoints addObject:[NSValue valueWithPoint:local]];
-    intent.dragPath = self.dragPoints;
+    if (self.cdp) {
+        if (![self ready]) return;
+        NSMutableArray *points = [NSMutableArray array];
+        for (NSValue *value in self.dragPoints) [points addObject:[NSValue valueWithPoint:[self cdpPoint:value.pointValue]]];
+        intent.dragPath = points;
+    } else intent.dragPath = self.dragPoints;
     self.dragPoints = nil;
     [self dispatchIntent:intent];
 }
@@ -565,7 +590,7 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
     Unsupported(@"click", released);
 }
 - (void)relayScroll:(NSEvent *)event delta:(CGFloat)delta {
-    if ((!self.extra && !self.chromeGestures) || !delta || ![self ready]) return;
+    if ((!self.cdp && ((!self.extra && !self.chromeGestures) || !delta)) || ![self ready]) return;
     [self receipt:event];
     NSPoint inWindow = event.locationInWindow;
     if (event.window != self.window) {
@@ -576,6 +601,10 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
     NSPoint local = [self convertPoint:inWindow fromView:nil];
     RelayIntent *intent = [self eventIntent:event kind:RelayScroll point:local];
     intent.scrollDelta = delta;
+    if (self.cdp) {
+        intent.scrollDelta = -event.scrollingDeltaY;
+        intent.scrollDeltaX = -event.scrollingDeltaX;
+    }
     [self dispatchIntent:intent];
 }
 - (void)executeScroll:(RelayIntent *)intent {
@@ -617,7 +646,7 @@ static NSRect EditableTextFrame(Mirror *mirror, id item) {
     Unsupported(@"scroll", path);
 }
 - (BOOL)relayKey:(NSEvent *)event sender:(int64_t)sender {
-    if (![self ready] || !self.textTarget || self.sender != sender || sender <= 1) return NO;
+    if (![self ready] || (!self.cdp && !self.textTarget) || self.sender != sender || sender <= 1) return NO;
     [self receipt:event];
     RelayIntent *intent = [self eventIntent:event kind:event.type == NSEventTypeKeyUp ? RelayKeyUp : RelayKeyDown
                                       point:self.dragStart];
