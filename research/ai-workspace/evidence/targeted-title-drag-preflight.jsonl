@@ -1,0 +1,4 @@
+{"kind":"preflight","macOS":"26.6.2","build":"25G83","chrome":"159.0.8154.107","physicalCapture":{"width":20,"height":20}}
+{"kind":"setup-failure","phase":"initial-geometry","timeoutSeconds":10,"error":"WindowStrip geometry timed out before returning display bounds","usable":{"virtual":0,"physical":0,"outside":0,"clamp-bottom":0,"clamp-side":0},"dispatched":0}
+{"kind":"setup-failure","phase":"standalone-geometry-control","watchdogSeconds":14,"elapsedSeconds":14.03,"output":null}
+{"kind":"cleanup","status":0,"current":"com.apple.keylayout.ABC","palette":false,"parent":false}
