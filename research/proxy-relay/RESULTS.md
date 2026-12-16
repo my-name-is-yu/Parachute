@@ -247,8 +247,33 @@ Next experiment: replace the Chrome branch's terminal capture with verified brow
 
 | Route | VM result | A interference |
 |---|---|---|
-| Chrome extension → `--chrome-cdp` proxy | Generic bundle built; authenticated bridge smoke test verified target lookup, one-shot intent dequeue and frame generation. The live catalog probe did not reach fixture readiness in the manual setup window. No integrated DOM-to-external-pixels result, including travel and the shortcut/dialog workflow. | Not measured on the integrated path. |
+| Chrome extension → `--chrome-cdp` proxy | With B fully covered, catalog, travel, and controls each produced 3/3 ordered DOM → CDP image → matching proxy frame → external expected-state screenshot sequences. | A stayed frontmost and focused, with no sampled cursor movement. Catalog, controls, and one travel run kept marked `か` until deliberate Return. A later travel run did not establish composition. |
 | Tagged HID and session → `--tap-redelivery` | Each route caught 13 tagged events, completed 3/3 catalog DOM changes, and the external screenshot sender recognized states 0–3. Reposted clicks previously reached the app without reaching the view; setting target window fields and allowing the validated research sender through the cursor-distance guard restored delivery. | Both cursors moved about 579 points by the sample 35 ms after the swallowed move. No sampled focus/order change, A blur, or leaked fixture key. Marked IME was not established in either successful arm. |
 | Existing AX PID path | Flag-off catalog and travel controls each completed 3/3; AX-text external writes also exercised in three trials. | Travel and AX-text tests kept confirmed marked text; no sampled focus/cursor/order change. Catalog did not establish marked text. |
 
-Current [Chromium source](https://github.com/chromium/chromium/blob/main/content/browser/devtools/devtools_http_handler.cc) accepts approval-mode WebSocket connections at `/devtools/browser` without the GUID, and the [server setup](https://github.com/chromium/chromium/blob/main/chrome/browser/devtools/remote_debugging_server.cc) supplies the user-data directory for writing `DevToolsActivePort`. This is source evidence, not a successful connection on Chrome 159. The profile checked without the toggle enabled had no file. The prior toggle run observed port 9222 and HTTP 404, not the approval flow or the file while enabled. Infobar visibility, location, layout, and focus effects are unmeasured.
+Chrome for Testing 159.0.8154.107, VM only. The runner installs a disposable copy of the extension and pairs the exact active HTTP fixture tab to the authenticated bridge. This bypasses the incomplete manual setup without enabling file URL access. The live test did not isolate which manual prerequisite caused the old readiness failure. An early attached run still failed to show the changed marker; the periodic `Page.captureScreenshot` fallback supplied the first verified fresh frame for most actions in the successful runs. CDP **bypassed** the stale-video case in these tests; screencast alone and WindowServer capture were not fixed.
+
+| Scenario | Evidence directory under `.work/` | DOM to external screenshot, three actions |
+|---|---|---|
+| Catalog | `cdp-final-covered-catalog` | 543, 357, 432 ms |
+| Travel (marked IME) | `cdp-post-fallback-travel` | 240, 564, 353 ms |
+| Shortcuts / selection / select / radio / alert / confirm | `cdp-controls-typeahead` | 513, 407, 269 ms |
+
+See `stages.json`, `page.jsonl`, `bridge.log`, `relay.log`, and `sender.log` in each directory. `cdp-controls-typeahead/proxy-{before,after}.png` shows the initial field and final Complete state. The controls fixture uses Cmd+A/C/V/Z and checks selection, pasted text and undo before advancing. Native macOS select popup navigation did not advance the test; focusing the select and typing a character through CDP verified native select type-ahead instead. The final radio action passed through JS alert and confirm before completion. The Chrome dialog windows appeared in the window-list samples below A, changing that list without changing A/B's relative order or frames.
+
+**Infobar:** `cdp-final-covered-catalog/{a,b}-{before,after}.png` shows the warning appearing in both windows. Catalog A's `innerHeight` and `visualViewport.height` dropped from 587 to 530 CSS px in about 140 ms while its outer frame, focus, and marked text were preserved. B's viewport settled at 335 CSS px, from 392 in the controls run; B remained non-focused during attach. The launch-only warning suppression flag was not tested.
+
+Current [Chromium source](https://github.com/chromium/chromium/blob/main/content/browser/devtools/devtools_http_handler.cc) accepts approval-mode WebSocket connections at `/devtools/browser` without the GUID, and the [server setup](https://github.com/chromium/chromium/blob/main/chrome/browser/devtools/remote_debugging_server.cc) supplies the user-data directory for writing `DevToolsActivePort`. This is source evidence, not a successful connection on Chrome 159. The profile checked without the toggle enabled had no file. The prior toggle run observed port 9222 and HTTP 404, not the approval flow or the file while enabled.
+
+### Cursor sampling (one move per cell, VM)
+
+| Post / tap scope | Cursor at destination on swallow callback entry / after post returns | Swallow: sampled displacement | Immediate warp: sampled displacement |
+|---|---|---|---|
+| HID / HID | Yes / yes | Still displaced at 100 ms cutoff | 340 µs |
+| Session / session | Yes / yes | Still displaced at 100 ms cutoff | 337 µs |
+| Annotated / annotated | No / no | Not observed | Not observed |
+| HID / agent PID | No callback / yes | Still displaced at 100 ms cutoff | Still displaced at cutoff; no callback |
+| HID / agent PSN | No callback / yes | Still displaced at 100 ms cutoff | Still displaced at cutoff; no callback |
+| PID-post to self / agent PID or PSN | No / no | Not observed; callbacks did run | Not needed |
+
+Sampling starts after `CGEventPost` returns and polls roughly every 250 µs; these are single-trial sampled intervals, not visible-display duration or precise onset measurements. HID/session had already moved by callback entry and by the first query after the post returned, so returning NULL cannot undo that move. This does not resolve the precise update instant inside WindowServer. Annotated did call the matching tap without moving in this probe; this is not proof of proxy click delivery. PID/PSN scopes caught events posted **to** the process but not its own global HID post. This was a tagged test sender on the VM, not the stock agent.

@@ -42,7 +42,7 @@ async function relayRun(session, respond) {
     Array.from(document.querySelectorAll("input,select,textarea"), x => [x.type === "password" ? null : x.value, x.checked])
   ])`);
   let dialog, latest, frameId, mouseHeld = false, tabAt, attached = false;
-  let lastImage;
+  let lastImage, lastScreenshot, nextCapture = 0;
   const onEvent = (source, method, params) => {
     if (source.tabId !== target.tabId) return;
     if (method === "Page.javascriptDialogOpening") {
@@ -71,14 +71,21 @@ async function relayRun(session, respond) {
       return;
     }
     if (kind === "keyDown" || kind === "keyUp") {
-      if (kind === "keyDown" && text && !(modifiers & 7) && /^[^\u0000-\u001f\u007f]+$/.test(text))
-        await send("Input.insertText", {text});
+      if (kind === "keyDown" && text && !(modifiers & 7) && /^[^\u0000-\u001f\u007f]+$/.test(text)) {
+        if (text.length === 1 && await read('document.activeElement?.tagName === "SELECT"'))
+          await send("Input.dispatchKeyEvent", {type: "keyDown", key: text, text, unmodifiedText: text,
+            nativeVirtualKeyCode: keyCode, modifiers});
+        else
+          await send("Input.insertText", {text});
+      }
       else if (keyCodes[keyCode]) {
         const [key, code, windowsVirtualKeyCode] = keyCodes[keyCode];
         const enter = kind === "keyDown" && keyCode === 36;
+        const editing = kind === "keyDown" && modifiers === 4
+          ? {0: "SelectAll", 8: "Copy", 9: "Paste", 6: "Undo"}[keyCode] : null;
         await send("Input.dispatchKeyEvent", {type: enter ? "keyDown" : kind === "keyDown" ? "rawKeyDown" : "keyUp",
           key, code, windowsVirtualKeyCode, nativeVirtualKeyCode: keyCode, modifiers,
-          ...(enter ? {text: "\r", unmodifiedText: "\r"} : {})});
+          ...(enter ? {text: "\r", unmodifiedText: "\r"} : {}), ...(editing ? {commands: [editing]} : {})});
       }
       return;
     }
@@ -153,7 +160,7 @@ async function relayRun(session, respond) {
           await stage(frameId, "executor-ran");
           if ((dialog ? "dialog" : await state()) !== before) await stage(frameId, "app-state-changed");
         } catch (error) {
-          await stage(frameId, "unknown", {replayed: false});
+          await stage(frameId, "unknown", {error: String(error), replayed: false});
         }
       }
       if (latest && latest !== lastImage) {
@@ -162,11 +169,21 @@ async function relayRun(session, respond) {
         const bytes = Uint8Array.fromBase64(image);
         await stage(frameId, "cdp-frame", {hash: await mark(bytes)});
         await request("frame", {method: "POST", body: bytes});
+        nextCapture = Date.now() + 350;
+      } else if (!dialog && Date.now() >= nextCapture) {
+        nextCapture = Date.now() + 350;
+        const {data} = await send("Page.captureScreenshot", {format: "png", fromSurface: true});
+        if (data !== lastImage && data !== lastScreenshot) {
+          const bytes = Uint8Array.fromBase64(data);
+          await stage(frameId, "cdp-screenshot", {hash: await mark(bytes)});
+          await request("frame", {method: "POST", body: bytes});
+        }
+        lastScreenshot = data;
       }
       await new Promise(resolve => setTimeout(resolve, 35));
     }
   } catch (error) {
-    await stage(null, "stopped").catch(() => {});
+    await stage(null, "stopped", {error: String(error)}).catch(() => {});
     respond({error: String(error)});
   } finally {
     chrome.debugger.onEvent.removeListener(onEvent);

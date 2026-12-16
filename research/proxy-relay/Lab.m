@@ -10,6 +10,10 @@ static pid_t Front(void) {
     return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
 }
 
+static BOOL IsChrome(NSRunningApplication *app) {
+    return [@[@"com.google.Chrome", @"com.google.chrome.for.testing"] containsObject:app.bundleIdentifier ?: @""];
+}
+
 static NSDictionary *EventState(NSEvent *event) {
     CGEventRef raw = event.CGEvent;
     CGPoint point = raw ? CGEventGetLocation(raw) : CGPointZero;
@@ -387,7 +391,7 @@ int main(int argc, const char **argv) {
         if ([mode isEqual:@"refocus"] && argc == 3) {
             pid_t pid = args[2].intValue;
             NSRunningApplication *chrome = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-            if (![chrome.bundleIdentifier isEqual:@"com.google.Chrome"]) return 2;
+            if (!IsChrome(chrome)) return 2;
             id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
             id found = nil;
             for (id window in Read((__bridge AXUIElementRef)app, @"AXWindows")) {
@@ -515,8 +519,7 @@ int main(int argc, const char **argv) {
                 @"--video", @"--test-input", @"--first-mouse", @"--interactive", @"--metrics"]];
             if (cdp) {
                 pid_t pid = [Window(origin)[@"kCGWindowOwnerPID"] intValue];
-                if (![[NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier
-                    isEqual:@"com.google.Chrome"]) return 2;
+                if (!IsChrome([NSRunningApplication runningApplicationWithProcessIdentifier:pid])) return 2;
                 [options removeObject:@"--video"];
             }
             if (virtual) [options addObject:@"--virtual-panel"];

@@ -192,6 +192,18 @@ static void PixelPost(NSString *route, pid_t pid, CGEventRef event) {
     } else CGEventPost([route isEqual:@"hid"] ? kCGHIDEventTap : kCGSessionEventTap, event);
 }
 
+static void PixelKey(NSString *route, pid_t pid, CGKeyCode code, CGEventFlags flags) {
+    for (BOOL down = YES;; down = NO) {
+        CGEventRef event = CGEventCreateKeyboardEvent(NULL, code, down);
+        if (!event) exit(8);
+        CGEventSetFlags(event, flags);
+        PixelPost(route, pid, event);
+        CFRelease(event);
+        if (!down) break;
+    }
+    usleep(160000);
+}
+
 static void PixelStep(SCContentFilter *filter, SCStreamConfiguration *config, CGRect frame, pid_t pid,
                       NSString *route, pid_t front, NSUInteger stage, NSUInteger retry,
                       CGPoint previous, uint64_t posted, SCContentFilter *display, BOOL metrics,
@@ -286,7 +298,24 @@ static void PixelStep(SCContentFilter *filter, SCStreamConfiguration *config, CG
             Output(@{@"stage": @"cursor-restore", @"step": @(stage), @"called": @(atClick),
                      @"status": @(restored), @"mouseUp": @(mouseUp), @"t": @(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))});
         }
-        if ((NSInteger)stage == typingStep) {
+        if (typingStep == -2) {
+            usleep(180000);
+            if (FrontPID() != front) exit(8);
+            if (stage == 0) {
+                PixelKey(route, pid, kVK_ANSI_A, kCGEventFlagMaskCommand);
+                PixelKey(route, pid, kVK_ANSI_C, kCGEventFlagMaskCommand);
+                PixelKey(route, pid, kVK_ANSI_7, 0);
+                PixelKey(route, pid, kVK_ANSI_V, kCGEventFlagMaskCommand);
+                PixelKey(route, pid, kVK_ANSI_Z, kCGEventFlagMaskCommand);
+                PixelKey(route, pid, kVK_Return, 0);
+            } else if (stage == 1) {
+                PixelKey(route, pid, kVK_Tab, 0);
+                PixelKey(route, pid, kVK_ANSI_T, 0);
+            } else {
+                PixelKey(route, pid, kVK_Return, 0);
+                PixelKey(route, pid, kVK_Escape, 0);
+            }
+        } else if ((NSInteger)stage == typingStep) {
             usleep(75000);
             if (FrontPID() != front) exit(8);
             for (NSUInteger k = 0; k < 2; k++) {
@@ -316,10 +345,11 @@ int main(int argc, const char **argv) {
         NSString *route = argc >= 5 ? @(argv[4]) : nil;
         BOOL metrics = route && !strcmp(argv[3], "--pixels-metrics");
         CGWindowID targetID = argc >= 6 && metrics ? (CGWindowID)strtoul(argv[5], NULL, 10) : 0;
-        NSInteger typingStep = argc == 7 ? atoi(argv[6]) : -1;
+        NSInteger typingStep = argc == 7 ? (!strcmp(argv[6], "controls") ? -2 : atoi(argv[6])) : -1;
         BOOL intercept = [route hasPrefix:@"intercept-"];
         if ((argc >= 6 && !targetID) ||
-            (argc == 7 && ((![route isEqual:@"pid"] && !intercept) || typingStep < 0 || typingStep > 2))) return 2;
+            (argc == 7 && ((![route isEqual:@"pid"] && !intercept) ||
+             (typingStep == -2 ? ![route isEqual:@"pid"] : typingStep < 0 || typingStep > 2)))) return 2;
         BOOL listing = argc == 3;
         if (route && ((!metrics && strcmp(argv[3], "--pixels")) ||
                       ![@[@"pid", @"hid", @"session", @"session-restore", @"session-restore-delayed",

@@ -145,8 +145,10 @@ private struct ChromePair {
     let app: AXUIElement
 
     init?(_ pid: pid_t) {
+        let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+        let testing = ProcessInfo.processInfo.environment["PARACHUTE_CHROME_FOR_TESTING"] == "1"
         guard AXIsProcessTrusted(),
-              NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.google.Chrome" else { return nil }
+              bundle == "com.google.Chrome" || (testing && bundle == "com.google.chrome.for.testing") else { return nil }
         self.pid = pid
         app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.15)
