@@ -57,6 +57,21 @@
 
 生ログ: `~/.devin-files/parachute-virtual-windows/new-menu-{extension,smoke-2,smoke-final}.log` と `new-menu-smoke-yrvgxln1/`。
 
+### 拡張なしの Apple Events：タブ選択とキー外観は別
+
+- **Chrome の空タブ:** 同一 PID の仮想側 B に `make new tab at end of tabs` で空タブが増えた（2/2）。B のページは `visibilitychange` を記録したが、B の active-key appearance 要求と A の blur はなく、A は Return で「か」を確定した。Chromium 159 の `WindowAppleScript::insertInTabs:` は `AddSelectedTabWithURL`、添字付きの挿入は `kNewForegroundTab` を使う。拡張の背景タブとは違い、B 内でタブを選択しても A のキーを奪わない例になった。
+- **Chrome の URL 付きタブ:** AXURL からの作成は試行 1 で対象窓の検索に失敗し、試行 2 では IME の準備が成立しなかった。窓 ID で検索するよう診断ツールを修正したが、このルートで Apple Event を送った有効試行はない。
+- **Chrome のマウス対照:** 今回も同じフィクスチャの ⌘クリックの有効試行で、B の active-key appearance 要求・A の blur・Return 前の「か」の確定を観測。もう 1 回は IME の準備不足でクリックなし。クリックなしの成功はタブの作成・選択だけでは A の中断が必然でないことを示すが、クリック配送のどの段階がキー要求を出すかは未特定。
+- **Chrome の新窓:** `make new window with properties {bounds:…}` の有効試行では x = −1210 を読み戻し、窓一覧でも最初から仮想側（物理交差 0/56）。それでも新窓の active-key appearance 要求が出て、A は blur し Return 前に「か」が確定した。Chromium 159 の `WindowAppleScript::initWithProfile:` は作成時に `Show()` を呼ぶ。配置の指定、表示、キー取得は同じ保証ではなく、この観測は無露出の証明でもない。作成直後に bounds を設定する経路は、両試行とも IME の準備が成立せず未評価。
+- **Safari:** 有効試行では `make new document` が物理側に新窓を作った（10/10 サンプルが交差）。仮想側の B を指定した `make new tab` は新しいタブを同じ窓に作り、B の物理交差は 0/60 サンプル。両方とも A は blur せず Return まで変換を維持。Safari のタブ作成は新窓の補充経路ではない。
+- **TextEdit:** 有効試行では `make new document` が物理側に新窓を作った（12/12 サンプルが交差）。続く `first window whose document is doc` が `-1700` を返したため、bounds の setter は実行されなかった。A は blur せず Return まで変換を維持。
+- **物理画素の採点方法:** 物理 SCStream に 1/60 秒を指定し、合成ページのマゼンタ領域の色を CSS で連続変化させた。物理画面上に意図的に表示した正の対照では検出できた。指定は最短フレーム間隔であり、静止時に complete を出す指定ではない。complete／idle と PTS 上の 60 Hz スロット欠落推定を分ける。欠落は変更のないフレームの省略を含み得るため、ドロップの確定数ではない。
+- **物理画素の結果:** Chrome の bounds 付き作成では正の対照が 10 フレームで陽性、本試行は complete 9／idle 13、閾値を超えたフレーム 0、欠測候補 8。Safari の新窓では正の対照が 11 フレームで陽性、本試行は complete 21／idle 44、閾値を超えたフレーム 0、欠測候補 155 だった。ただし Safari 本試行では 5 フレームに閾値以下のマゼンタ画素があった。正の対照だけでは実際の窓サイズや表示状態での検出感度を保証できず、いずれも無露出とは判定しない。TextEdit の文書にはこのマーカーを描画しておらず、実画素は未測定。
+
+Chrome の空タブ作成は有望な補助手段だが、URL を開く経路や予備窓の補充は検証できていない。今回は製品の作成・プール経路に組み込まない。
+
+生ログ: `~/.devin-files/parachute-virtual-windows/apple-events-loop.log`（試行ごとのログと WindowServer トレースへのパスを含む）。
+
 ## 純正クライアントの利用可否
 
 VM は arm64、macOS 26.6.2。アプリ一覧・Spotlight に ChatGPT.app / Codex.app なし、PATH とグローバル npm に Codex CLI なし。公式デスクトップの DMG URL は HTTP 200（ダウンロード応答まで確認。未インストール）。[Skydive の提供条件](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac)は、Mac 版 ChatGPT に対象の Pro プランまたは Business Premium でサインインすること（地域条件あり）。[Codex のネイティブ Computer Use](https://openai.com/index/codex-for-almost-everything/) も ChatGPT ログインを案内しており、対象機能が有効なアカウント／ワークスペースと macOS の通常権限が必要。**Skydive、Codex Computer Use はどちらも操作試験未実施**。CLI で API キー認証が使えても、純正デスクトップのネイティブ配送経路を使える証拠はない。
