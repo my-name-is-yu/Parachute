@@ -118,18 +118,22 @@ static void Capture(CGWindowID wid, double seconds, NSString *prefix, BOOL scree
     dispatch_main();
 }
 
+static NSBitmapImageRep *WindowImage(CGWindowID wid, NSString *path) {
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@"/usr/sbin/screencapture"];
+    task.arguments = @[@"-x", @"-o", @"-l", [@(wid) stringValue], path];
+    if (![task launchAndReturnError:NULL]) return nil;
+    [task waitUntilExit];
+    NSData *png = task.terminationStatus == 0 ? [NSData dataWithContentsOfFile:path] : nil;
+    return png ? [NSBitmapImageRep imageRepWithData:png] : nil;
+}
+
 static int CaptureWindow(CGWindowID wid, double seconds, NSString *prefix) {
     uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + seconds * NSEC_PER_SEC;
     for (NSUInteger i = 1; clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline; ++i) @autoreleasepool {
         NSString *path = [NSString stringWithFormat:@"%@-%03lu.png",prefix,i];
-        NSTask *task = [NSTask new];
-        task.executableURL = [NSURL fileURLWithPath:@"/usr/sbin/screencapture"];
-        task.arguments = @[@"-x", @"-o", @"-l", [@(wid) stringValue], path];
-        if (![task launchAndReturnError:NULL]) return 3;
-        [task waitUntilExit];
-        NSData *png = [NSData dataWithContentsOfFile:path];
-        NSBitmapImageRep *bitmap = png ? [NSBitmapImageRep imageRepWithData:png] : nil;
-        Image(@"screenshot", bitmap.CGImage, task.terminationStatus, nil);
+        NSBitmapImageRep *bitmap = WindowImage(wid,path);
+        Image(@"screenshot", bitmap.CGImage, bitmap ? 0 : 1, nil);
         usleep(180000);
     }
     return 0;
@@ -198,6 +202,119 @@ static void Drive(pid_t pid, CGWindowID wid, CGRect content, CGPoint human, NSSt
 
 static CGPoint InRect(CGRect rect, CGFloat x, CGFloat y) {
     return CGPointMake(rect.origin.x + x * rect.size.width, rect.origin.y + y * rect.size.height);
+}
+
+static CGPoint PurpleTarget(NSBitmapImageRep *bitmap) {
+    double sx = 0, sy = 0;
+    NSUInteger count = 0;
+    for (NSInteger y = bitmap.pixelsHigh/4; y < bitmap.pixelsHigh; y += 4)
+        for (NSInteger x = bitmap.pixelsWide/3; x < bitmap.pixelsWide*9/10; x += 4) {
+            NSUInteger rgba[5] = {};
+            [bitmap getPixel:rgba atX:x y:y];
+            if (labs((long)rgba[0]-104) < 12 && labs((long)rgba[1]-39) < 12 &&
+                labs((long)rgba[2]-184) < 12) {
+                sx += x; sy += y; ++count;
+            }
+        }
+    return count >= 16 ? CGPointMake(sx/count/bitmap.pixelsWide,sy/count/bitmap.pixelsHigh)
+                       : CGPointMake(-1,-1);
+}
+
+static void Stroke(pid_t pid, CGWindowID wid, CGRect frame, CGPoint from, CGPoint delta, NSString *phase) {
+    Log(@"request", @{@"phase":phase});
+    Mouse(@"agent",pid,wid,kCGEventLeftMouseDown,InRect(frame,from.x,from.y));
+    for (int i = 1; i <= 3; ++i) {
+        usleep(120000);
+        Mouse(@"agent",pid,wid,kCGEventLeftMouseDragged,
+              InRect(frame,from.x+delta.x*i/3,from.y+delta.y*i/3));
+    }
+    usleep(120000);
+    Mouse(@"agent",pid,wid,kCGEventLeftMouseUp,InRect(frame,from.x+delta.x,from.y+delta.y));
+}
+
+static int Adaptive(pid_t pid, CGWindowID wid, CGRect frame, NSString *dir, BOOL queued) {
+    NSString *stop = [dir stringByAppendingPathComponent:@"stop"];
+    NSFileManager *files = NSFileManager.defaultManager;
+    Stroke(pid,wid,frame,CGPointMake(.24,.47),CGPointMake(.13,.09),@"first");
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 8*NSEC_PER_SEC;
+    for (NSUInteger i = 1; clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline; ++i) @autoreleasepool {
+        if ([files fileExistsAtPath:stop]) return 2;
+        NSString *path = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"agent-%03lu.png",i]];
+        NSBitmapImageRep *bitmap = WindowImage(wid,path);
+        if (!bitmap || bitmap.bitsPerSample != 8) continue;
+        uint64_t sampled = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        CGPoint marker = PurpleTarget(bitmap);
+        Log(@"agent-image", @{@"index":@(i), @"target":@(marker.x >= 0), @"sampled":@(sampled)});
+        if (marker.x < 0) { usleep(90000); continue; }
+        Log(@"decision", @{@"index":@(i), @"x":@(marker.x), @"y":@(marker.y)});
+        if (queued) {
+            Log(@"queued", @{@"phase":@"second"});
+            WindowImage(wid,[dir stringByAppendingPathComponent:@"agent-queued.png"]);
+            usleep(1100000);
+        }
+        if ([files fileExistsAtPath:stop]) {
+            Log(@"discarded", @{@"phase":@"second"});
+            return 0;
+        }
+        Stroke(pid,wid,frame,marker,CGPointMake(.10,0),@"second");
+        return 0;
+    }
+    return 5;
+}
+
+static void HumanWork(NSString *mode, CGRect rect) {
+    const int n = 28;
+    BOOL drag = [mode isEqual:@"drag"];
+    BOOL ime = [mode isEqual:@"ime"];
+    CGPoint from = InRect(rect,.25,.41);
+    if (drag) Mouse(@"human",0,0,kCGEventLeftMouseDown,from);
+    for (int i = 0; i < n; ++i) {
+        if (drag) {
+            Mouse(@"human",0,0,kCGEventLeftMouseDragged,InRect(rect,.26+.015*i,.42+.05*(i%2)));
+        } else for (int down = 1; down >= 0; --down) {
+            CGKeyCode code = ime ? (i%2 ? 0 : 40) : 18;
+            CGEventRef event = CGEventCreateKeyboardEvent(NULL,code,down);
+            Log(@"human-key-post", @{@"code":@(code), @"down":@(down)});
+            CGEventPost(kCGHIDEventTap,event);
+            CFRelease(event);
+        }
+        usleep(115000);
+    }
+    if (drag) Mouse(@"human",0,0,kCGEventLeftMouseUp,InRect(rect,.69,.42));
+}
+
+static void Preview(NSString *dir) {
+    NSApplication *app = NSApplication.sharedApplication;
+    [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    NSRect screen = NSScreen.screens.firstObject.visibleFrame;
+    NSRect frame = NSMakeRect(NSMaxX(screen)-280,NSMinY(screen)+56,260,200);
+    NSPanel *panel = [[NSPanel alloc] initWithContentRect:frame
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskNonactivatingPanel
+        backing:NSBackingStoreBuffered defer:NO];
+    panel.title = @"Parachute Read-only Preview";
+    panel.ignoresMouseEvents = YES;
+    panel.hidesOnDeactivate = NO;
+    panel.level = NSFloatingWindowLevel;
+    NSImageView *view = [[NSImageView alloc] initWithFrame:panel.contentView.bounds];
+    panel.contentView = view;
+    __block NSString *previous;
+    [NSTimer scheduledTimerWithTimeInterval:.08 repeats:YES block:^(NSTimer *timer) {
+        NSFileManager *files = NSFileManager.defaultManager;
+        BOOL wanted = [files fileExistsAtPath:[dir stringByAppendingPathComponent:@"preview"]];
+        if (wanted != panel.visible) {
+            if (wanted) [panel orderFrontRegardless]; else [panel orderOut:nil];
+            Log(@"preview", @{@"visible":@(panel.visible), @"key":@(panel.keyWindow), @"wid":@(panel.windowNumber)});
+        }
+        if (!wanted) return;
+        NSArray *images = [[files contentsOfDirectoryAtPath:dir error:NULL]
+            filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF LIKE %@", @"proxy-*.png"]];
+        NSString *latest = [images sortedArrayUsingSelector:@selector(compare:)].lastObject;
+        if (latest && ![latest isEqual:previous]) {
+            NSImage *image = [[NSImage alloc] initWithContentsOfFile:[dir stringByAppendingPathComponent:latest]];
+            if (image.valid) { view.image = image; previous = latest; }
+        }
+    }];
+    [app run];
 }
 
 static void Dual(pid_t pid, CGWindowID wid, CGRect proxy, CGRect human, NSString *mode) {
@@ -270,6 +387,13 @@ int main(int argc, char **argv) {
             Capture((CGWindowID)atoi(argv[2]), atof(argv[3]), argc > 4 ? @(argv[4]) : nil, [mode isEqual:@"proxy"]);
         } else if ([mode isEqual:@"window-samples"] && argc == 5) {
             return CaptureWindow((CGWindowID)atoi(argv[2]), atof(argv[3]), @(argv[4]));
+        } else if ([mode isEqual:@"adaptive"] && argc == 10) {
+            return Adaptive(atoi(argv[2]),(CGWindowID)atoi(argv[3]),
+                CGRectMake(atof(argv[4]),atof(argv[5]),atof(argv[6]),atof(argv[7])), @(argv[8]), atoi(argv[9]));
+        } else if ([mode isEqual:@"human-work"] && argc == 7) {
+            HumanWork(@(argv[2]), CGRectMake(atof(argv[3]),atof(argv[4]),atof(argv[5]),atof(argv[6])));
+        } else if ([mode isEqual:@"preview-samples"] && argc == 3) {
+            Preview(@(argv[2]));
         } else if ([mode isEqual:@"windows"]) {
             NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll,0));
             Log(@"windows", @{@"front": @(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier),

@@ -280,7 +280,7 @@ def dual_trial(out, mode, layout, a, b, pid, host, host_log, page, human, target
     return result
 
 
-def approved_trials(out, case, browser, base, display, server, reps, dual=False):
+def approved_trials(out, case, browser, base, display, server, reps, dual=False, workload=None, manual_human=False):
     page = out / "page.jsonl"
     server.log = page
     with ExitStack() as stack:
@@ -291,6 +291,9 @@ def approved_trials(out, case, browser, base, display, server, reps, dual=False)
         url_b, url_a = base + "?role=B&reset=1", base + "?role=A&marked=1"
         if dual:
             url_a += "&dual=1&reset=1"
+        if workload:
+            url_a += "&dual=1&reset=1"
+            url_b += "&adaptive=1"
         chrome = stack.enter_context(lab.child(out / "chrome.log", browser, *flags, url_b))
         pid = chrome.pid
         wait_for(lambda: any(r["role"] == "B" and r["kind"] == "ready" for r in rows(page)), "B fixture")
@@ -325,13 +328,20 @@ def approved_trials(out, case, browser, base, display, server, reps, dual=False)
         wait_for(lambda: all(viewport_row(role)["t"] >= started and viewport_row(role)["height"] == height
                              for role, height in before_heights.items()),
                  "original viewport heights after bar dismissal", 30)
-        state = json.loads(command(lab.BIN, "ime-state"))
-        stack.callback(command, lab.BIN, "ime-restore", state["current"],
-                       *("enabled" if state[k] else "disabled" for k in ("parentEnabled", "paletteEnabled")))
-        command(lab.BIN, "ime-select", str(pid))
+        if not manual_human:
+            state = json.loads(command(lab.BIN, "ime-state"))
+            stack.callback(command, lab.BIN, "ime-restore", state["current"],
+                           *("enabled" if state[k] else "disabled" for k in ("parentEnabled", "paletteEnabled")))
+            if not workload:
+                command(lab.BIN, "ime-select", str(pid))
         def viewport(role, frame):
             v = viewport_row(role)
             return frame["X"], frame["Y"] + frame["Height"] - v["height"], v["width"], v["height"]
+        if workload:
+            workload(out, server, display, a, b, pid, host, host_log, page, viewport, reps, stack)
+            print(json.dumps({"approvalAttempts": sum(r["kind"] == "cdp-ws-awaiting-approval" for r in rows(host_log)),
+                              "attachments": sum(r["kind"] == "cdp-ws-attached" for r in rows(host_log))}), flush=True)
+            return
         trials = ([(f"{mode}-{rep}", mode) for mode in ("a-only","a-first","b-first")
                    for rep in range(1,reps+1)] if dual else
                   [(f"drag-{rep}", "marked-move") for rep in range(1,reps+1)] + [("click-control", "marked-click")])

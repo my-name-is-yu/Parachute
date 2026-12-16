@@ -5,13 +5,13 @@ cd "$(dirname "$0")"
 root=$(cd .. && pwd -P)
 
 usage() {
-    echo "Usage: $0 {baseline|generic|normal-chrome|typing|cdp-ws}"
+    echo "Usage: $0 {baseline|generic|normal-chrome|typing|cdp-ws|stock-adaptive}"
 }
 
 profile=${1:-}
 case "$profile" in
     -h|--help) usage; exit 0 ;;
-    baseline|generic|normal-chrome|typing|cdp-ws) [[ $# == 1 ]] || { usage >&2; exit 2; } ;;
+    baseline|generic|normal-chrome|typing|cdp-ws|stock-adaptive) [[ $# == 1 ]] || { usage >&2; exit 2; } ;;
     *) usage >&2; exit 2 ;;
 esac
 
@@ -20,6 +20,16 @@ logs=$(mktemp -d "$root/.work/realmac/$(date -u +%Y%m%dT%H%M%SZ)-$profile.XXXXXX
 echo "Evidence: $logs"
 printf 'Profile: %s\nClient/version:\nmacOS/Chrome version:\nSetup (separate from workload):\nA marked IME/focus/cursor/order/bounds:\nB independent state -> source -> external proxy -> stable:\nFirst missing stage:\nPASS / FAIL / NOT TESTED:\n' "$profile" > "$logs/notes.txt"
 echo "Use synthetic data only. Review this directory before sharing; no automatic Git operations."
+
+if [[ $profile == stock-adaptive ]]; then
+    make
+    clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-deprecated-declarations \
+        VideoProbe.m -framework AppKit -framework ScreenCaptureKit -framework CoreMedia \
+        -framework CoreVideo -framework IOSurface -framework ApplicationServices -o "$root/.work/video-probe"
+    echo "Follow STOCK-SKYDIVE-CHECKS.md; use the unmodified client, not the VM stand-in."
+    python3 adaptive_probe.py "$logs/trials" --stock | tee "$logs/operator.log"
+    exit
+fi
 
 jobs_to_stop=()
 stock=

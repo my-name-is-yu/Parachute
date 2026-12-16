@@ -512,3 +512,24 @@ In all six overlaps, both Canvases drew before either released. Each Canvas gain
 Across 138–146 watcher samples per paired trial there was no sampled A focus loss, foreground change, helper activation, or A/B/proxy reorder or geometry change. B posts displaced the sampled cursor by 0.00 pt; A's simulated moves intentionally drove it. Every paired press, held move and release matched its own path, with no unmatched button-bearing Canvas input or unexpected key in B.
 
 Evidence: `.work/dual-held-final/ws-virtual/` has all nine trials on one attachment (one approval attempt), plus raw logs and screenshots. In `a-first-1/`, compare `human-{004,007}.png` and `proxy-{005,007}.png`; both trails visibly grow during the overlap. Earlier attempts did not produce dual-drag runs: concurrent ScreenCaptureKit screenshot sampling stalled, and the legacy A capture attempt did not yield pixels. The reported run used `screencapture -l` for both external observations without changing B's native proxy-video route. Physical mouse and stock Skydive were not tested.
+
+### VM stand-in: act on newly visible pixels
+
+On `eb14e74`, normal Chrome 159 used one manually approved WebSocket (one approval attempt, one attachment), with the automation bar dismissed. Both B and the interactive proxy stayed on the reused virtual display. The stand-in posts the first stroke, then scans external `screencapture -l` PNGs of the proxy for a purple square. B chooses its location randomly only after the first stroke's release. The stand-in does not consume DOM/CDP data; fixture reports are for scoring and confirming the A workload.
+
+| A workload | Confirmed second-stroke hit and visible teal ink | A updates after target reveal and before B's second release | Target draw report → first positive stand-in image |
+|---|---:|---:|---:|
+| Idle | 3/3 | — | 224–234 ms |
+| Continuous typing | 3/3 | 6–7 input updates | 220–232 ms |
+| Continuous Japanese composition | 3/3 | 4 marked updates | 53–65 ms |
+| Held drag | 3/3 | 4–5 held moves | 67–229 ms |
+
+Host monotonic clock: target draw report → next rAF report **0.9–14.3 ms**; target draw report → independent positive proxy sample **75–204 ms**. The two external samplers poll independently, so either can see the target first: these are first *observed* images, not the first compositor frame. Stand-in image detection → decision **0.02–0.05 ms**; decision → request **0.03–0.05 ms**; request → proxy entry **0.32–3.29 ms**; entry → B pointerdown report **2.05–3.22 ms**. B pointerdown → first Canvas ink report **122–140 ms** includes the intentional 120 ms drag pacing; ink report → external proxy readback **92–322 ms**. The largest unexplained intervals are in pixel observation, not decision or delivery. DOM times are loopback receipt, not compositor presentation timestamps.
+
+The physical preview opened and closed in all 15 trials without becoming key. In the final run there were no sampled A focus, foreground, A/B/proxy order or geometry changes, draft blurs, or unexpected B keys. Native video kept queuing, with a maximum logged frame gap of **171 ms** (typing trial 2); this does not prove every frame was fresh. No agent-post cursor displacement was sampled. No IME commit preceded B's second release; later commits did occur while simulated typing was still running. An earlier complete run had three empty AX focused-window samples in one IME trial without changing the foreground PID or blurring the draft; their cause was not established.
+
+**Stop (VM stand-in queue only):** In 3/3 trials, stop arrived with the second stroke queued in the stand-in. The preview reopened and reclosed. Each trace shows one proxy down and one B down total (first stroke), no post-stop stand-in posts or B pointer events, and no second ink. This does not show that an already dispatched CDP command can be recalled.
+
+Reproduce with `python3 generic/adaptive_probe.py .work/adaptive-repro --reps 3` after building the relay and native probe. See `.work/adaptive-approved-final/` for shared-clock logs, per-trial scores, and `idle-1/{preview-open,proxy-008}.png`. The initial launch that failed at B readiness is excluded.
+
+**Stock Skydive (physical Mac): not tested.** `generic/realmac.sh stock-adaptive` uses the same fixture and scorer; see [STOCK-SKYDIVE-CHECKS.md](STOCK-SKYDIVE-CHECKS.md) for how to correlate client-side waiting or cancellation with host-stage logs.

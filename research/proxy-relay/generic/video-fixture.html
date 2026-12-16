@@ -61,6 +61,8 @@ if (role === "B" || params.has("dual")) {
   if (params.get("paint") === "timer") setInterval(() => paint(draws), 500);
   setInterval(() => report("heartbeat", {raf, draws, ticks:++ticks, visible:document.visibilityState}), 400);
   let last;
+  const adaptive = role === "B" && params.has("adaptive");
+  let target, strokes = 0, secondHit = false, drew = false;
   if (params.has("reset")) {
     let generation = 0;
     async function reset() {
@@ -70,6 +72,9 @@ if (role === "B" || params.has("dual")) {
           generation = next;
           ctx.clearRect(0, 0, canvas.width, canvas.height);
           last = null;
+          target = null;
+          strokes = 0;
+          secondHit = false;
           report("canvas-reset", {generation});
         }
       } finally {
@@ -81,6 +86,10 @@ if (role === "B" || params.has("dual")) {
   for (const type of pointer) canvas.addEventListener(type, e => {
     report("pointer", {...details(e), canvas:true});
     if (type === "pointerdown") {
+      if (adaptive && target && strokes === 1) {
+        secondHit = Math.abs(e.clientX-target.x) < 23 && Math.abs(e.clientY-target.y) < 23;
+        report("adaptive-arrival", {hit:secondHit, x:e.clientX, y:e.clientY});
+      }
       try {
         canvas.setPointerCapture(e.pointerId);
         report("capture-request", {accepted:canvas.hasPointerCapture(e.pointerId)});
@@ -88,20 +97,34 @@ if (role === "B" || params.has("dual")) {
         report("capture-request", {accepted:false, error:error.name});
       }
       last = [e.clientX, e.clientY];
+      drew = false;
       ctx.fillStyle = colors[1];
       ctx.fillRect(e.clientX - 15, e.clientY - 15, 30, 30);
     } else if (type === "pointermove" && e.buttons === 1 && last) {
-      ctx.strokeStyle = colors[2];
+      drew = true;
+      ctx.strokeStyle = adaptive && secondHit ? colors[5] : colors[2];
       ctx.lineWidth = 18;
       ctx.beginPath();
       ctx.moveTo(...last);
       ctx.lineTo(e.clientX, e.clientY);
       ctx.stroke();
       last = [e.clientX, e.clientY];
+      if (adaptive && secondHit) {
+        report("adaptive-ink", {x:e.clientX,y:e.clientY});
+      }
     } else if (/pointer(up|cancel)/.test(type)) {
       ctx.fillStyle = colors[3];
       ctx.fillRect(8, 8, 44, 44);
       last = null;
+      if (adaptive && type === "pointerup" && drew && ++strokes === 1) {
+        const random = crypto.getRandomValues(new Uint32Array(2));
+        target = {x:Math.round(innerWidth*(.45+.36*random[0]/2**32)),
+                  y:Math.round(innerHeight*(.34+.48*random[1]/2**32))};
+        ctx.fillStyle = colors[4];
+        ctx.fillRect(target.x-19,target.y-19,38,38);
+        report("adaptive-target", target);
+        requestAnimationFrame(() => report("adaptive-target-raf"));
+      }
     }
   });
   canvas.addEventListener("click", e => report("canvas-click", {x:e.clientX,y:e.clientY,buttons:e.buttons}));

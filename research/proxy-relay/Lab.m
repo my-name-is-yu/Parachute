@@ -340,7 +340,7 @@ static int PostEvents(NSArray<NSString *> *args) {
     return 0;
 }
 
-static int Observe(pid_t human, pid_t proxy, NSString *humanTitle) {
+static int Observe(pid_t human, pid_t proxy, NSString *humanTitle, NSTimeInterval seconds) {
     if (human <= 1 || proxy <= 1 || !AXIsProcessTrusted()) return 2;
     NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
     id observer = [workspace.notificationCenter addObserverForName:NSWorkspaceDidActivateApplicationNotification
@@ -371,7 +371,7 @@ static int Observe(pid_t human, pid_t proxy, NSString *humanTitle) {
         Log(@"watch", @{@"front": @(front), @"focusedWindow": title, @"aFocused": @(a && front == human),
                          @"z": windows, @"x": @(cursor.x), @"y": @(cursor.y)});
     }];
-    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:15]];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
     [timer invalidate];
     [workspace.notificationCenter removeObserver:observer];
     return 0;
@@ -412,7 +412,8 @@ int main(int argc, const char **argv) {
             }
             return 0;
         }
-        if ([mode isEqual:@"watch"] && argc == 5) return Observe(args[2].intValue, args[3].intValue, args[4]);
+        if ([mode isEqual:@"watch"] && (argc == 5 || argc == 6))
+            return Observe(args[2].intValue, args[3].intValue, args[4], argc == 6 ? args[5].doubleValue : 15);
         if ([mode isEqual:@"front"] && argc == 2) {
             NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
             Log(@"front", @{@"front": @(front.processIdentifier), @"bundle": front.bundleIdentifier ?: @""});
