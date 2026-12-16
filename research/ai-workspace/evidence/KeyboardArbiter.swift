@@ -38,6 +38,8 @@ private func read(_ node: AXUIElement, _ attribute: String) -> CFTypeRef? {
     return AXUIElementCopyAttributeValue(node, attribute as CFString, &value) == .success ? value : nil
 }
 
+private let stockSequence = [0, 1, 3, 4]
+
 @MainActor private final class Relay {
     let a: pid_t
     let b: pid_t
@@ -117,12 +119,51 @@ private final class Tap {
     let sender: pid_t
     let stage: String
     let pipe: Int32?
+    let stock: Bool
+    var stockNext = 0
+    var stockHeld: CGKeyCode?
     var disabled = false
-    init(_ name: String, _ sender: pid_t, _ stage: String, _ pipe: Int32?) {
+    init(_ name: String, _ sender: pid_t, _ stage: String, _ pipe: Int32?, stock: Bool) {
         self.name = name
         self.sender = sender
         self.stage = stage
         self.pipe = pipe
+        self.stock = stock
+    }
+
+    func enqueue(_ index: Int, _ stamp: UInt64, _ pipe: Int32) {
+        let (code, flags, text) = sequence[index]
+        let payload = text.isEmpty ? "-" : Data(text.utf8).base64EncodedString()
+        let line = "\(index) \(stamp) \(code) \(flags.rawValue) \(payload)\n"
+        if line.withCString({ write(pipe, $0, line.utf8.count) }) != line.utf8.count {
+            disabled = true
+            emit(["kind": "pipe-error", "stage": name])
+        }
+    }
+
+    func stockDrop(_ type: CGEventType, _ event: CGEvent, _ stamp: UInt64) -> Bool {
+        guard name == stage, let pipe else { return false }
+        let code = event.getIntegerValueField(.keyboardEventKeycode)
+        if type == .keyUp, let held = stockHeld, code == Int64(held) {
+            stockHeld = nil
+            stockNext += 1
+            return true
+        }
+        guard !disabled, stockSequence.indices.contains(stockNext) else { return false }
+        if type == .keyDown, let held = stockHeld, code == Int64(held) { return true }
+        let index = stockSequence[stockNext]
+        let (expected, flags, _) = sequence[index]
+        guard type == .keyDown, stockHeld == nil, code == Int64(expected),
+              event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]) == flags else {
+            if type == .keyDown {
+                disabled = true
+                emit(["kind": "unexpected-stock-down", "stage": name])
+            }
+            return false
+        }
+        stockHeld = expected
+        enqueue(index, stamp, pipe)
+        return true
     }
 
     func receive(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
@@ -135,6 +176,14 @@ private final class Tap {
         let tag = event.getIntegerValueField(.eventSourceUserData)
         let pid = event.getIntegerValueField(.eventSourceUnixProcessID)
         let down = type == .keyDown
+        if stock {
+            guard pid == Int64(sender) else { return pass }
+            let stamp = now()
+            let drop = stockDrop(type, event, stamp)
+            emit(["kind": "stock-tap", "stage": name, "tag": tag, "pid": pid, "down": down,
+                  "drop": drop, "stamp": stamp, "eventTime": event.timestamp])
+            return drop ? nil : pass
+        }
         let ai = pid == Int64(sender) && (aiTag..<aiTag + Int64(sequence.count)).contains(tag)
         guard ai || (humanTag..<humanTag + 12).contains(tag) || (63000..<63005).contains(tag) else { return pass }
         let stamp = now()
@@ -159,11 +208,7 @@ private final class Tap {
                 emit(["kind": "unmapped-key", "index": index, "code": code, "unicodeLength": length])
                 return nil
             }
-            let payload = expectedText.isEmpty ? "-" : Data(text.utf8).base64EncodedString()
-            let line = "\(index) \(stamp) \(code) \(command.rawValue) \(payload)\n"
-            if line.withCString({ write(pipe, $0, line.utf8.count) }) != line.utf8.count {
-                emit(["kind": "pipe-error", "tag": tag])
-            }
+            enqueue(Int(index), stamp, pipe)
         }
         return nil
     }
@@ -188,9 +233,16 @@ private final class KeyboardPanel: NSPanel {
                     Thread.sleep(forTimeInterval: 0.09)
                 }
             } else {
-                for (index, (code, flags, text)) in sequence.enumerated() {
+                let stockFixture = args[1] == "stock-fixture"
+                guard stockFixture || args[1] == "pid" || stages.contains(where: { $0.0 == args[1] })
+                else { exit(2) }
+                for index in stockFixture ? stockSequence : Array(sequence.indices) {
+                    let (code, flags, text) = sequence[index]
                     emit(["kind": "send", "index": index, "code": code])
-                    for down in [true, false] { post(code, flags, text, down, aiTag + Int64(index), args[1], pid) }
+                    for down in [true, false] {
+                        post(code, flags, text, down, stockFixture ? 0 : aiTag + Int64(index),
+                             stockFixture ? "hid" : args[1], pid)
+                    }
                     Thread.sleep(forTimeInterval: 0.145)
                 }
             }
@@ -236,10 +288,16 @@ private final class KeyboardPanel: NSPanel {
                 DispatchQueue.main.async { app.stop(nil) }
             }
             withExtendedLifetime(panel) { app.run() }
-        case "tap" where (3...4).contains(args.count) && CGPreflightListenEventAccess():
-            guard let pid = pid_t(args[1]) else { exit(2) }
+        case "tap", "stock-tap":
+            guard (3...4).contains(args.count), CGPreflightListenEventAccess(),
+                  let pid = pid_t(args[1]), pid > 0 else { exit(2) }
+            let stock = args[0] == "stock-tap"
             let fd = args.count == 4 ? Int32(args[3]) : nil
-            let taps = stages.map { Tap($0.0, pid, args[2], fd) }
+            guard (args.count == 3 && (!stock || args[2] == "observe")) ||
+                (fd != nil && stages.contains(where: { $0.0 == args[2] }) && CGPreflightPostEventAccess())
+            else { exit(2) }
+            signal(SIGPIPE, SIG_IGN)
+            let taps = stages.map { Tap($0.0, pid, args[2], fd, stock: stock) }
             let ports = stages.enumerated().map { offset, stage -> CFMachPort in
                 guard let port = CGEvent.tapCreate(tap: stage.1, place: .headInsertEventTap,
                     options: stage.0 == args[2] && fd != nil ? .defaultTap : .listenOnly,
@@ -251,7 +309,7 @@ private final class KeyboardPanel: NSPanel {
                 return port
             }
             emit(["kind": "ready"])
-            CFRunLoopRunInMode(.defaultMode, 2.7, false)
+            CFRunLoopRunInMode(.defaultMode, stock ? 30 : 2.7, false)
             ports.forEach(CFMachPortInvalidate)
             withExtendedLifetime(taps) {}
         default: exit(2)

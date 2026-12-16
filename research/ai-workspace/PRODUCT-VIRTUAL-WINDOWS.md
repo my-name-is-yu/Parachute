@@ -433,6 +433,22 @@ The earlier Electron B received DOM focus, but that run did not directly establi
 
 Evidence: `history-{background,key,min,order,electron-marked}-*.log`, `history-windowserver.jsonl`, and the per-window evidence paths printed in those logs. No product code was changed; the CDP creation route is diagnostic only.
 
+### Does an existing window on V prevent key transfer?
+
+**Conditions.** On VM macOS 26.6.2 (25G83), use disposable same-process Chrome A/B, extended V with its own Space, and a fresh B with sampled AX focus before switching back to A. Require fresh marked `か` and sampled A focus before parking the anchor and again before moving B. The same-PID anchor was background-created by CDP and parked fully on V without a sampled activation or a logged active key/main appearance request at birth/park. This establishes the observable never-key precondition, not Chrome's private AppKit state. The controls either parked an AppKit peer at the same point or closed the Chrome anchor just before moving B. When an anchor remained, the external `SLSOrderWindow` attempt returned `1000`; it did not establish an ordering change. In both Chrome-anchor geometry trials, B nevertheless read below the anchor after the move.
+
+**Facts.** The same-PID anchor changed the focus outcome, not the IME outcome. After the geometry write, B joined V and WindowServer requested that B resign key appearance. The anchor received active key and main appearance requests and became Chrome's sampled AX-focused window in **2/2**. A blurred and ended composition in both. B's own active key/main requests were seen later, around anchor teardown, outside the measured move interval. Chrome's front PID did not change.
+
+Without a remaining same-PID anchor (AppKit peer or anchor removed), the geometry write requested active key and main appearance for B itself, B became sampled AX-focused, and A ended composition (**2/2 per control**). In both controls the minimize and park operations kept A's composition intact; the subsequent AX restore requested active key and main appearance for B and broke A's composition (**2/2 per control**).
+
+With the Chrome anchor present, the minimized park already transferred sampled focus from A to the anchor; the initial batch therefore did not dispatch restore in three such trials. In the follow-up, minimized parking again requested key/main appearance for the anchor and ended A's composition in **2/2**. With B still minimized on V and the anchor still present, reselecting A and establishing fresh marked `か` isolated the restore step: both restores requested active key/main appearance for B, B became the sampled AX-focused window, and A blurred and ended the new composition. The second gate does not make the overall minimize → park → restore sequence safe.
+
+**Inference.** Being the first Chrome window to appear on V is not necessary for the move to disrupt A. A same-PID window already on V can take focus instead of B. The successful membership and placement readback, followed by the anchor's appearance requests and AX focus, distinguish a changed focus recipient from a focus-safe move. They do not identify the internal selector or establish a WindowServer-wide rule for app activation.
+
+**Unverified.** Explicitly enforced ordering, Chrome's native key/main state, and selectors in Chrome/AppKit. No initial geometry/control arm preserved A, so no live rendering or relay check was dispatched for those arms. This does not supersede earlier checks of already-parked B after refocusing A.
+
+See [per-trial anchor evidence](evidence/window-anchor.jsonl). Reproduce with the VM fixture kit and `~/.devin-files/parachute-virtual-windows/anchor-loop.py`, from the repository root. It accepts `chrome`, `peer`, or `removed` paired with `geometry` or `restore` (for example, `chrome:geometry`). The raw WindowServer traces include teardown; do not count a request produced while closing the anchor as a move-time request.
+
 ### Appearance requests and background creation under separate Spaces
 
 The four matched WindowServer traces on returning to A show these client appearance requests (in order):

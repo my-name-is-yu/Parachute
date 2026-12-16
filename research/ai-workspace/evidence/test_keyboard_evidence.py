@@ -33,3 +33,22 @@ class KeyboardEvidenceTest(unittest.TestCase):
             self.assertEqual(row["aiTapCounts"], {"annotated:down": 5, "annotated:up": 5})
             self.assertEqual(row["front"], row["b"])
             self.assertIn("blur", [event["kind"] for event in row["composition"]])
+
+    def test_untagged_stock_calibration_classifies_and_filters_paired_events(self):
+        path = Path(__file__).with_name("stock-keyboard-calibration.jsonl")
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertEqual(Counter(row["arm"] for row in rows),
+                         {"stock-fixture:none": 1, "stock-fixture:value": 2})
+        for row in rows:
+            self.assertEqual(row["tags"], [0])
+            self.assertFalse(row["hasPayloadFields"])
+            if row["arm"] == "stock-fixture:none":
+                self.assertEqual(row["tapCounts"],
+                                 {f"{stage}:{kind}": 4 for stage in ("hid", "session", "annotated")
+                                  for kind in ("down", "up")})
+            else:
+                self.assertEqual(row["tapCounts"], {"hid:down:drop": 4, "hid:up:drop": 4})
+                self.assertEqual([action["index"] for action in row["proxy"]], [0, 1, 3, 4])
+                self.assertEqual(row["keys"]["B"], [])
+                self.assertEqual([e[1] for e in row["bDOM"] if e[0] == "keyboard-value"], ["x", "xy"])
+                self.assertEqual([e[2] for e in row["bDOM"] if e[0] == "submit"], [1])
