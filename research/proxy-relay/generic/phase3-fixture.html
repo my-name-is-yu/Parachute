@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html,body { margin:0; overflow:hidden; background:white }
+canvas { width:100vw; height:100vh; display:block; touch-action:none }
+input { position:absolute; left:30px; top:12px; font:18px system-ui }
+</style>
+<script type="module">
+const role=new URLSearchParams(location.search).get("role");
+document.title="Parachute Takeover "+role;
+const editor=document.body.appendChild(document.createElement("input"));
+editor.autofocus=true;
+const canvas=document.body.appendChild(document.createElement("canvas"));
+const ctx=canvas.getContext("2d");
+const events=window.events=[];
+let target, previous;
+window.disarm=()=>{ target=null; paint(); };
+window.arm=()=>{
+  const r=crypto.getRandomValues(new Uint32Array(2));
+  const left=previous ? previous.rx>=.60 : r[0]%2===0;
+  target=previous={rx:(left?.48:.66)+.06*r[0]/2**32,ry:.44+.23*r[1]/2**32};
+  paint();
+  return true;
+};
+function paint() {
+  canvas.width=innerWidth; canvas.height=innerHeight;
+  if (!target) return;
+  ctx.fillStyle="#6827b8";
+  ctx.fillRect(innerWidth*target.rx-17,innerHeight*target.ry-17,34,34);
+}
+addEventListener("resize",paint);
+paint();
+editor.focus();
+for (const type of ["input","compositionstart","compositionupdate","compositionend","blur"])
+  editor.addEventListener(type,e=>events.push({type,value:editor.value,composing:e.isComposing}));
+for (const type of ["pointermove","pointerdown","pointerup","pointercancel",
+                   "gotpointercapture","lostpointercapture","click"])
+  canvas.addEventListener(type,e=>{
+    if (!e.isTrusted) return;
+    if (type==="pointerdown") canvas.setPointerCapture(e.pointerId);
+    const hit=!!target && Math.abs(e.clientX-innerWidth*target.rx)<17 &&
+      Math.abs(e.clientY-innerHeight*target.ry)<17;
+    const ink=type==="pointermove" && e.buttons===1 && canvas.hasPointerCapture(e.pointerId);
+    if (ink) {
+      ctx.fillStyle="#18aeb2";
+      ctx.fillRect(e.clientX-5,e.clientY-5,10,10);
+    }
+    if (type==="click" && hit && role==="B") editor.focus();
+    events.push({type,x:e.clientX,y:e.clientY,buttons:e.buttons,hit,ink});
+  });
+window.read=()=>({events,value:editor.value,focused:document.hasFocus(),active:document.activeElement===editor});
+</script>
