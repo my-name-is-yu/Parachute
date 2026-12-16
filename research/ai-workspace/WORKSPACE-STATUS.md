@@ -116,6 +116,30 @@ Safari のインストール済み再試験ではパーク前にメニューを�
 
 生ログ: `~/.devin-files/parachute-virtual-windows/chrome-navigation-matrix-2.log`、同ディレクトリの `safari-tab-navigation-installed-1.log`。
 
+### Chromium 159：`set URL` 以外の遷移経路
+
+| 経路 | `Show()` / `Activate()` との関係（ソース） |
+|---|---|
+| Apple Events で空タブ → Omnibox の `AXValue` と `AXConfirm` | [`OmniboxViewViews::HandleAccessibleAction`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/chrome/browser/ui/omnibox/omnibox_view_views.cc) の値設定は `SetUserText` で止まる。[Cocoa の `accessibilityPerformConfirm`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/ui/accessibility/platform/ax_platform_node_cocoa.mm) は Return を実装していない。実際の Return で候補を確定できれば [`OpenCurrentURL`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/chrome/browser/ui/browser_commands.cc) から `Navigate` に入り、既存窓・同一タブでは `kShowWindow` を指定しない。ただし Return を B の Omnibox に届けるためにフォーカスを要求する別経路は安全と見なさない。 |
+| Apple Events で空タブ → `execute javascript "location.href=…"` | [AppleScript ハンドラー](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/chrome/browser/ui/cocoa/applescript/tab_applescript.mm) は DevTools の許可条件も確認し、メインフレームの分離ワールドで実行する。[`Location::SetLocation`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/third_party/blink/renderer/core/frame/location.cc) はフレームを遷移させ、通常の同一フレームの HTTP(S) 遷移は [`Navigator::OnBeginNavigation`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/content/browser/renderer_host/navigator.cc) のレンダラー起点経路に入る。前節の `set URL` → delegate → `Show()` は通らない。**Allow JavaScript from Apple Events** は Chrome のプロファイル設定であり、OS グローバル設定ではない。通常の Automation TCC とは別。 |
+| 同じ `_blank` リンクを `_self` に書き換えて AXPress | Blink の [`AXObject::OnNativeClickAction`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/third_party/blink/renderer/modules/accessibility/ax_object.cc) は文書内でユーザー操作として扱い、クリックを配送する。[`HTMLAnchorElement`](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.107/third_party/blink/renderer/core/html/html_anchor_element.cc) は `_self` なら同じフレームに遷移し、ここでも通常の HTTP(S) 遷移は renderer の `BeginNavigation` を使う。ページ内のフォーカス処理は残るが、前節の `Show()` 経路には入らない。同一タブの診断であり、新規バックグラウンドタブの実装にはならない。 |
+
+再起動後に `screencapture` と ABC を確認し、各バッチで仮想ディスプレイを 1 台だけ再利用した。未確定文字を作れなかった JS の 1 回だけやり直した。
+
+| 経路 | 有効試行 | 遷移結果 |
+|---|---:|---|
+| 空タブ → Omnibox `AXValue` + `AXConfirm` | 2/2 | 値の読み戻しと両 AX 呼び出しは成功。タブの URL は `chrome://newtab/` のまま。 |
+| 空タブ → Apple Events の `location.href` | 2/2 | B の新規タブが URL を読み込み、ナビゲーション前後で B の元タブが選択された。空タブ作成直後の一時選択は別工程。 |
+| `_blank` → `_self` に変更したリンクの AXPress | 2/2 | 元のタブが URL を読み込み、新規タブは増えなかった。 |
+
+上記 6 試行で B のキー外観要求と A の blur は記録されず、A は Return で「か」を確定した。アプリの AX focused element も A の入力欄のまま。これはウィンドウの内部キー状態を直接示すものではない。生ログ: `chrome-avoid-show.log`、`chrome-avoid-show-js-followup.log`（`~/.devin-files/parachute-virtual-windows/`）。
+
+試験版は Chrome 向けに、パーク済み窓のメニューから予備タブを用意し、`Prch/OTab` で HTTP(S) URL を受け取る操作を追加した。B の元タブを再選択してから、新規タブの分離ワールドで URL 遷移だけを実行する。B のタブ選択はタブ作成中に一時的に変わる。Chrome の設定は製品側で変更しない。
+
+インストール済み Chrome では、Chrome・Safari 併載候補と最終の Chrome 専用ビルドで各 1 回、同一 PID の A が変換中に製品イベントで B のバックグラウンドタブを開いた。プレビューを閉じたまま AX クリック・入力・スクロールがページに反映され、各 12/12 フレームでハッシュが異なり、物理画面との矩形交差は 0/12。B のキー外観要求と A の blur はなく、A は Return で「か」を確定した。B は元の矩形と Space 1 に戻った。別の Chrome 試行は AX 操作まで同結果だったが、ハーネスが復元メニュー名を見つけられなかった。最終ビルドのみの完全試行は 1 回。生ログ: `chrome-route-installed-{2,3,final-ime}.log`。
+
+Safari の併載候補は、インストール後の試験で窓を選択できず 2 回の E2E 条件を満たさなかったため、同梱していない。生ログ: `safari-route-installed-{1,2,3}.log`。
+
 ## 純正クライアントの利用可否
 
 VM は arm64、macOS 26.6.2。アプリ一覧・Spotlight に ChatGPT.app / Codex.app なし、PATH とグローバル npm に Codex CLI なし。公式デスクトップの DMG URL は HTTP 200（ダウンロード応答まで確認。未インストール）。[Skydive の提供条件](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac)は、Mac 版 ChatGPT に対象の Pro プランまたは Business Premium でサインインすること（地域条件あり）。[Codex のネイティブ Computer Use](https://openai.com/index/codex-for-almost-everything/) も ChatGPT ログインを案内しており、対象機能が有効なアカウント／ワークスペースと macOS の通常権限が必要。**Skydive、Codex Computer Use はどちらも操作試験未実施**。CLI で API キー認証が使えても、純正デスクトップのネイティブ配送経路を使える証拠はない。

@@ -9,4 +9,5 @@
 <key>LSUIElement</key><true/>
 <key>NSCameraUseContinuityCameraDeviceType</key><true/>
 <key>NSCameraUsageDescription</key><string>Shows video from the selected built-in Mac camera or iPhone camera on a virtual display and in an optional floating preview.</string>
+<key>NSAppleEventsUsageDescription</key><string>Opens background tabs in Google Chrome windows that you have parked with Parachute.</string>
 </dict></plist>

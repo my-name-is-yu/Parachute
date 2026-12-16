@@ -4,6 +4,14 @@
 #include <dlfcn.h>
 
 static NSString *const DisplayReconfigured = @"ParachuteDisplayReconfigured";
+static NSString *const ChromeBundle = @"com.google.Chrome";
+static constexpr AEEventClass WorkspaceEvents = 'Prch';
+static constexpr AEEventID OpenBackgroundTab = 'OTab';
+
+static NSString *scriptString(NSString *value) {
+    value = [value stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
+    return [NSString stringWithFormat:@"\"%@\"", [value stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""]];
+}
 
 static void displayReconfigured(CGDirectDisplayID display, CGDisplayChangeSummaryFlags flags, void *) {
     if (flags & kCGDisplayBeginConfigurationFlag) return;
@@ -126,6 +134,7 @@ static void moveToSpace(CGWindowID identifier, NSNumber *space) {
 @property(nonatomic) BOOL automatic;
 @property(nonatomic) BOOL requested;
 @property(nonatomic) NSNumber *hiddenAlpha;
+@property(nonatomic) NSString *spareTabReference;
 @end
 @implementation ParkedWindow
 @end
@@ -171,6 +180,8 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     _windowObservers = [NSMutableDictionary dictionary];
     _menu = [NSMenu new];
     _menu.delegate = self;
+    [NSAppleEventManager.sharedAppleEventManager setEventHandler:self
+        andSelector:@selector(openBackgroundTab:reply:) forEventClass:WorkspaceEvents andEventID:OpenBackgroundTab];
     _observingDisplays = CGDisplayRegisterReconfigurationCallback(displayReconfigured, nullptr) == kCGErrorSuccess;
     if (_observingDisplays)
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(displayChanged:)
@@ -183,6 +194,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 }
 
 - (void)dealloc {
+    [NSAppleEventManager.sharedAppleEventManager removeEventHandlerForEventClass:WorkspaceEvents andEventID:OpenBackgroundTab];
     [_timer invalidate];
     for (id observer in _windowObservers.allValues)
         CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource((__bridge AXObserverRef)observer), kCFRunLoopCommonModes);
@@ -365,9 +377,99 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     for (ParkedWindow *record in _parked.allValues) {
         NSMenu *controls = [NSMenu new];
         [self add:record.panel.visible ? @"Hide Preview" : @"Show Preview" action:@selector(togglePreview:) to:controls object:record];
+        if (record.contained && [self supportsBrowserTabs:record])
+            [self add:record.spareTabReference ? @"Prepare Spare Tab Again" : @"Enable Tab Opening…"
+                action:@selector(enableBrowserTabs:) to:controls object:record];
         [self add:@"Restore Window" action:@selector(restore:) to:controls object:record];
         NSString *title = record.contained ? record.title : [record.title stringByAppendingString:@" — placement changed"];
         [self add:title action:NULL to:menu object:nil].submenu = controls;
+    }
+}
+
+- (BOOL)supportsBrowserTabs:(ParkedWindow *)record {
+    NSString *bundle = [NSRunningApplication runningApplicationWithProcessIdentifier:record.pid].bundleIdentifier;
+    return [bundle isEqualToString:ChromeBundle];
+}
+
+- (NSString *)chromeTabScript:(ParkedWindow *)record URL:(NSString *)url {
+    CGRect frame = serverFrame(windowInfo(record.identifier));
+    if (CGRectIsEmpty(frame)) return nil;
+    NSMutableString *script = [NSMutableString stringWithFormat:
+        @"set matches to {}\nrepeat with candidate in windows\n"
+         "if bounds of candidate is {%.0f, %.0f, %.0f, %.0f} then set end of matches to id of candidate\n"
+         "end repeat\nif (count of matches) is not 1 then error \"Could not identify the parked Chrome window.\"\n"
+         "tell window id (item 1 of matches)\n"
+         "set keep to active tab index\nset spareID to %@\n"
+         "if spareID is in (id of every tab) then\n"
+         "if URL of tab id spareID is not \"chrome://newtab/\" then set spareID to \"\"\nend if\n"
+         "if spareID is not in (id of every tab) then\n"
+         "make new tab at end of tabs\nset spareID to id of last tab\n"
+         "set active tab index to keep\nend if\n",
+        CGRectGetMinX(frame), CGRectGetMinY(frame), CGRectGetMaxX(frame), CGRectGetMaxY(frame),
+        scriptString(record.spareTabReference ?: @"")];
+    [script appendString:@"execute tab id spareID javascript \"true\"\n"];
+    if (url) {
+        NSData *quotedURL = [NSJSONSerialization dataWithJSONObject:url options:NSJSONWritingFragmentsAllowed error:nil];
+        if (!quotedURL) return nil;
+        NSString *javascript = [NSString stringWithFormat:@"location.href=%@; void 0",
+            [[NSString alloc] initWithData:quotedURL encoding:NSUTF8StringEncoding]];
+        [script appendFormat:@"make new tab at end of tabs\nset openedID to id of last tab\n"
+                              "set active tab index to keep\nexecute tab id openedID javascript %@\n", scriptString(javascript)];
+    }
+    [script appendString:@"return spareID\nend tell\n"];
+    return script;
+}
+
+- (NSString *)runTabAction:(ParkedWindow *)record URL:(NSString *)url askPermission:(BOOL)ask {
+    [self check:record];
+    if (_parked[@(record.identifier)] != record || !record.contained || ![self supportsBrowserTabs:record])
+        return @"The target is not a parked Google Chrome window.";
+    NSAppleEventDescriptor *target = [NSAppleEventDescriptor descriptorWithProcessIdentifier:record.pid];
+    OSStatus permission = AEDeterminePermissionToAutomateTarget(target.aeDesc, kAECoreSuite, kAECreateElement, ask);
+    if (permission != noErr)
+        return permission == errAEEventWouldRequireUserConsent
+            ? @"Enable Tab Opening from the parked window's menu first."
+            : @"Allow Parachute to control Google Chrome in System Settings → Privacy & Security → Automation.";
+    NSString *body = [self chromeTabScript:record URL:url];
+    if (!body) return @"Could not identify the parked Chrome window.";
+    NSString *script = [NSString stringWithFormat:
+        @"with timeout of 4 seconds\ntell application id \"%@\"\n%@end tell\nend timeout", ChromeBundle, body];
+    NSDictionary *error;
+    NSAppleEventDescriptor *result = [[[NSAppleScript alloc] initWithSource:script] executeAndReturnError:&error];
+    if (!result)
+        return [NSString stringWithFormat:@"Chrome could not prepare or open the tab: %@",
+            error[NSAppleScriptErrorMessage] ?: @"Unknown error."];
+    record.spareTabReference = result.stringValue;
+    return nil;
+}
+
+- (void)enableBrowserTabs:(NSMenuItem *)sender {
+    _status = [self runTabAction:sender.representedObject URL:nil askPermission:YES];
+}
+
+- (void)openBackgroundTab:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
+    NSAppleEventDescriptor *args = [event paramDescriptorForKeyword:keyDirectObject];
+    int32_t identifier = [args descriptorAtIndex:1].int32Value;
+    NSString *url = [args descriptorAtIndex:2].stringValue;
+    NSURLComponents *parts = [NSURLComponents componentsWithString:url ?: @""];
+    NSString *scheme = parts.scheme.lowercaseString;
+    ParkedWindow *record = identifier > 0 ? _parked[@(identifier)] : nil;
+    NSString *error;
+    NSString *absolute = parts.URL.absoluteString;
+    if (args.descriptorType != typeAEList || args.numberOfItems != 2 || !absolute.length || !parts.host.length ||
+        !([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"]) ||
+        [url rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) {
+        error = @"Provide a parked window ID and an HTTP or HTTPS URL.";
+    } else if (!record.spareTabReference) {
+        error = @"Enable Tab Opening from the parked window's menu first.";
+    } else {
+        error = [self runTabAction:record URL:absolute askPermission:NO];
+    }
+    if (error) {
+        [reply setParamDescriptor:[NSAppleEventDescriptor descriptorWithInt32:errAEEventFailed] forKeyword:keyErrorNumber];
+        [reply setParamDescriptor:[NSAppleEventDescriptor descriptorWithString:error] forKeyword:keyErrorString];
+    } else {
+        [reply setParamDescriptor:[NSAppleEventDescriptor descriptorWithBoolean:YES] forKeyword:keyDirectObject];
     }
 }
 
