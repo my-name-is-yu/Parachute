@@ -292,13 +292,14 @@ static CGEventRef Rewrite(CGEventTapProxy proxy, CGEventType type, CGEventRef e,
 
 static void Send(NSString *route, const Route &sky, CGEventSourceRef source, pid_t pid, CGWindowID wid,
                  CGRect bounds, CGEventType type, CGPoint point, CGPoint previous, CGPoint raw, int64_t group,
-                 bool zeroDelta = false) {
+                 bool zeroDelta = false, CGEventFlags flags = 0) {
     BOOL hidRewrite = [route isEqual:@"rewrite"];
     CGEventRef event = CGEventCreateMouseEvent(source, type, hidRewrite ? raw : point, kCGMouseButtonLeft);
     CGEventSetIntegerValueField(event, kCGMouseEventClickState, type == kCGEventMouseMoved ? 0 : 1);
     CGEventSetIntegerValueField(event, kCGMouseEventDeltaX, zeroDelta ? 0 : llround(point.x - previous.x));
     CGEventSetIntegerValueField(event, kCGMouseEventDeltaY, zeroDelta ? 0 : llround(point.y - previous.y));
     CGEventSetDoubleValueField(event, kCGMouseEventPressure, type == kCGEventLeftMouseDown || type == kCGEventLeftMouseDragged ? 1 : 0);
+    if (flags) CGEventSetFlags(event,flags);
     if ([route isEqual:@"native"] || hidRewrite) {
         if (hidRewrite) {
             rewritePoint = point;
@@ -468,13 +469,30 @@ static void ObservePeerEvent(NSString *kind, NSEvent *event) {
 }
 @end
 
+@interface MousePeerWindow : NSWindow
+@end
+@implementation MousePeerWindow
+- (void)sendEvent:(NSEvent *)event {
+    ObservePeerEvent(@"mouse-peer-window",event);
+    [super sendEvent:event];
+}
+@end
+
 @interface MousePeerView : NSView
 @property (copy) NSString *path;
+@property BOOL capture;
+@property BOOL captured;
 @end
 @implementation MousePeerView
-- (void)mouseDown:(NSEvent *)event { ObservePeerEvent(@"mouse-peer-view",event); }
+- (void)mouseDown:(NSEvent *)event {
+    ObservePeerEvent(@"mouse-peer-view",event);
+    if (self.capture) self.captured = YES;
+}
 - (void)mouseDragged:(NSEvent *)event { ObservePeerEvent(@"mouse-peer-view",event); }
-- (void)mouseUp:(NSEvent *)event { ObservePeerEvent(@"mouse-peer-view",event); }
+- (void)mouseUp:(NSEvent *)event {
+    ObservePeerEvent(@"mouse-peer-view",event);
+    self.captured = NO;
+}
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
     Log(@"mouse-peer-drag-enter", @{@"point":XY(sender.draggingLocation)});
     return NSDragOperationCopy;
@@ -498,17 +516,31 @@ static int RunMousePeer(NSDictionary *config) {
     [NSApp finishLaunching];
     CGPoint topLeft = ReadPoint(config[@"point"]), size = ReadPoint(config[@"size"]);
     double top = NSMaxY(NSScreen.screens.firstObject.frame);
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(topLeft.x,top-topLeft.y-size.y,size.x,size.y)
+    bool capture = [config[@"capture"] boolValue];
+    Class windowClass = capture ? MousePeerWindow.class : NSWindow.class;
+    NSWindow *window = [[windowClass alloc] initWithContentRect:NSMakeRect(topLeft.x,top-topLeft.y-size.y,size.x,size.y)
         styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
     MousePeerView *view = [[MousePeerView alloc] initWithFrame:NSMakeRect(0,0,size.x,size.y)];
     view.path = config[@"path"];
+    view.capture = capture;
     [view registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     window.contentView = view;
     [window makeKeyAndOrderFront:nil];
     [window orderFrontRegardless];
     [NSApp activate];
+    id monitor = capture ? [NSEvent addLocalMonitorForEventsMatchingMask:
+        NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp handler:^NSEvent *(NSEvent *event) {
+            ObservePeerEvent(view.captured ? @"mouse-peer-monitor-captured" : @"mouse-peer-monitor",event);
+            if (view.captured && event.window != window) {
+                if (event.type == NSEventTypeLeftMouseDragged) [view mouseDragged:event];
+                if (event.type == NSEventTypeLeftMouseUp) [view mouseUp:event];
+                return nil;
+            }
+            return event;
+        }] : nil;
     Log(@"mouse-peer-ready", @{@"pid":@(getpid()), @"window":@(window.windowNumber)});
     [NSApp run];
+    if (monitor) [NSEvent removeMonitor:monitor];
     return 0;
 }
 
@@ -517,9 +549,10 @@ struct MousePeerProcess {
     ~MousePeerProcess() {
         if (task.running) [task terminate];
     }
-    pid_t start(CGRect box, NSString *path) {
+    pid_t start(CGRect box, NSString *path, bool capture) {
         task = [NSTask new];
-        NSDictionary *settings = @{@"point":XY(box.origin), @"size":@[@(box.size.width),@(box.size.height)], @"path":path};
+        NSDictionary *settings = @{@"point":XY(box.origin), @"size":@[@(box.size.width),@(box.size.height)],
+            @"path":path, @"capture":@(capture)};
         NSData *data = [NSJSONSerialization dataWithJSONObject:settings options:0 error:nil];
         task.executableURL = [NSURL fileURLWithPath:NSProcessInfo.processInfo.arguments.firstObject];
         task.arguments = @[@"--mouse-peer",[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]];
@@ -738,6 +771,80 @@ static CGRect AXBounds(id element) {
     return bounds;
 }
 
+static bool FinderNativeSource(NSDictionary *config, const Route &sky, CGEventSourceRef source, CGRect primary) {
+    NSString *sourcePath = config[@"sourcePath"];
+    NSString *receive = config[@"finderDestination"];
+    NSString *marker = config[@"finderMarker"];
+    bool text = [config[@"mode"] containsString:@"-textedit-"];
+    pid_t fromPID = 0, toPID = 0;
+    id target = FinderWindowForPath(receive,marker,toPID,CGPointMake(660,100),CGSizeMake(495,350));
+    id origin = DisposableWindow(text ? @"com.apple.TextEdit" : @"com.apple.finder",
+        text ? sourcePath.lastPathComponent : config[@"finderTitle"],fromPID,CGPointMake(65,100),CGSizeMake(480,350));
+    if (!target || !origin) {
+        Log(@"finder-native-source-gate", @{@"sourceWindow":@(origin != nil), @"targetWindow":@(target != nil)});
+        return false;
+    }
+    CGRect from = AXBounds(origin), to = AXBounds(target);
+    if (!CGRectContainsRect(primary,from) || !CGRectContainsRect(primary,to) || CGRectIntersectsRect(from,to))
+        return false;
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:fromPID];
+    [app activateWithOptions:0];
+    Pump(.25);
+    CGPoint previous = Pointer();
+    id item = nil;
+    if (text) {
+        CGPoint title = CGPointMake(CGRectGetMidX(from),CGRectGetMinY(from)+15);
+        Send(@"native",sky,source,fromPID,0,from,kCGEventMouseMoved,title,previous,previous,Now());
+        previous = title;
+        Pump(.6);
+        item = ReadAX((__bridge AXUIElementRef)origin,kAXProxyAttribute);
+    } else {
+        item = FindNamedAX(origin,sourcePath.lastPathComponent,9);
+        if (!item) item = FindNamedAX(origin,sourcePath.lastPathComponent.stringByDeletingPathExtension,9);
+    }
+    CGRect frame = AXBounds(item);
+    CGPoint start = CGPointMake(CGRectGetMidX(frame),CGRectGetMidY(frame));
+    CGPoint end = CGPointMake(CGRectGetMidX(to),CGRectGetMidY(to));
+    bool ready = !CGRectIsNull(frame) && CGRectContainsPoint(from,start) && Front() == fromPID;
+    Log(@"finder-native-source-gate", @{@"ready":@(ready), @"proxyIcon":@(text && item), @"sourcePID":@(fromPID),
+        @"targetPID":@(toPID), @"front":@(Front())});
+    bool copied = false;
+    if (ready) {
+        CGEventSourceSetUserData(source,dragTraceTag);
+        DragEventTrace trace;
+        trace.start(toPID);
+        Log(@"comparison-begin", @{@"start":XY(start), @"target":XY(end)});
+        Send(@"native",sky,source,fromPID,0,from,kCGEventMouseMoved,start,previous,previous,Now());
+        Pump(.1);
+        Send(@"native",sky,source,fromPID,0,from,kCGEventLeftMouseDown,start,start,start,Now(),false,kCGEventFlagMaskAlternate);
+        Pump(text ? .7 : .15);
+        previous = start;
+        for (int i = 1; i <= 12; ++i) {
+            double fraction = i/12.0;
+            CGPoint point = CGPointMake(round(start.x+(end.x-start.x)*fraction),round(start.y+(end.y-start.y)*fraction));
+            Send(@"native",sky,source,fromPID,0,from,kCGEventLeftMouseDragged,point,previous,previous,Now(),false,kCGEventFlagMaskAlternate);
+            previous = point;
+            Pump(.1);
+        }
+        Pump(.5);
+        Send(@"native",sky,source,toPID,0,to,kCGEventLeftMouseUp,previous,previous,previous,Now(),false,kCGEventFlagMaskAlternate);
+        NSString *expected = [receive stringByAppendingPathComponent:sourcePath.lastPathComponent];
+        NSData *payload = [NSData dataWithContentsOfFile:sourcePath];
+        for (int i = 0; i < 20 && !copied; ++i) {
+            Pump(.1);
+            copied = [payload isEqual:[NSData dataWithContentsOfFile:expected]];
+        }
+        CGEventSourceSetUserData(source,0);
+        Log(@"finder-native-source-result", @{@"exactCopy":@(copied), @"source":sourcePath, @"destination":expected});
+        Log(@"comparison-end", @{@"healthy":@(copied)});
+    }
+    for (id window in @[target,origin]) {
+        id close = ReadAX((__bridge AXUIElementRef)window,kAXCloseButtonAttribute);
+        if (close) AXUIElementPerformAction((__bridge AXUIElementRef)close,kAXPressAction);
+    }
+    return copied;
+}
+
 static CGRect TextGlyph(id editor, CFIndex index) {
     CFRange range = CFRangeMake(index,1);
     AXValueRef value = AXValueCreate(kAXValueTypeCFRange, &range);
@@ -890,7 +997,8 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     bool humanThumb = [mode containsString:@"-thumb-"];
     bool sameThumb = [mode containsString:@"-same-thumb-"];
     bool phase20 = [mode containsString:@"-phase20-"];
-    bool phase21 = [mode containsString:@"-phase21-"] || [mode containsString:@"-phase22-"];
+    bool phase23 = [mode containsString:@"-phase23-"];
+    bool phase21 = [mode containsString:@"-phase21-"] || [mode containsString:@"-phase22-"] || phase23;
     bool mousePeer = [mode containsString:@"-appkit-"];
     bool sameApp = [mode containsString:@"-sameapp-"];
     bool separateDisplay = [mode containsString:@"-virtual-dest-"];
@@ -903,6 +1011,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     bool peer = [mode containsString:@"-peer-"];
     bool separatePeer = [mode containsString:@"-separate-peer-"];
     bool pauseFeed = [mode containsString:@"-pause-feed-"];
+    bool reactivate = [mode containsString:@"-reactivate-"];
     bool peerOnly = peer && !overlap;
     bool scheduled = humanThumb || primed || [mode containsString:@"-after-"];
     NSString *destination = config[@"fileDestination"];
@@ -928,7 +1037,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     id editor = nil, finderWindow = nil;
     MousePeerProcess mouseReceiver{};
     if (mousePeer) {
-        chromePID = mouseReceiver.start(chromeBox,path);
+        chromePID = mouseReceiver.start(chromeBox,path,phase23);
         NSDictionary *row = nil;
         for (int i = 0; chromePID && i < 30; ++i) {
             row = ChromeWindow(chromePID);
@@ -1048,6 +1157,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     };
     CGPoint parked = Pointer();
     const Route *route = &sky;
+    NSRunningApplication *humanApp = reactivate ? [NSRunningApplication runningApplicationWithProcessIdentifier:chromePID] : nil;
     Log(@"comparison-begin", @{@"target":XY(target), @"destination":destination,
         @"inputPID":@(chromePID), @"wallSeconds":@(NSDate.date.timeIntervalSince1970)});
     const char *trace = getenv("PARACHUTE_DRAG_TRACE");
@@ -1123,6 +1233,10 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
                         CGEventType type = phase == 0 ? kCGEventLeftMouseDown :
                             phase == 10 ? kCGEventLeftMouseUp : kCGEventLeftMouseDragged;
                         if (phase == 0) {
+                            if (humanApp) {
+                                BOOL activated = [humanApp activateWithOptions:0];
+                                Log(@"proxy-file-reactivate", @{@"activated":@(activated), @"front":@(Front())});
+                            }
                             Send(@"native",*route,source,chromePID,chromeWID,chromeBox,kCGEventMouseMoved,p,home,home,Now());
                             usleep(25000);
                         }
@@ -2040,7 +2154,8 @@ static int Run(NSDictionary *config) {
         @"chromeBounds":@[@(box.origin.x),@(box.origin.y),@(box.size.width),@(box.size.height)],
         @"chromeOrigin":XY(origin), @"page":page, @"ai":XY(ai), @"panelWindow":@(panelID), @"markerCalibrated":@(capture.baseline)});
     if (comparison) {
-        BOOL ok = [mode hasPrefix:@"compare-proxy-file-"]
+        BOOL ok = [mode hasPrefix:@"compare-finder-phase23-"] ? FinderNativeSource(config,sky,source,main)
+            : [mode hasPrefix:@"compare-proxy-file-"]
             ? CompareProxyFile(config,sky,source,(FileDragSource *)counter,pid,wid,box,origin,ai,main)
             : [mode isEqual:@"compare-geometry-stream"]
             ? WarpRoundTrip(sky,source,pid,wid,box,main,start,ai,stream)

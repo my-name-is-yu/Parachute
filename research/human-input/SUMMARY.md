@@ -22,4 +22,10 @@
 
 **別プロセス（Phase 22）：** AI の OS ドラッグを別の所有 AppKit プロセスから開始しても、Chrome の選択は 0/3、TextEdit への挿入は単独・重複とも 3/3。人間の押下中に AI の入力供給だけを止めても選択・挿入とも 0/3。OS セッション自体の中断・再開は未検証。
 
+**最初のクリックの受理条件（Phase 23）：** Chromium の override から AppKit 本体の NSWindow sendEvent: に進んでいた。AI が先にドラッグしていても hit-test は Chromium のビューを返したが、AppKit の view:acceptsFirstMouseEvent:initialKeyWindow: は false（3/3）で、ビューに押下が届かなかった。詳細トレースの各 1 回では、単独時に内部の _isKeyWindow が true、重複時に _isKeyWindow と _hostWindowIsKey がともに false。重複時にも対象・初期・公開 API の現在の key window の番号は一致した。使い捨てスナップショット内だけで受理結果を true にすると、正確な選択は 0/3 から 3/3 に戻った（単独 3/3）。ドラッグによって内部の key-window 判定が変わる理由は未特定。この変更は診断専用で、配布する proxy の回避策ではない。
+
+**Finder（Phase 23）：** Finder→Finder は 2/3、TextEdit のファイルアイコン→Finder は 1/3 で正確なコピーを確認した。VM で一律にコピー不能ではないが、native の対照は再現性基準の 3/3 に届かなかった。no-warp の再計測は見送り、実機で再試験する。
+
+**回避の比較（Phase 23）：** drag 登録・NSApp/NSWindow の override・ローカル capture を持つ所有 AppKit peer では、単独・AI-first とも最初の押下はビューまで 3/3 届いた。未改造 Chrome に人間の押下直前に activation を要求しても選択は 0/3（単独 3/3、activation なしの重複 0/3）。いずれの重複条件でも AI の挿入と双方の次クリックは 3/3。連続する二つのジェスチャーを維持する回避策は未確認。
+
 **未解決：** 他の OS ビルド・配布署名、Finder と二重 OS ドラッグの再現性、実機のトラックパッド／マウス、Retina とディスプレイ境界、IME と tooltip の連続性、stock Skydive との共存。実機では純正 Skydive を観察するだけで、停止経路には触れない。[比較・再現](COMPARISON.md) · [設計](ARCHITECTURE.md) · [実機チェックリスト](REAL-MAC-CHECKLIST.md)

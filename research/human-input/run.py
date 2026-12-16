@@ -81,6 +81,11 @@ COMPARISON_MODES += (
     "compare-proxy-file-finder-phase22-centered-native",
     "compare-proxy-file-finder-phase22-centered-input-solo",
     "compare-proxy-file-finder-phase22-centered-input-overlap",
+    "compare-finder-phase23-finder-source",
+    "compare-finder-phase23-textedit-source",
+    "compare-proxy-file-text-phase23-appkit-selection-human",
+    "compare-proxy-file-text-phase23-appkit-input-primed-selection-overlap",
+    "compare-proxy-file-text-phase23-input-primed-reactivate-selection-overlap",
 )
 EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "sky-hover-dual",
                "cdp-dual", "alternative-dual", "alternative-hover", "alternative-handover", "alternative-hover-handover",
@@ -399,10 +404,12 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
 
         launch = None
         try:
+            finder_native_source = mode.startswith("compare-finder-phase23-")
             proxy_file = mode.startswith("compare-proxy-file-")
             file_destination = mode.split("-")[3] if proxy_file else None
-            use_textedit = mode.startswith(("compare-drop-", "compare-textedit-", "compare-finder-text-")) or file_destination == "text"
-            use_finder = mode.startswith("compare-finder-")
+            use_textedit = (mode.startswith(("compare-drop-", "compare-textedit-", "compare-finder-text-")) or
+                            file_destination == "text" or mode == "compare-finder-phase23-textedit-source")
+            use_finder = mode.startswith("compare-finder-") and not (finder_native_source and use_textedit)
             if use_textedit:
                 if subprocess.run(["pgrep", "-x", "TextEdit"], capture_output=True).returncode != 1:
                     raise RuntimeError("TextEdit must be closed before the disposable inter-app probe")
@@ -430,6 +437,13 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                 finder_file = folder / "ParachuteFile.txt"
                 finder_file.write_text("Parachute synthetic file token")
                 subprocess.run(["open", "-R", str(finder_file)], check=True, timeout=5)
+                time.sleep(.5)
+            if finder_native_source:
+                receive = Path(profile) / f"Parachute Receive {Path(profile).name}"
+                receive.mkdir()
+                finder_marker = receive / f"Fixture {Path(profile).name}"
+                finder_marker.touch()
+                subprocess.run(["open", "-R", str(finder_marker)], check=True, timeout=5)
                 time.sleep(.5)
             if proxy_file:
                 payload = Path(profile) / (f"ParachuteFile-{Path(profile).name}.txt"
@@ -536,6 +550,9 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                 config["comparisonDropTitle"] = destination.name
             if use_finder:
                 config.update(finderTitle=folder.name, finderFile=finder_file.name)
+            if finder_native_source:
+                config.update(finderDestination=str(receive), finderMarker=str(finder_marker),
+                              sourcePath=str(destination if use_textedit else finder_file))
             if proxy_file:
                 config.update(proxyFile=str(payload), fileDestination=file_destination)
                 if file_destination == "finder":
@@ -798,6 +815,8 @@ def main():
         if row["status"] != 0 or not row["normalRestore"]:
             return False
         if mode in COMPARISON_MODES:
+            if mode.startswith("compare-finder-phase23-"):
+                return True
             if mode == "compare-geometry-stream":
                 return True
             sample = row["comparison"]

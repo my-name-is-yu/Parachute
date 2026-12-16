@@ -536,6 +536,32 @@ python3 -B run.py --runs 3 --modes compare-proxy-file-finder-phase22-centered-na
 
 For the uninstrumented snapshot control, omit `--trace-chromium-drag` and use a fresh output path. For the Finder trace, run `sudo -n fs_usage -w -f filesys -t 52 | awk '/ParachuteFile|Parachute Receive/' >.work/phase22-repro/finder-fs.log` in a separate terminal during the native trials. For the positive control, create and rename a unique synthetic file whose name starts with `ParachuteFile` during the capture.
 
+## Phase 23 — Chromium dispatch predicate and native Finder quick checks
+
+The snapshot trace resolved the original selector implementations by image: BrowserCrApplication and NativeWidgetMacNSWindow own Chromium overrides; the next NSWindow sendEvent: call is AppKit's base implementation on the NativeWidgetMacNSWindow instance. No separate ChromeEventProcessingWindow override was observed. CommandDispatcher preSendEvent: and AppKit's _tryWindowDragWithEvent: returned false before AppKit entered _reallySendEvent:isDelayedEvent: and _handleMouseDownEvent:isDelayedEvent:. In the AI-first arm, hit testing still returned RenderWidgetHostViewCocoa, but AppKit's view:acceptsFirstMouseEvent:initialKeyWindow: returned false and the view's mouseDown: was never called (3/3).
+
+The loaded AppKit's arm64 disassembly shows that the first-mouse helper compares toolbar-associated window relationships and otherwise tail-calls the hit view's acceptsFirstMouse:. In one deeper solo/overlap pair, the private _isKeyWindow was true solo; on the failed down, both _isKeyWindow and _hostWindowIsKey returned false, then the hit view's acceptsFirstMouse: returned false. The target, initial key window and publicly reported current key window had the same window number in the rejecting trials; currentEvent was leftMouseDown and pressedMouseButtons was 1. The private key-window result therefore differs from the public key-window identity in this trace. Which state the active drag changes upstream of that private result remains unknown; no direct CGEventSource, draggingSession, pasteboard or WindowServer read was established in the first-mouse helper. As a counterfactual, changing only the helper's false return to true for the tagged down in the disposable snapshot restored exact selection 3/3 (ordinary solo 3/3, ordinary AI-first 0/3), with exact AI insertion and both next clicks 3/3. The snapshot override is a diagnostic, not a proxy workaround.
+
+Native quick checks, three trials each, used Finder-to-Finder and a TextEdit file-proxy source to Finder. Exact copies were 2/3 and 1/3 respectively. These are not reliable native baselines, so no no-warp Finder matrix was run. Finder is not strict 0/3 from these quick checks, but remains VM-unreliable and requires the real-Mac checklist.
+
+The owned AppKit peer registered the file URL type and used NSApplication and NSWindow sendEvent: overrides plus a local event monitor and a view-local capture latch. Its initial down reached the monitor, window and view 3/3 solo and 3/3 AI-first. It delivered 8/9/8 of nine drag events solo and 8/8/8 AI-first, with the up and following click delivered 3/3 in both arms. AI insertion into TextEdit succeeded 3/3. This setup does not reproduce the Chromium down loss and does not claim to duplicate Chromium's exact Widget capture implementation.
+
+| Stock Chrome / TextEdit | Exact human selection | AI insertion | Human next click | AI next proxy click |
+|---|---:|---:|---:|---:|
+| Human alone | 3/3 | — | 3/3 | — |
+| Established AI OS drag | 0/3 | 3/3 | 3/3 | 3/3 |
+| Same overlap, request Chrome activation immediately before the press | 0/3 | 3/3 | 3/3 | 3/3 |
+
+The activation request returned success 3/3, with Chrome already frontmost. It neither stopped the AI OS session nor restored the human selection. The follow-up click occurred after the drag; the AI follow-up was an owned-proxy click, not a second OS drop. No continuous avoidance was verified.
+
+### Phase 23 reproduction
+
+    mkdir -p .work/phase23-repro
+    PARACHUTE_WINDOW_CODE=1 python3 -B run.py --runs 3 --chromium-snapshot 1774315 --trace-chromium-drag --modes compare-proxy-file-text-phase22-solo-selection-human compare-proxy-file-text-phase22-input-primed-selection-overlap --output .work/phase23-repro/dispatch.jsonl
+    PARACHUTE_ACCEPT_FIRST_MOUSE=1 python3 -B run.py --runs 3 --chromium-snapshot 1774315 --trace-chromium-drag --modes compare-proxy-file-text-phase22-input-primed-selection-overlap --output .work/phase23-repro/firstmouse.jsonl
+    python3 -B run.py --runs 3 --modes compare-proxy-file-text-phase23-appkit-selection-human compare-proxy-file-text-phase23-appkit-input-primed-selection-overlap compare-proxy-file-text-phase22-solo-selection-human compare-proxy-file-text-phase22-input-primed-selection-overlap compare-proxy-file-text-phase23-input-primed-reactivate-selection-overlap --output .work/phase23-repro/peer-stock.jsonl
+    python3 -B run.py --runs 3 --modes compare-finder-phase23-finder-source compare-finder-phase23-textedit-source --output .work/phase23-repro/finder.jsonl
+
 ## Still open
 
 - Finder's in-app drag events, TextEdit's incoming-drop callbacks, TextEdit hover, selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. Native thumb tests and Chrome's explicit DOM pointer capture are distinct tests, not proof of arbitrary OS capture.
