@@ -1,0 +1,13 @@
+{"aDisplay":1,"aTitle":" [Not Saved]  (41.9 MiB) *","aWindow":1075,"bDisplay":2,"bTitle":"focus-b.ppm (2.6 MiB) ","bWindow":1067,"cursorInsideB":true,"phase":"identity","stable":true,"time":2455.0516492500001}
+{"axElementDescription":"","axElementTitle":"","axElementWindow":"unavailable","axRole":"AXGroup","axWindow":"A","frontPID":9511,"phase":"baseline","time":2455.0651000416669}
+{"enter":true,"kind":24,"pen":true,"phase":"post","time":2455.0913484583334,"window":1067,"x":270,"y":325}
+{"axElementDescription":"","axElementTitle":"","axElementWindow":"unavailable","axRole":"AXGroup","axWindow":"A","frontPID":9511,"phase":"registered","time":2455.3003158750003}
+{"enter":false,"kind":5,"pen":true,"phase":"post","time":2455.3185043333333,"window":1067,"x":270,"y":325}
+{"axElementDescription":"","axElementTitle":"","axElementWindow":"unavailable","axRole":"AXGroup","axWindow":"A","frontPID":9511,"phase":"after-first-move","time":2455.4819615833335}
+{"enter":false,"kind":5,"pen":true,"phase":"post","time":2456.195162125,"window":1067,"x":310,"y":345}
+{"phase":"pre-press-receipt","proximityCount":1,"tabletPoints":2,"time":2456.3805165833337}
+{"axElementDescription":"","axElementTitle":"","axElementWindow":"unavailable","axRole":"AXGroup","axWindow":"A","frontPID":9511,"phase":"after-second-move","time":2456.3955449583336}
+{"enter":false,"kind":1,"pen":true,"phase":"post","time":2456.4173822500002,"window":1067,"x":310,"y":345}
+{"axElementDescription":"","axElementTitle":"","axElementWindow":"unavailable","axRole":"AXGroup","axWindow":"B","frontPID":9511,"phase":"press","time":2456.7636493750001}
+{"enter":false,"kind":2,"pen":true,"phase":"post","time":2456.7848624583335,"window":1067,"x":310,"y":345}
+{"enter":false,"kind":24,"pen":true,"phase":"post","time":2456.7926840416667,"window":1067,"x":310,"y":345}

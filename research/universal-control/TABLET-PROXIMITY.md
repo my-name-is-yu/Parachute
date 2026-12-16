@@ -106,12 +106,72 @@ local receipt tuples matched across runs, including release and next click;
 this is not an OS-key-window or a physical input continuity test.
 
 The optional same-Krita, two-window `FocusOut` test with pre-press pen moves
-at 470/870 ms was not run. The dwell here follows a **pressed** move and
-precedes release, not a second pre-press move. These results do not test
-CanvasSwitcher's threshold or establish whether internal focus changed,
-whether an OS key window changed, or whether a Krita A window's selection
-and next action were preserved.
+at 470/870 ms is reported separately below. The dwell here follows a
+**pressed** move and precedes release, not a second pre-press move.
 
 [Follow-up evidence](tablet-dwell-evidence/) contains the phase plan,
 direct first-move and held captures, held proxy captures, timing and identity
 traces, QPA logs and losslessly compressed saved PPMs.
+
+## Same-process focus: B pen hover with A focused
+
+Krita 5.3.5, two new disposable processes (one per arm), each with two
+top-level windows in that **same** PID. B was a fresh white 900×650 PPM on
+virtual display 2. A was a separate new document on display 1 with Select All
+active and AX focus on a non-text `AXGroup`. Verified that B had AX focus,
+then raised A and verified that A had it before sending proximity enter and
+two zero-pressure pen moves to B. This establishes loss of B's externally
+observed window focus, not receipt of the B canvas widget's `QEvent::FocusOut`.
+
+| Programmed move gap | Measured PID-tap gap | Before press | At B press |
+|---|---:|---|---|
+| 470 ms | 474.4 ms | Both tablet moves logged with zero pressure and no buttons. AX focused window A after each move. | Cocoa logged the tablet down; AX focused window B. |
+| 870 ms | 876.7 ms | Same. | Same. |
+
+The foreground **process** stayed Krita. The two windows' native title-bar
+button colours swapped from A to B in both trials after the press, consistent
+with an OS key-window change. Neither `NSApp.keyWindow` nor the private
+CanvasSwitcher, its input-widget check, timer, or internal canvas focus was
+read directly. The AX observations are discrete samples and do not exclude
+transient changes. No 470/870 ms difference was observed at those samples.
+The upstream [CanvasSwitcher](https://github.com/KDE/krita/blob/master/libs/ui/input/kis_input_manager_p.cpp)
+arms on widget `FocusOut` and distinguishes hover from press/release; the
+press result does not establish that the hover threshold fired.
+
+The focus guard stopped **at press** in both trials. It sent only a matching
+pen-up at the press position and proximity leave for cleanup; Cocoa logged
+both. No drag continuation or next click was sent while preserving A.
+B's after images were byte-identical and contained a single dab. A's
+selection outline was still visible; after explicitly re-raising A as a
+separate recovery step, Deselect was enabled and pressing it through AX
+disabled it in both runs. This shows selection survival and an action after
+recovery, not uninterrupted A next-click delivery. The real pointer did not
+move and the shared button state stayed released; the parked pointer happened
+to be inside B, so pre-press admission with the pointer outside B is untested.
+
+### Reproduce on the isolated VM
+
+Launch with a new short-path dedicated profile as above, using the exact
+blank filename `focus-b.ppm` and `QT_LOGGING_RULES` containing
+`qt.qpa.input.tablet.debug=true;qt.qpa.events.debug=true;qt.qpa.window.debug=true`,
+redirected to `$profile/krita.log`. Recheck the HID inventory and verify PID,
+executable, profile, window and display identities before operating. Use
+Window → New Window and File → New for A, place B at `(-1190,48)` on display
+2 and A at `(35,90)` on display 1. After creating the blank A canvas, raise B
+then A via AX, Select All in A, and verify the non-text focused element and
+that Deselect is enabled. Wait for A's title to settle and take both before
+captures. Use a fresh process and documents in the other arm.
+
+```sh
+xcrun swiftc -swift-version 6 -D COORDINATE_RELAY -parse-as-library \
+  Control.swift KritaFocusProbe.swift -o .work/krita-focus-probe
+.work/mouse-tap "$pid" 7 > "$tap_log" &
+.work/krita-focus-probe "$pid" "$a_window" "$b_window" 1 2 \
+  "$gap_ms" "$profile" "$a_exact_ax_title" > "$probe_log"
+```
+
+Capture A and B before any recovery. A nonzero exit with `axWindow=B` at
+`press` is the measured guard stop; do not rerun or send a next click to
+make the arm complete. Check the QPA bracket and tagged tap, not the post
+trace alone. [Evidence](krita-focus-evidence/) includes both arms' focus
+samples, PID ingress, receiver logs, selection recovery and window images.

@@ -1,0 +1,3 @@
+470 ms: actual hover gap 474.4 ms; AX A/A/A -> B (press); QPA 2 moves/down/cleanup up, enter/leave; capped RGB pixel counts {'a-before': 492, 'a-after': 0, 'b-before': 0, 'b-after': 492}
+870 ms: actual hover gap 876.7 ms; AX A/A/A -> B (press); QPA 2 moves/down/cleanup up, enter/leave; capped RGB pixel counts {'a-before': 492, 'a-after': 0, 'b-before': 0, 'b-after': 492}
+B post-abort captures byte-identical

@@ -1,0 +1,30 @@
+[
+  9511,
+  1075,
+  " [Not Saved]  (41.9 MiB) *",
+  {
+    "Height": 607,
+    "Width": 1066,
+    "X": 35,
+    "Y": 90
+  }
+]
+action AXRaise of window  [Not Saved]  (41.9 MiB) * of application process krita
+ [Not Saved]  (41.9 MiB) *, true
+action AXPress of menu item Deselect of menu Select of menu bar item Select of menu bar 1 of application process krita
+ [Not Saved]  (41.9 MiB) *, false
+[
+  8917,
+  1025,
+  " [Not Saved]  (41.9 MiB) *",
+  {
+    "Height": 607,
+    "Width": 1066,
+    "X": 35,
+    "Y": 90
+  }
+]
+action AXRaise of window  [Not Saved]  (41.9 MiB) * of application process krita
+ [Not Saved]  (41.9 MiB) *, true
+action AXPress of menu item Deselect of menu Select of menu bar item Select of menu bar 1 of application process krita
+ [Not Saved]  (41.9 MiB) *, false
