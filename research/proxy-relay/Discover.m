@@ -81,18 +81,28 @@ static NSNumber *DockLists(NSString *name) {
 
 static void PixelStep(SCContentFilter *filter, SCStreamConfiguration *config, CGRect frame, pid_t pid,
                       NSString *route, pid_t front, NSUInteger stage, NSUInteger retry,
-                      CGPoint previous, uint64_t posted) {
+                      CGPoint previous, uint64_t posted, SCContentFilter *display, BOOL metrics) {
+    uint64_t requested = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (display) [SCScreenshotManager captureImageWithFilter:display configuration:config
+        completionHandler:^(CGImageRef image, NSError *error) {
+            NSArray *match = image ? PixelButton(image, stage) : @[];
+            Output(@{@"stage": @"display-screenshot", @"step": @(stage), @"requested": @(requested),
+                     @"t": @(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)), @"error": @(error.code),
+                     @"expectedPixels": @(match.count != 0)});
+        }];
     [SCScreenshotManager captureImageWithFilter:filter configuration:config
         completionHandler:^(CGImageRef image, NSError *error) {
         if (!image) { Output(@{@"stage": @"pixel screenshot", @"error": @(error.code)}); exit(6); }
         NSArray *hit = PixelButton(image, stage);
         CGPoint point = hit.count ? CGPointMake(frame.origin.x + frame.size.width * [hit[0] doubleValue],
                                                 frame.origin.y + frame.size.height * [hit[1] doubleValue]) : CGPointZero;
+        if (metrics) Output(@{@"stage": @"window-screenshot", @"step": @(stage), @"requested": @(requested),
+                             @"t": @(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)), @"expectedPixels": @(hit.count != 0)});
         if (!hit.count || (stage && hypot(point.x - previous.x, point.y - previous.y) < 40)) {
             if (!retry) { Output(@{@"stage": @"pixel timeout", @"step": @(stage)}); exit(7); }
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 75 * NSEC_PER_MSEC),
                            dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                PixelStep(filter, config, frame, pid, route, front, stage, retry - 1, previous, posted);
+                PixelStep(filter, config, frame, pid, route, front, stage, retry - 1, previous, posted, display, metrics);
             });
             return;
         }
@@ -102,6 +112,11 @@ static void PixelStep(SCContentFilter *filter, SCStreamConfiguration *config, CG
         if (stage == 3) exit(0);
         if (FrontPID() != front) { Output(@{@"stage": @"front changed"}); exit(8); }
         uint64_t mouseUp = 0;
+        BOOL restore = [route hasPrefix:@"session-restore"];
+        CGEventRef before = restore ? CGEventCreate(NULL) : NULL;
+        BOOL canRestore = before != NULL;
+        CGPoint initial = before ? CGEventGetLocation(before) : CGPointZero;
+        if (before) CFRelease(before);
         for (int i = 0; i < 2; ++i) {
             CGEventRef event = CGEventCreateMouseEvent(NULL, i ? kCGEventLeftMouseUp : kCGEventLeftMouseDown,
                                                        point, kCGMouseButtonLeft);
@@ -113,7 +128,17 @@ static void PixelStep(SCContentFilter *filter, SCStreamConfiguration *config, CG
             CFRelease(event);
             if (!i) usleep(30000);
         }
-        PixelStep(filter, config, frame, pid, route, front, stage + 1, 18, point, mouseUp);
+        if (canRestore) {
+            if ([route isEqual:@"session-restore-delayed"]) usleep(100000);
+            CGEventRef current = CGEventCreate(NULL);
+            CGPoint cursor = current ? CGEventGetLocation(current) : CGPointZero;
+            BOOL atClick = current && hypot(cursor.x - point.x, cursor.y - point.y) < 2;
+            if (current) CFRelease(current);
+            CGError restored = atClick ? CGWarpMouseCursorPosition(initial) : kCGErrorCannotComplete;
+            Output(@{@"stage": @"cursor-restore", @"step": @(stage), @"called": @(atClick),
+                     @"status": @(restored), @"mouseUp": @(mouseUp), @"t": @(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))});
+        }
+        PixelStep(filter, config, frame, pid, route, front, stage + 1, 18, point, mouseUp, display, metrics);
     }];
 }
 
@@ -123,8 +148,10 @@ int main(int argc, const char **argv) {
         NSString *appName = @(argv[1]), *windowName = @(argv[2]);
         NSString *element = argc == 4 ? @(argv[3]) : nil;
         NSString *route = argc == 5 ? @(argv[4]) : nil;
+        BOOL metrics = route && !strcmp(argv[3], "--pixels-metrics");
         BOOL listing = argc == 3;
-        if (route && (strcmp(argv[3], "--pixels") || ![@[@"pid", @"hid", @"session"] containsObject:route] ||
+        if (route && ((!metrics && strcmp(argv[3], "--pixels")) ||
+                      ![@[@"pid", @"hid", @"session", @"session-restore", @"session-restore-delayed"] containsObject:route] ||
                       !CGPreflightPostEventAccess())) return 2;
         if (!route && !AXIsProcessTrusted()) return 2;
         NSArray *cg = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID));
@@ -175,7 +202,13 @@ int main(int argc, const char **argv) {
             config.ignoreShadowsSingleWindow = YES;
             config.showsCursor = NO;
             if (route) {
-                PixelStep(filter, config, cgFrame, pid, route, FrontPID(), 0, 18, CGPointZero, 0);
+                SCContentFilter *display = nil;
+                if (metrics) for (SCDisplay *entry in content.displays) {
+                    if (!CGRectContainsRect(entry.frame, cgFrame)) continue;
+                    display = [[SCContentFilter alloc] initWithDisplay:entry excludingWindows:@[]];
+                    break;
+                }
+                PixelStep(filter, config, cgFrame, pid, route, FrontPID(), 0, 18, CGPointZero, 0, display, metrics);
                 return;
             }
             if (listing) {

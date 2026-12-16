@@ -79,7 +79,7 @@ def effect(rows, app, label, kind, before):
     return any(r["kind"] == kind and (kind != "scroll" or r.get("scroll", 0) > 0) for r in rows)
 
 
-def scenario(out, chrome, gestures=False, standalone=False):
+def scenario(out, chrome, gestures=False, standalone=False, experiment=None):
     def call(name, binary, *args):
         return lab.invoke(out / (name + ".log"), binary, *map(str, args))
 
@@ -127,7 +127,10 @@ def scenario(out, chrome, gestures=False, standalone=False):
                         raise RuntimeError(f"unexpected standalone state: {ready} {video}")
                     print(json.dumps(dict(standalone=ready, video=video)), flush=True)
                 else:
-                    pid = target.enter_context(lab.child(host_log, BIN, "host", "regular", chrome, str(wid), mode)).pid
+                    policy = "pre-yield" if experiment == "key-yield" else "regular"
+                    if experiment:
+                        mode = "generic-chrome-zero-height" if experiment == "zero-height" else "generic-key-diagnostics"
+                    pid = target.enter_context(lab.child(host_log, BIN, "host", policy, chrome, str(wid), mode)).pid
                     ready = lab.wait_for(host_log, lambda r: r["kind"] == "lab-ready")
                 watch_log = out / (app + "-watch.log")
                 park_test_cursor()
@@ -137,6 +140,8 @@ def scenario(out, chrome, gestures=False, standalone=False):
                 cases = CASES
                 if standalone:
                     cases = CASES[:4] + (("chrome", "selection", "AXTextField", "Passenger", ""),) + CASES[4:7]
+                if experiment:
+                    cases = CASES[6:7] if experiment == "zero-height" else CASES[4:5]
                 for target_app, operation, role, label, kind in cases:
                     if target_app != app:
                         continue
@@ -149,6 +154,8 @@ def scenario(out, chrome, gestures=False, standalone=False):
                     if status == 0:
                         fx, fy = lab.rows(out / (key + "-point.log"))[-1]["fraction"]
                         post = "drag" if operation == "selection" else operation
+                        if experiment in ("key-active", "key-yield"):
+                            post = "activated-text"
                         status = call(key, BIN, "post", "pid", post, pid, bx + fx * bw, by + fy * bh, 0, chrome)
                     time.sleep(0.8 if standalone else 0.3)
                     rows = [r for r in (lab.rows(native) if app == "native" else page())
@@ -173,6 +180,9 @@ def scenario(out, chrome, gestures=False, standalone=False):
                     if standalone:
                         result["focusTitleUnavailable"] = sum(not r["focusedWindow"] for r in watch if r["t"] >= start)
                         result["videoFrames"] = sum(r["kind"] == "video-frame" and r["queued"] for r in events)
+                    if experiment:
+                        result["diagnostics"] = [r for r in events if r["kind"] in
+                            ("generic-key-gate", "generic-scroll-destination", "app-did-active", "app-did-resign", "yield-before")]
                     results.append(result)
                     print(json.dumps(result), flush=True)
 
@@ -183,7 +193,7 @@ def scenario(out, chrome, gestures=False, standalone=False):
         commits = [r for r in page() if r["role"] == "A" and r["kind"] == "compositionend"]
         print(json.dumps(dict(imePrepared=marked, imePreserved=marked and len(commits) == 1 and
                               commits[0]["received"] >= confirm_time and commits[0].get("compositionData") == "か")), flush=True)
-        if gestures or standalone:
+        if gestures or standalone or experiment:
             return
         point_status = call("fallback-point", BIN, "probe-point", chrome_wid, "AXImage", "Canvas target")
         if not point_status:
@@ -205,9 +215,11 @@ if __name__ == "__main__":
     base.mkdir()
     standalone = "--standalone" in sys.argv[2:]
     gestures = "--chrome-gestures" in sys.argv[2:]
+    experiment = next((mode for mode in ("key-active", "key-yield", "zero-height") if f"--{mode}" in sys.argv[2:]), None)
     setup_fixture(standalone)
-    for i in range(1, 4):
+    for i in range(1, 2 if "--quick" in sys.argv[2:] else 4):
         try:
-            lab.trial(base / str(i), lambda out, chrome: scenario(out, chrome, gestures, standalone), force=True)
+            lab.trial(base / str(i), lambda out, chrome: scenario(
+                out, chrome, gestures or experiment == "zero-height", standalone, experiment), force=True)
         except RuntimeError as error:
             print(json.dumps(dict(attempt=i, setupFailure=str(error))), flush=True)

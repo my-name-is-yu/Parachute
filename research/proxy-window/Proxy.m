@@ -574,6 +574,7 @@ static ProxySession *OpenProxy(CGWindowID wid, NSScreen *screen, NSSet *options,
                         Log(kind, data);
                     }
                 }];
+            session.video.freshnessMetrics = [options containsObject:@"--video-freshness"];
             [session.video start];
         }
         return session;

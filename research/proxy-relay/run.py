@@ -42,7 +42,7 @@ def run(out, chrome, series, variant, route, operation, draft_only):
     policy = (variant if series == "activation" else "regular" if not target else
               owner if separator and owner in ("regular", "prohibited", "toggle") else "accessory")
     mode = "key" if variant == "fixture" else mode if policy in ("prohibited", "regular", "toggle") and target and separator else variant
-    if series in ("pixels", "listing"):
+    if series in ("pixels", "listing") and mode != "generic-video-freshness":
         mode = "pixels-" + mode
 
     def invoke(name, *args, timeout=6):
@@ -141,7 +141,8 @@ def run(out, chrome, series, variant, route, operation, draft_only):
                 if series == "listing":
                     status = invoke("sender", discover, app, title)
                 else:
-                    status = invoke("sender", discover, app, title, "--pixels", route, timeout=15)
+                    capture = "--pixels-metrics" if mode == "generic-video-freshness" else "--pixels"
+                    status = invoke("sender", discover, app, title, capture, route, timeout=15)
             else:
                 app, title = (("Google Chrome", "Parachute Takeover B") if route == "direct" else
                               ("Parachute Relay Research", "Parachute AX Proxy"))

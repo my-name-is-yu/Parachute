@@ -12,6 +12,34 @@ static id ProbeFind(id item, NSString *role, NSString *label, NSUInteger depth, 
     return nil;
 }
 
+static BOOL HasWebArea(Mirror *mirror) {
+    NSUInteger budget = 384;
+    return [mirror valid] && ProbeFind(mirror.origin, @"AXWebArea", @"", 24, &budget) != nil;
+}
+
+static void RequestWebArea(Mirror *mirror, NSString *method) {
+    if (![[NSRunningApplication runningApplicationWithProcessIdentifier:mirror.pid].bundleIdentifier
+           isEqual:@"com.google.Chrome"]) return;
+    BOOL before = HasWebArea(mirror);
+    NSString *name = [@{@"manual": @"AXManualAccessibility", @"enhanced": @"AXEnhancedUserInterface"} objectForKey:method];
+    AXError status = before || !name ? kAXErrorSuccess :
+        AXUIElementSetAttributeValue(Ref(mirror.app), (__bridge CFStringRef)name, kCFBooleanTrue);
+    NSTimeInterval start = NSProcessInfo.processInfo.systemUptime;
+    Log(@"runtime-ax-request", @{@"method": method, @"before": @(before), @"status": @(status),
+                                  @"readback": name ? Read(Ref(mirror.app), name) ?: NSNull.null : NSNull.null});
+    __block BOOL available = before;
+    [NSTimer scheduledTimerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *timer) {
+        NSTimeInterval elapsed = NSProcessInfo.processInfo.systemUptime - start;
+        BOOL current = HasWebArea(mirror);
+        if (current != available || elapsed >= 5) {
+            Log(@"runtime-ax-web", @{@"method": method, @"available": @(current), @"elapsedMs": @(elapsed * 1000),
+                                     @"final": @(elapsed >= 5)});
+        }
+        available = current;
+        if (elapsed >= 5 || mirror.stopped) [timer invalidate];
+    }];
+}
+
 static int ProbePoint(CGWindowID wid, NSString *role, NSString *label) {
     NSDictionary *window = Window(wid);
     NSRect source = WindowBounds(window);

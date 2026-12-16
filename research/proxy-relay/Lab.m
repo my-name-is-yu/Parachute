@@ -112,6 +112,7 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
 @property(nonatomic) BOOL yieldBack;
 @property(nonatomic) BOOL yieldBefore;
 @property(nonatomic) BOOL held;
+@property(nonatomic) BOOL keyDiagnostics;
 @end
 
 @implementation LabApplication
@@ -145,6 +146,10 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
     NSWindow *window = _target;
     CGEventRef raw = event.CGEvent;
     BOOL humanFront = !_human || Front() == _human;
+    if (_keyDiagnostics && (type == NSEventTypeKeyDown || type == NSEventTypeKeyUp))
+        Log(@"generic-key-gate", @{@"active": @(self.isActive), @"key": @(window.isKeyWindow),
+            @"visible": @(window.isVisible), @"humanFront": @(humanFront), @"bridge": @(_bridge),
+            @"source": EventState(event)[@"source"], @"window": @(event.windowNumber)});
     if (_bridge && !mouse && raw && (type == NSEventTypeKeyDown || type == NSEventTypeKeyUp) &&
         window.isVisible && !window.isKeyWindow && !self.isActive && humanFront &&
         [window.contentView isKindOfClass:RelaySurface.class] &&
@@ -236,15 +241,26 @@ static int PostEvents(NSArray<NSString *> *args) {
     BOOL pidRoute = [route hasPrefix:@"pid"];
     if ((!pidRoute && ![route isEqual:@"hid"] && ![route isEqual:@"session"]) ||
         (pidRoute && pid <= 1) || front <= 1) return 2;
+    BOOL activatedText = pidRoute && [operation isEqual:@"activated-text"];
+    if (activatedText) {
+        NSRunningApplication *helper = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (![helper.bundleIdentifier isEqual:NSBundle.mainBundle.bundleIdentifier]) return 3;
+    }
     NSArray<NSNumber *> *plan = (@{
         @"click": @[@(kCGEventLeftMouseDown), @(kCGEventLeftMouseUp)],
         @"drag": @[@(kCGEventLeftMouseDown), @(kCGEventLeftMouseDragged), @(kCGEventLeftMouseDragged), @(kCGEventLeftMouseUp)],
         @"scroll": @[@(kCGEventScrollWheel)], @"key": @[@(kCGEventKeyDown), @(kCGEventKeyUp)],
         @"text": @[@(kCGEventLeftMouseDown), @(kCGEventLeftMouseUp), @(kCGEventKeyDown), @(kCGEventKeyUp)]
-    })[operation];
+    })[activatedText ? @"text" : operation];
     if (!plan) return 2;
     for (NSUInteger i = 0; i < plan.count; ++i) {
-        if (Front() != front) return 4;
+        if (activatedText && i == 2) {
+            NSRunningApplication *helper = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            Log(@"activate-answer", @{@"accepted": @([helper activateWithOptions:NSApplicationActivateIgnoringOtherApps])});
+            usleep(35000);
+        }
+        pid_t actual = Front();
+        if (activatedText && i >= 2 ? (actual != front && actual != pid) : actual != front) return 4;
         CGEventType type = plan[i].unsignedIntValue;
         CGPoint p = point;
         if ([operation isEqual:@"drag"]) p.x += 12 * MIN(i, 2);
@@ -383,7 +399,10 @@ int main(int argc, const char **argv) {
         }
         NSArray *flags = genericLaunch ? [args subarrayWithRange:NSMakeRange(3, args.count - 3)] : @[];
         for (NSString *flag in flags)
-            if (![@[@"--physical", @"--read-only", @"--extra", @"--native-input", @"--hit-only", @"--chrome-gestures", @"--selection-drag"] containsObject:flag]) return 2;
+            if (![@[@"--physical", @"--read-only", @"--extra", @"--native-input", @"--hit-only", @"--chrome-gestures", @"--selection-drag",
+                    @"--chrome-ax-manual", @"--chrome-ax-enhanced", @"--chrome-zero-height-scroll",
+                    @"--key-diagnostics", @"--video-freshness"] containsObject:flag]) return 2;
+        if ([flags containsObject:@"--chrome-ax-manual"] && [flags containsObject:@"--chrome-ax-enhanced"]) return 2;
         NSString *kind = genericLaunch ? @"generic" : standalone ? @"pixels-bridge" : args[5];
         BOOL generic = [kind containsString:@"generic"];
         BOOL virtual = generic && ![flags containsObject:@"--physical"] && ![kind containsString:@"physical"];
@@ -396,6 +415,7 @@ int main(int argc, const char **argv) {
         app.human = human;
         app.yieldBack = [policy isEqual:@"yield"];
         app.yieldBefore = [policy isEqual:@"pre-yield"];
+        app.keyDiagnostics = [flags containsObject:@"--key-diagnostics"] || [kind isEqual:@"generic-key-diagnostics"];
         app.bridge = (generic && ![flags containsObject:@"--native-input"]) ||
             [@[@"bridge", @"pixels-bridge", @"extended"] containsObject:kind];
         if (virtual) [app finishLaunching];
@@ -422,17 +442,27 @@ int main(int argc, const char **argv) {
             NSMutableSet *options = [NSMutableSet setWithArray:@[
                 @"--video", @"--test-input", @"--first-mouse", @"--interactive", @"--metrics"]];
             if (virtual) [options addObject:@"--virtual-panel"];
+            if ([flags containsObject:@"--video-freshness"] || [kind isEqual:@"generic-video-freshness"])
+                [options addObject:@"--video-freshness"];
             proxy = OpenProxy(origin, screen, options, surfaceClass);
             window = proxy.panel;
             if (generic && window) {
                 GenericSurface *surface = (GenericSurface *)window.contentView;
                 surface.sourceSize = Bounds(Ref(surface.mirror.origin)).size;
-                surface.extra = [flags containsObject:@"--extra"] || [kind containsString:@"extra"];
+                surface.extra = [flags containsObject:@"--extra"] || [kind containsString:@"extra"] ||
+                    [kind isEqual:@"generic-key-diagnostics"];
                 surface.readOnly = [flags containsObject:@"--read-only"];
                 surface.hitOnly = [flags containsObject:@"--hit-only"];
                 surface.selectionDrag = [flags containsObject:@"--selection-drag"];
+                surface.zeroHeightScroll = [flags containsObject:@"--chrome-zero-height-scroll"] ||
+                    [kind isEqual:@"generic-chrome-zero-height"];
+                if ([flags containsObject:@"--chrome-ax-manual"] || [kind isEqual:@"generic-ax-manual"])
+                    RequestWebArea(surface.mirror, @"manual");
+                if ([flags containsObject:@"--chrome-ax-enhanced"] || [kind isEqual:@"generic-ax-enhanced"])
+                    RequestWebArea(surface.mirror, @"enhanced");
+                if ([kind isEqual:@"generic-ax-baseline"]) RequestWebArea(surface.mirror, @"baseline");
                 surface.chromeGestures = ([flags containsObject:@"--chrome-gestures"] ||
-                    [kind isEqual:@"generic-chrome-gestures"]) &&
+                    [kind isEqual:@"generic-chrome-gestures"] || [kind isEqual:@"generic-chrome-zero-height"]) &&
                     [[NSRunningApplication runningApplicationWithProcessIdentifier:surface.mirror.pid].bundleIdentifier
                         isEqual:@"com.google.Chrome"];
                 if (virtual) {

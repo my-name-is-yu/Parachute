@@ -179,3 +179,29 @@ make -C generic
 python3 run.py .work/live-pixels pixels --mixed --draft-only --variants regular-generic regular-generic-physical --routes pid
 python3 generic/coverage.py .work/live-coverage
 ```
+
+## Follow-up to the real-Mac stock-client run (6a366c0)
+
+The [real-Mac report](https://github.com/my-name-is-yu/Parachute/tree/6a366c0ab575ead7fab040620660a90e91fbb5a6/research/stock-client/live-9f56) is the evidence for unmodified Codex and Skydive. The following are separate VM experiments with the research client on Chrome 159.0.8154.59, not a stock-client rerun.
+
+| Priority | VM result |
+|---|---|
+| Already-running Chrome | Normal browser windows in disposable profiles, without `--force-renderer-accessibility`: no-write and `AXManualAccessibility` controls exposed no B WebArea within 5 s (0/3 each; manual status `-25205`). `AXEnhancedUserInterface=true` returned `-25208`, read back true, exposed WebArea in 2.00–2.21 s, and stayed available at 5 s; the proxy click changed B's DOM in 3/3. Marked `か` survived until Return in 3/3 enhanced trials and all six controls. A/B resized as the helper's virtual display appeared in all modes, **before** the AX request. After the request, no A blur, non-A AX focus title, frontmost change, cursor move or A/B order/bounds change was seen; occasional AX focus-title samples were unavailable. No existing login profile, LaunchServices Chrome launch, or persistence after exiting the helper was tested. |
+| Activated typing | The VM sender clicked the field, activated the helper and sent PID-targeted keys. The non-key helper received `window=0` key events while active; B did not change, A blurred and confirmed composition ended before Return. With early handback using the earlier experimental policy, keys delivered after handback used the existing same-sender bridge in 3/3 marked trials. A blurred and lost its marked composition in all three. Do not bypass the active-app safety gate or treat handback as IME isolation. |
+| Wheel | The zero-height option remains scoped to the verified area/window and directional horizontal overlap, still requiring `AXScrollToVisible`. Both VM fixtures, including one with a CSS zero-height destination, reported AX height **1**, not **0**; `scrollTop` went 0 → 185 and 0 → 162, with A's marked `か` intact and no sampled A changes. The real-Mac height-zero case still needs a paired flag-off/on retest. |
+| Freshness | PID and session pixel clients each completed three DOM updates. The first changed queued capture hash was logged 9–42 ms after the DOM receipt; the external window screenshot first showed the expected state at 120–133 ms with paired display screenshots enabled. Each first screenshot pair missed the next state. The virtual-display capture sometimes missed on the same poll where the window capture succeeded; the two APIs complete asynchronously and do not establish an exact presentation time. The VM reproduced a measurable stale interval, not Skydive's multi-second stop. |
+| Cursor | PID click sequence: no sampled cursor move, unchanged window listing and marked `か` preserved. Session sequence: pointer on the virtual display for at least 602 ms in one trial; session clicks also changed the window order. Immediate sender-side warp restored the cursor but interrupted native mouse-up delivery (0 DOM updates). Waiting 100 ms after posting mouse-up before warping completed 3 DOM updates and preserved A's marked `か`, but the cursor was still on the virtual display for about 119–147 ms per click on the watcher, and the window order still changed. Warping is only in the synthetic sender, not the helper. |
+
+With all new helper flags off, a separate PID pixel-client regression completed all three DOM updates and four pixel states, with no sampled A changes or blur. That run did not establish a marked composition.
+
+Reproduction from `research/proxy-relay` (use new output directories):
+
+```sh
+make -C generic
+python3 generic/runtime_ax.py .work/runtime-ax
+python3 generic/coverage.py .work/key-active --key-active --quick
+python3 generic/coverage.py .work/key-yield --key-yield
+python3 generic/coverage.py .work/zero-height --zero-height --quick
+python3 run.py .work/freshness-cursor pixels --mixed --variants regular-generic-video-freshness \
+  --routes pid session session-restore session-restore-delayed --reps 1
+```

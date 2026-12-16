@@ -3,6 +3,20 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <mach/mach_time.h>
 
+static NSNumber *SampleHash(CVPixelBufferRef pixels) {
+    if (CVPixelBufferGetPixelFormatType(pixels) != kCVPixelFormatType_32BGRA ||
+        CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return nil;
+    const unsigned char *base = CVPixelBufferGetBaseAddress(pixels);
+    size_t stride = CVPixelBufferGetBytesPerRow(pixels);
+    size_t w = CVPixelBufferGetWidth(pixels), h = CVPixelBufferGetHeight(pixels);
+    uint64_t hash = 14695981039346656037ULL;
+    if (base) for (size_t y = 0; y < h; y += 8)
+        for (size_t x = 0; x < w * 4; x += 32)
+            for (size_t b = 0; b < 4; b++) hash = (hash ^ base[y * stride + x + b]) * 1099511628211ULL;
+    CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+    return base ? @(hash) : nil;
+}
+
 @interface ProxyVideo () <SCStreamOutput, SCStreamDelegate>
 @property(nonatomic, weak) NSView *view;
 @property(nonatomic) CGWindowID wid;
@@ -104,8 +118,10 @@
     NSNumber *status = frame[SCStreamFrameInfoStatus];
     if (!status || status.integerValue != SCFrameStatusComplete || !CMSampleBufferGetImageBuffer(sample)) return;
     uint64_t now = mach_absolute_time(), display = [frame[SCStreamFrameInfoDisplayTime] unsignedLongLongValue];
+    NSNumber *hash = self.freshnessMetrics ? SampleHash(CMSampleBufferGetImageBuffer(sample)) : nil;
     AVSampleBufferVideoRenderer *renderer = _layer.sampleBufferRenderer;
     BOOL queued = renderer.readyForMoreMediaData;
+    uint64_t enqueued = 0;
     if (queued) {
         CFArrayRef entries = CMSampleBufferGetSampleAttachmentsArray(sample, true);
         if (CFArrayGetCount(entries)) {
@@ -113,10 +129,14 @@
             CFDictionarySetValue(attachment, kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue);
         }
         [renderer enqueueSampleBuffer:sample];
+        if (self.freshnessMetrics) enqueued = mach_absolute_time();
     }
     mach_timebase_info_data_t timebase;
     mach_timebase_info(&timebase);
     double age = display && now >= display ? (double)(now - display) * timebase.numer / timebase.denom / 1e6 : -1;
     _report(@"video-frame", @{@"queued": @(queued), @"captureAgeMs": @(age)});
+    if (self.freshnessMetrics) _report(@"video-freshness",
+        @{@"sourceMachTime": @(display), @"callbackMachTime": @(now), @"hash": hash ?: NSNull.null,
+          @"queued": @(queued), @"enqueueMachTime": enqueued ? @(enqueued) : NSNull.null});
 }
 @end

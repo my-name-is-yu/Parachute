@@ -130,7 +130,7 @@ static NSArray *RangePath(Mirror *mirror, NSPoint point) {
     return winner;
 }
 
-static id ScrollDestination(Mirror *mirror, NSArray *path, NSPoint point, BOOL down) {
+static id ScrollDestination(Mirror *mirror, NSArray *path, NSPoint point, BOOL down, BOOL zeroHeight) {
     id area = nil;
     for (id item in path) {
         if ([@[@"AXWebArea", @"AXScrollArea"] containsObject:Read(Ref(item), @"AXRole") ?: @""]) {
@@ -148,7 +148,8 @@ static id ScrollDestination(Mirror *mirror, NSArray *path, NSPoint point, BOOL d
         if (![@[@"AXButton", @"AXLink", @"AXHeading", @"AXStaticText", @"AXImage", @"AXTextField",
                 @"AXTextArea", @"AXCheckBox", @"AXSlider"] containsObject:role]) continue;
         NSRect frame = Bounds(Ref(item));
-        if (NSIsEmptyRect(frame) || NSMaxX(frame) <= NSMinX(viewport) || NSMinX(frame) >= NSMaxX(viewport)) continue;
+        if (NSWidth(frame) <= 0 || NSHeight(frame) < 0 || (!zeroHeight && NSHeight(frame) == 0) ||
+            NSMaxX(frame) <= NSMinX(viewport) || NSMinX(frame) >= NSMaxX(viewport)) continue;
         CGFloat gap = down ? NSMinY(frame) - NSMaxY(viewport) : NSMinY(viewport) - NSMaxY(frame);
         // Chrome can report offscreen controls at the viewport edge as a one-point strip.
         if ((gap < 0 && !(gap >= -1 && NSHeight(frame) <= 1)) || gap >= distance ||
@@ -156,6 +157,10 @@ static id ScrollDestination(Mirror *mirror, NSArray *path, NSPoint point, BOOL d
         if (![TargetPath(mirror, item) containsObject:area]) continue;
         best = item;
         distance = gap;
+    }
+    if (zeroHeight && best) {
+        NSRect frame = Bounds(Ref(best));
+        Log(@"generic-scroll-destination", @{@"height": @(NSHeight(frame)), @"gap": @(distance)});
     }
     return best;
 }
@@ -184,6 +189,7 @@ static BOOL TextIndex(id item, NSPoint point, CFIndex *index) {
 @property(nonatomic) BOOL readOnly;
 @property(nonatomic) BOOL hitOnly;
 @property(nonatomic) BOOL chromeGestures;
+@property(nonatomic) BOOL zeroHeightScroll;
 @property(nonatomic) BOOL selectionDrag;
 @end
 
@@ -321,7 +327,7 @@ static BOOL TextIndex(id item, NSPoint point, CFIndex *index) {
         }
     }
     if (self.chromeGestures) {
-        id destination = ScrollDestination(self.mirror, path, SourcePoint(self, local), delta < 0);
+        id destination = ScrollDestination(self.mirror, path, SourcePoint(self, local), delta < 0, self.zeroHeightScroll);
         if (destination) Apply(self.mirror, destination, @"AXScrollToVisible", nil);
         else Unsupported(@"scroll", path);
         return;
