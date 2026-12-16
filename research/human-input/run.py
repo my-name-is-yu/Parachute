@@ -37,6 +37,12 @@ COMPARISON_MODES = tuple(f"compare-{gesture}-{arm}" for gesture in
                          for arm in ("human", "only-ai-proxy", "only-ai-stream", "proxy", "stream"))
 COMPARISON_MODES += ("compare-geometry-stream", "compare-finder-ai-human",
                      "compare-finder-ai-native", "compare-finder-ai-only-ai-native", "compare-finder-ai-targeted")
+COMPARISON_MODES += ("compare-proxy-file-chrome-human",) + tuple(
+    f"compare-proxy-file-{destination}-{arm}" for destination in ("chrome", "text", "finder")
+    for arm in ("native", "solo", "overlap"))
+COMPARISON_MODES += ("compare-proxy-file-chrome-core-solo", "compare-proxy-file-chrome-core-overlap",
+                     "compare-proxy-file-text-semantic-overlap", "compare-proxy-file-finder-semantic-overlap")
+COMPARISON_MODES += tuple(f"compare-proxy-file-finder-promise-{arm}" for arm in ("native", "solo", "overlap"))
 EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "sky-hover-dual",
                "cdp-dual", "alternative-dual", "alternative-hover", "alternative-handover", "alternative-hover-handover",
                "sky-logical", "sky-logical-hover", "sky-dnd", "sky-dnd-sequence", "sky-dnd-after-native-start", "sky-dnd-proxy",
@@ -354,7 +360,9 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
 
         launch = None
         try:
-            use_textedit = mode.startswith(("compare-drop-", "compare-textedit-", "compare-finder-text-"))
+            proxy_file = mode.startswith("compare-proxy-file-")
+            file_destination = mode.split("-")[3] if proxy_file else None
+            use_textedit = mode.startswith(("compare-drop-", "compare-textedit-", "compare-finder-text-")) or file_destination == "text"
             use_finder = mode.startswith("compare-finder-")
             if use_textedit:
                 if subprocess.run(["pgrep", "-x", "TextEdit"], capture_output=True).returncode != 1:
@@ -384,6 +392,14 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                 finder_file.write_text("Parachute synthetic file token")
                 subprocess.run(["open", "-R", str(finder_file)], check=True, timeout=5)
                 time.sleep(.5)
+            if proxy_file:
+                payload = Path(profile) / "ParachuteFile.txt"
+                payload.write_text("Parachute synthetic file token")
+                if file_destination == "finder":
+                    receive = Path(profile) / f"Parachute Receive {Path(profile).name}"
+                    receive.mkdir()
+                    subprocess.run(["open", str(receive)], check=True, timeout=5)
+                    time.sleep(.5)
             url = f"http://127.0.0.1:{server.server_port}/"
             extra = ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"] if mode.startswith("cdp") else []
             executable = LAB_TARGETS.get(target, CHROME)
@@ -466,6 +482,12 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                 config["comparisonDropTitle"] = destination.name
             if use_finder:
                 config.update(finderTitle=folder.name, finderFile=finder_file.name)
+            if proxy_file:
+                config.update(proxyFile=str(payload), fileDestination=file_destination)
+                if file_destination == "finder":
+                    config.update(destinationTitle=receive.name, finderDestination=str(receive))
+                elif file_destination == "text":
+                    config["destinationTitle"] = destination.name
             if mode.endswith("-stream"):
                 worker = ("--ai-stream-roundtrip" if mode == "compare-geometry-stream" else
                           "--ai-stream-zero" if stream_policy == "zero-suppression" else "--ai-stream")
@@ -699,7 +721,7 @@ def main():
             if mode == "compare-geometry-stream":
                 return True
             sample = row["comparison"]
-            if mode.startswith("compare-finder-ai-"):
+            if mode.startswith(("compare-finder-ai-", "compare-proxy-file-")):
                 return sample is not None
             return (sample is not None and
                     len(sample["humanTrajectory"]) ==

@@ -54,7 +54,7 @@ open -na "Google Chrome" --args --user-data-dir="$OUT/chrome-profile" --no-first
 python3 -B "$ROOT/research/human-input/run.py" --runs 1 --modes hold --output "$OUT/forced-exit.jsonl"
 ```
 
-### Stock Skydive: observe, then conditionally relay at HID
+### Phases 14–16: stock Skydive is observe-only
 
 Use an extended virtual display, not a mirrored display. If none exists, run these in a separate terminal and keep the helper running until cleanup:
 
@@ -63,23 +63,32 @@ xcrun clang++ -fobjc-arc "$ROOT/research/concurrent-window-control/VirtualDispla
 "$OUT/display" --persistent | tee "$OUT/virtual.jsonl"
 ```
 
-Set `DISPLAY_ID` to the `did` in the virtual-display record and `CLIENT_PID` to the **independently verified event sender/helper** (not just an app-name match). The [CursorIngress procedure](../ai-workspace/HANDOFF.md#real-mac-distinguish-skydive-cursor-ingress) describes identifying the sender. Build and observe before changing routing:
+Set `DISPLAY_ID` to the `did` in the virtual-display record and `CLIENT_PID` to the **independently verified event sender/helper** (not just an app-name match). The [CursorIngress procedure](../ai-workspace/HANDOFF.md#real-mac-distinguish-skydive-cursor-ingress) describes identifying the sender. Do not filter, re-post, restore against, or attach to stock Skydive:
 
 ```sh
 EVIDENCE="$ROOT/research/ai-workspace/evidence"
 swiftc -parse-as-library -O "$EVIDENCE/WorkspaceInput.swift" -o "$OUT/fixture"
 swiftc -parse-as-library -O "$EVIDENCE/PointerArbiter.swift" -o "$OUT/arbiter"
-mkdir -m 700 "$OUT/stock-observe-01" "$OUT/stock-hid-01"
-python3 -B "$EVIDENCE/stock-pointer-arbiter.py" "$OUT/arbiter" "$OUT/fixture" "$DISPLAY_ID" "$CLIENT_PID" "$OUT/stock-observe-01" observe
+CELL=hover
+RUN=01
+LOG="$OUT/stock-$CELL-$RUN"
+mkdir -m 700 "$LOG"
+python3 -B "$EVIDENCE/stock-pointer-arbiter.py" "$OUT/arbiter" "$OUT/fixture" "$DISPLAY_ID" "$CLIENT_PID" "$LOG" observe
 ```
 
-Wait for `READY`. Ask Skydive to click, drag and scroll only on the **Workspace AI Proxy** lower canvas. Correlate `eventTime`, source PID and target across `arbiter.jsonl` and `proxy.jsonl`. Arm the next command only if the complete stock sequence was observed at HID from that PID on the owned canvas, no unknown sender was involved, and Skydive did not stop. An annotated-only route or a standalone warp is not a candidate for this HID test.
+Wait for `READY`. Correlate `eventTime`, source PID and target across `arbiter.jsonl`, `proxy.jsonl`, and the fixture DOM log. Run `"$OUT/physical-pointer" 25 > "$LOG/physical.jsonl"` from another terminal for each fresh cell. The kit expires after 30 seconds. Release all buttons and verify normal physical input after each trial. Keep stock stop and steering available; a pause or intervention is a measured coexistence failure, not something to suppress.
 
-```sh
-python3 -B "$EVIDENCE/stock-pointer-arbiter.py" "$OUT/arbiter" "$OUT/fixture" "$DISPLAY_ID" "$CLIENT_PID" "$OUT/stock-hid-01" hid
-```
+Use three interleaved trials per cell and input device: human alone, AI alone (parked human cursor), P with a cooperative no-warp proxy, and stock Skydive observed with the same human task. The stock arm is **not** the VM's filtered S emulation. If a cooperative physical-input P fixture is unavailable, mark P on real hardware unmeasured rather than substituting HID synthesis. Use the [comparison reproduction commands](COMPARISON.md) to calibrate the synthetic path separately, with stock Skydive stopped and hands off the hardware.
 
-The kit expires after 30 seconds. Repeat with an idle human, then with physical hover or drag on the foreground fixture, using fresh directories and three trials per condition. Run the listen-only observer separately when comparing physical phases. Compare proxy acceptance, human blur/selection/release, hover enter/leave and sampled cursor jumps. Keep stock stop and steering available; an interruption is a coexistence failure, not something to suppress. Ctrl-C the kit on unexpected input, verify real click/drag recovery, and shut down the display helper.
+| Cell | Human task on the physical display | AI task / evidence |
+|---|---|---|
+| `idle`, `hover`, `select` | Park on text, trace the broad hover path, or drag-select Japanese text in Chrome and TextEdit | Click or drag on the owned canvas on V. Record tracking transitions, shared button samples, focus and TextEdit AX ranges at intermediate steps. |
+| `capture`, `chrome-thumb`, `textedit-thumb` | Drag Chrome's capture square or native scrollbar thumb outside the window and release; also repeat with the TextEdit scrollbar | Drag through and outside the owned proxy bounds. Record capture acquisition/loss, scroll offsets during the hold, and both releases. |
+| `chrome-text`, `finder-chrome`, `finder-text` | Drag Chrome's synthetic text to TextEdit, or drag a disposable `ParachuteFile.txt` to the Chrome file well or TextEdit | Drag in the owned canvas on V. Record Chrome drag events, exact file bytes or TextEdit's inserted path, and lack of any receiver telemetry. |
+| `ai-chrome`, `ai-text`, `ai-finder` | Keep moving along the same Chrome hover path without clicking | AI drags one synthetic file from V to the Chrome file well, a disposable TextEdit document, or an empty disposable Finder folder. Compare AI native-alone to stock-overlap and to an owned no-warp attempt. Record destination callbacks where available, exact destination readback, both sides' next operations, and whether human motion pulled the drag off target. |
+| `warp-geometry` | Park and hover on Chrome text | Observe stock moves that stay within the human window, exit it on the same display, or cross to V **only if the normal stock workflow offers that destination**. Record extra tracking and real cursor frames; leave unsupported targets unmeasured. |
+
+For the stock canvas cells, ask Skydive to click, drag and scroll only on the **Workspace AI Proxy** lower canvas. For the cross-app AI cells, use only the disposable destinations above. Correlate per-waypoint coordinates, button state, deepest target, focus, extra/missing events, and independent next clicks on both sides. Record a timeout, pause, or failed drop as such even if the cursor returned to its final position. Shut down the fixture and display helper after completing the observations.
 
 ## Evidence and stop criteria
 

@@ -84,8 +84,10 @@ static BOOL OnDisplay(NSWindow *window, CGDirectDisplayID did) {
 }
 @end
 
-@interface ProxyDrag : NSObject <NSDraggingSource>
+@interface ProxyDrag : NSObject <NSDraggingSource, NSFilePromiseProviderDelegate>
 @property BOOL ended;
+@property NSDragOperation operation;
+@property (copy) NSString *promisePath;
 @end
 @implementation ProxyDrag
 - (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
@@ -93,7 +95,33 @@ static BOOL OnDisplay(NSWindow *window, CGDirectDisplayID did) {
 }
 - (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)point operation:(NSDragOperation)operation {
     self.ended = YES;
+    self.operation = operation;
     Log(@"proxy-drag-ended", @{@"point":XY(point), @"operation":@(operation)});
+}
+- (NSString *)filePromiseProvider:(NSFilePromiseProvider *)provider fileNameForType:(NSString *)type {
+    return self.promisePath.lastPathComponent;
+}
+- (void)filePromiseProvider:(NSFilePromiseProvider *)provider writePromiseToURL:(NSURL *)url
+          completionHandler:(void (^)(NSError *))completionHandler {
+    NSError *error = nil;
+    BOOL copied = [NSFileManager.defaultManager copyItemAtURL:[NSURL fileURLWithPath:self.promisePath] toURL:url error:&error];
+    Log(@"proxy-file-promise", @{@"copied":@(copied), @"code":@(error.code)});
+    completionHandler(error);
+}
+@end
+
+@interface FileDragSource : Counter
+@property (copy) void (^startDrag)(NSEvent *);
+@end
+@implementation FileDragSource
+- (void)mouseDown:(NSEvent *)event {
+    if (self.startDrag) {
+        void (^start)(NSEvent *) = self.startDrag;
+        self.startDrag = nil;
+        start(event);
+    } else {
+        [super mouseDown:event];
+    }
 }
 @end
 
@@ -484,6 +512,219 @@ static CGRect TextGlyph(id editor, CFIndex index) {
         AXValueGetValue((AXValueRef)answer,kAXValueTypeCGRect,&result);
     if (answer) CFRelease(answer);
     return result;
+}
+
+static NSEvent *DragMouse(NSEventType type, NSPoint local, NSInteger window, NSInteger number) {
+    return [NSEvent mouseEventWithType:type location:local modifierFlags:0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window
+        context:nil eventNumber:number clickCount:1 pressure:type == NSEventTypeLeftMouseUp ? 0 : 1];
+}
+
+struct CoreDragMotion {
+    void *(*current)() = nullptr;
+    int (*set)(void *, CGPoint) = nullptr;
+    int (*get)(void *, CGPoint *, CGPoint *) = nullptr;
+    bool load() {
+#if defined(__arm64__)
+        if (![NSProcessInfo.processInfo.operatingSystemVersionString containsString:@"(Build 25G83)"]) return false;
+        void *lib = dlopen("/System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/"
+            "HIServices.framework/Versions/A/HIServices", RTLD_LAZY | RTLD_LOCAL);
+        if (!lib) return false;
+        current = reinterpret_cast<decltype(current)>(dlsym(lib,"CoreDragGetCurrentDrag"));
+        set = reinterpret_cast<decltype(set)>(dlsym(lib,"CoreDragSetMouseLocation"));
+        get = reinterpret_cast<decltype(get)>(dlsym(lib,"CoreDragGetMouseLocation"));
+        return current && set && get;
+#else
+        return false;
+#endif
+    }
+};
+
+static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSourceRef source, FileDragSource *view,
+                             pid_t chromePID, CGWindowID chromeWID, CGRect chromeBox, CGPoint origin, CGPoint ai,
+                             CGRect primary) {
+    NSString *mode = config[@"mode"];
+    bool native = [mode hasSuffix:@"-native"];
+    bool overlap = [mode hasSuffix:@"-overlap"];
+    bool humanOnly = [mode hasSuffix:@"-human"];
+    bool core = [mode containsString:@"-core-"];
+    bool semantic = [mode containsString:@"-semantic-"];
+    bool promise = [mode containsString:@"-promise-"];
+    NSString *destination = config[@"fileDestination"];
+    NSString *path = config[@"proxyFile"];
+    NSDictionary *page = config[@"page"];
+    CGPoint hover = ReadPoint(page[@"start"]), next = ReadPoint(page[@"recovery"]), target = ReadPoint(page[@"fileDrop"]);
+    hover.x += origin.x; hover.y += origin.y;
+    next.x += origin.x; next.y += origin.y;
+    target.x += origin.x; target.y += origin.y;
+    pid_t destPID = chromePID;
+    CGWindowID destWID = chromeWID, panelWID = (CGWindowID)view.window.windowNumber;
+    CGRect destBox = chromeBox;
+    id editor = nil;
+    if (![destination isEqual:@"chrome"]) {
+        bool text = [destination isEqual:@"text"];
+        id window = DisposableWindow(text ? @"com.apple.TextEdit" : @"com.apple.finder", config[@"destinationTitle"],
+            destPID, CGPointMake(720,65), CGSizeMake(495,350));
+        Pump(.25);
+        destBox = AXBounds(window);
+        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+                 kCGWindowListOptionOnScreenOnly,kCGNullWindowID));
+        for (NSDictionary *row in windows) {
+            if ([row[(__bridge NSString *)kCGWindowOwnerPID] intValue] == destPID && CGRectEqualToRect(destBox,Bounds(row))) {
+                destWID = WID(row);
+                break;
+            }
+        }
+        if (text) editor = FindAX(window,@"AXTextArea",6);
+        CGRect area = text ? AXBounds(editor) : destBox;
+        if (!window || CGRectIsNull(area) || destWID == chromeWID) {
+            Log(@"proxy-file-destination-gate", @{@"window":@(window != nil), @"editor":@(editor != nil),
+                @"windowMatches":@(destWID != chromeWID), @"destination":destination});
+            return false;
+        }
+        target = CGPointMake(CGRectGetMidX(area), CGRectGetMidY(area));
+    }
+    if (!sky.available() || !CGRectContainsPoint(primary,target) || !CGRectContainsPoint(destBox,target) ||
+        !CGRectContainsPoint(chromeBox,next) || !CGRectContainsPoint(chromeBox,hover) || Front() != chromePID) {
+        Log(@"proxy-file-geometry-gate", @{@"target":XY(target), @"primary":@(CGRectContainsPoint(primary,target)),
+            @"insideWindow":@(CGRectContainsPoint(destBox,target)), @"chromeFront":@(Front() == chromePID)});
+        return false;
+    }
+    ProxyDrag *delegate = [ProxyDrag new];
+    if (promise) delegate.promisePath = path;
+    CoreDragMotion coreMotion;
+    if (core && !coreMotion.load()) {
+        Log(@"proxy-file-core-gate");
+        return false;
+    }
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    CGPoint parked = Pointer();
+    const Route *route = &sky;
+    Log(@"comparison-begin", @{@"target":XY(target), @"destination":destination});
+    void (^drive)(NSInteger, NSInteger) = ^(NSInteger sequence, NSInteger mouseNumber) {
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+            CGPoint last = ai, home = parked;
+            for (int step = 0; step <= 10; ++step) {
+                if (overlap || humanOnly) {
+                    CGPoint p = CGPointMake(round(hover.x+step*6),round(hover.y));
+                    uint64_t sent = Now();
+                    Send(@"native",*route,source,chromePID,chromeWID,chromeBox,kCGEventMouseMoved,p,home,home,sent);
+                    home = p;
+                    usleep(65000);
+                    Log(@"comparison-human", @{@"step":@(step), @"type":@(kCGEventMouseMoved), @"point":XY(p),
+                        @"client":XY(CGPointMake(p.x-origin.x,p.y-origin.y)), @"sendNs":@(sent),
+                        @"system":XY(Pointer()), @"buttons":ButtonSample(), @"front":@(Front() == chromePID)});
+                }
+                if (semantic) {
+                    if (step == 5) {
+                        if (editor) {
+                            auto element = (__bridge AXUIElementRef)editor;
+                            NSString *fixture = @"Parachute drop destination\n";
+                            id value = ReadAX(element,kAXValueAttribute);
+                            AXError status = [value isEqual:fixture]
+                                ? AXUIElementSetAttributeValue(element,kAXValueAttribute,
+                                    (__bridge CFStringRef)[fixture stringByAppendingString:path]) : kAXErrorIllegalArgument;
+                            Log(@"proxy-file-semantic", @{@"axStatus":@(status)});
+                        } else {
+                            NSString *output = [config[@"finderDestination"] stringByAppendingPathComponent:path.lastPathComponent];
+                            BOOL copied = [NSFileManager.defaultManager copyItemAtPath:path toPath:output error:nullptr];
+                            Log(@"proxy-file-semantic", @{@"copied":@(copied)});
+                        }
+                    }
+                    usleep(85000);
+                } else if (!humanOnly) {
+                    double f = fmin(1,(step+1)/10.0);
+                    CGPoint p = CGPointMake(round(ai.x+(target.x-ai.x)*f),round(ai.y+(target.y-ai.y)*f));
+                    CGEventType type = step == 10 ? kCGEventLeftMouseUp : kCGEventLeftMouseDragged;
+                    if (native) {
+                        Send(@"native",*route,source,destPID,destWID,destBox,type,p,last,last,sequence);
+                    } else {
+                        if (core) {
+                            p = step == 0 ? CGPointMake(ai.x+12,ai.y) :
+                                CGPointMake(target.x-(step < 9 ? 15-step : 0),target.y);
+                            CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+                                if (delegate.ended) return;
+                                void *drag = coreMotion.current();
+                                if (!drag) {
+                                    Log(@"proxy-file-core", @{@"step":@(step), @"active":@NO});
+                                    return;
+                                }
+                                CGPoint mouse = {}, pinned = {};
+                                int status = coreMotion.set(drag,p);
+                                int read = coreMotion.get(drag,&mouse,&pinned);
+                                Log(@"proxy-file-core", @{@"step":@(step), @"active":@YES, @"status":@(status),
+                                    @"read":@(read), @"mouse":XY(mouse), @"pinned":XY(pinned), @"target":XY(p)});
+                            });
+                            CFRunLoopWakeUp(CFRunLoopGetMain());
+                        }
+                        if (CGRectContainsPoint(destBox,p))
+                            Send(@"sky-meta",*route,source,destPID,destWID,destBox,type,p,last,last,sequence);
+                        [NSApp postEvent:DragMouse(step == 10 ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDragged,
+                            NSMakePoint(120+p.x-ai.x,80-p.y+ai.y),panelWID,mouseNumber) atStart:NO];
+                    }
+                    last = p;
+                    usleep(step == 9 ? 400000 : 85000);
+                    Log(@"proxy-file-step", @{@"step":@(step), @"point":XY(p), @"system":XY(Pointer()),
+                        @"humanPoint":XY(home), @"buttons":ButtonSample()});
+                } else {
+                    usleep(85000);
+                }
+            }
+            dispatch_semaphore_signal(done);
+        });
+    };
+    if (humanOnly || semantic) {
+        drive(0,0);
+    } else {
+        __weak FileDragSource *dragView = view;
+        view.startDrag = ^(NSEvent *event) {
+            id<NSPasteboardWriting> payload = promise
+                ? [[NSFilePromiseProvider alloc] initWithFileType:@"public.plain-text" delegate:delegate]
+                : [NSURL fileURLWithPath:path];
+            NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:payload];
+            [item setDraggingFrame:NSMakeRect(120,80,24,24) contents:NSCursor.arrowCursor.image];
+            NSDraggingSession *session = [dragView beginDraggingSessionWithItems:@[item] event:event source:delegate];
+            Log(@"proxy-file-session", @{@"created":@(session != nil),
+                @"sequence":@(session.draggingSequenceNumber), @"mouseNumber":@(event.eventNumber)});
+            drive(session.draggingSequenceNumber,event.eventNumber);
+        };
+        if (native) {
+            Send(@"native",sky,source,getpid(),panelWID,CGRectNull,kCGEventMouseMoved,ai,parked,parked,Now());
+            Pump(.1);
+            Send(@"native",sky,source,getpid(),panelWID,CGRectNull,kCGEventLeftMouseDown,ai,ai,ai,Now());
+        } else {
+            [NSApp postEvent:DragMouse(NSEventTypeLeftMouseDown,NSMakePoint(120,80),panelWID,411) atStart:NO];
+        }
+    }
+    uint64_t till = Now()+5000000000;
+    bool finished = false;
+    while (Now() < till && !(finished = dispatch_semaphore_wait(done,DISPATCH_TIME_NOW) == 0)) Pump(.03);
+    view.startDrag = nil;
+    Pump(.25);
+    NSString *copiedPath = [config[@"finderDestination"] stringByAppendingPathComponent:path.lastPathComponent];
+    if (promise && delegate.operation == NSDragOperationCopy)
+        for (int i = 0; i < 10 && ![NSFileManager.defaultManager fileExistsAtPath:copiedPath]; ++i) Pump(.1);
+    NSString *value = editor ? ReadAX((__bridge AXUIElementRef)editor,kAXValueAttribute) : nil;
+    BOOL pathInserted = [value containsString:path];
+    BOOL fileCopied = [destination isEqual:@"finder"] &&
+        [[NSFileManager.defaultManager contentsAtPath:copiedPath] isEqual:[NSData dataWithContentsOfFile:path]];
+    Log(@"proxy-file-result", @{@"finished":@(finished), @"sessionEnded":@(delegate.ended),
+        @"operation":@(delegate.operation), @"pathInserted":@(pathInserted), @"fileCopied":@(fileCopied)});
+    if (!humanOnly && finished && (delegate.ended || semantic)) {
+        NSInteger prior = view.count;
+        [view mouseDown:DragMouse(NSEventTypeLeftMouseDown,NSMakePoint(120,80),panelWID,412)];
+        [view mouseUp:DragMouse(NSEventTypeLeftMouseUp,NSMakePoint(120,80),panelWID,412)];
+        Log(@"proxy-file-next", @{@"handled":@(view.count == prior+1)});
+    }
+    if ((humanOnly || overlap) && finished && Front() == chromePID) {
+        for (CGEventType type : {kCGEventMouseMoved,kCGEventLeftMouseDown,kCGEventLeftMouseUp}) {
+            Send(@"native",sky,source,chromePID,chromeWID,chromeBox,type,next,next,next,Now());
+            Pump(.085);
+        }
+    }
+    bool healthy = finished && (humanOnly || delegate.ended || (semantic && (pathInserted || fileCopied)));
+    Log(@"comparison-end", @{@"healthy":@(healthy)});
+    return healthy;
 }
 
 static bool WarpRoundTrip(const Route &sky, CGEventSourceRef source, pid_t pid, CGWindowID wid,
@@ -1078,7 +1319,8 @@ static int Run(NSDictionary *config) {
         styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
     panel.level = NSFloatingWindowLevel;
     [panel setFrame:frame display:NO];
-    Counter *counter = [[Counter alloc] initWithFrame:CGRectMake(0,0,240,160)];
+    Counter *counter = [[([mode hasPrefix:@"compare-proxy-file-"] ? FileDragSource.class : Counter.class)
+        alloc] initWithFrame:CGRectMake(0,0,240,160)];
     counter.label = [NSTextField labelWithString:@"AI clicks: 0"];
     counter.label.frame = CGRectMake(18,120,170,22);
     [counter addSubview:counter.label];
@@ -1161,7 +1403,9 @@ static int Run(NSDictionary *config) {
         @"chromeBounds":@[@(box.origin.x),@(box.origin.y),@(box.size.width),@(box.size.height)],
         @"chromeOrigin":XY(origin), @"page":page, @"ai":XY(ai), @"panelWindow":@(panelID), @"markerCalibrated":@(capture.baseline)});
     if (comparison) {
-        BOOL ok = [mode isEqual:@"compare-geometry-stream"]
+        BOOL ok = [mode hasPrefix:@"compare-proxy-file-"]
+            ? CompareProxyFile(config,sky,source,(FileDragSource *)counter,pid,wid,box,origin,ai,main)
+            : [mode isEqual:@"compare-geometry-stream"]
             ? WarpRoundTrip(sky,source,pid,wid,box,main,start,ai,stream)
             : CompareGesture(mode,page,sky,source,pid,wid,box,origin,ai,counter,panelBounds,main,stream,config);
         Pump(.25);

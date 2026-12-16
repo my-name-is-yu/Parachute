@@ -163,8 +163,59 @@ python3 -B run.py --runs 3 --stream-policy tap --modes \
   --output .work/phase15-repro/desktop.jsonl
 ```
 
+## Phase 16 — owned proxy file drag
+
+Stock Chrome, TextEdit and Finder; same SIP-enabled VM. The owned non-activating panel on V vends a single disposable file URL. The native control starts the drag with a real cursor down on that view, then follows a cursor-routed trajectory. P queues a forged down in the owned app and keeps a separate worker running while AppKit enters its drag loop. The worker queues source-side drag/up with the initial mouse event number and, once the path reaches the destination window, also posts window-local drag/up stamped with the actual `NSDraggingSession` sequence. Human overlap is the same eleven native Chrome hover waypoints as the H control. The AI follow-up is an independent owned-proxy click after the drag session ends, not a second OS drop.
+
+### Why the old route stalled
+
+A fresh run of `sky-dnd-proxy` logged successful session creation and its first targeted dispatch, then hit `_queue.Empty`. A two-second `sample` of the owned source captured **1,444/1,444** main-thread samples in the nested AppKit/CoreDrag tracking path: `Pump → nextEventMatchingMask: → _tryCatchDragUntilMouseUp: → CoreDragStartDraggingAsync → SampleMouseAndKeyboard → NSCoreDragCGEventBlockingProc → nextEventMatchingMask:`. This pins the observed stall to the nested event loop, not the preceding AX query, pasteboard visibility check, or a blocked SkyLight post. The same-thread driver could not advance to send subsequent phases while waiting inside this loop. Moving the drive to a worker let the new runs continue; it did not make a window-local event bind to the OS drag.
+
+### Three runs per cell
+
+| Destination | Native AI-only result | Queued P AI-only | Queued P with concurrent hover | Human / AI next click in overlap |
+|---|---:|---:|---:|---:|
+| Chrome | 3/3 exact trusted filename and bytes | 0/3 | 0/3 (plus one setup-invalid attempt) | 3/3 / 3/3 |
+| TextEdit | 3/3 exact synthetic path inserted | 0/3 | 0/3 | 3/3 / 3/3 |
+| Finder | 3/3 exact file copy | 0/3 | 0/3 | 3/3 / 3/3 |
+
+Chrome's native control recorded **1** trusted `dragenter` and median **9 (8–9)** `dragover` events on the file target. No Chrome queued attempt produced either event. TextEdit/Finder destination callbacks were not instrumented; readback was AX and file bytes, respectively. H matched **11/11** hover points, one `mouseout` and the next click in all three original trials and the make-up control. In **8/9** executed queued overlaps, all **11/11** matched Chrome tuples equaled H and sampled cursor error was **0 pt**. In the Chrome make-up, one point was missing (**10/11**) and one cursor sample was **6 pt** off the expected waypoint. All nine had one `mouseout`, Chrome frontmost, and both next clicks successful. This is not simultaneous OS DnD. The one setup-invalid Chrome attempt never logged source session creation or issued hover events, so it is not evidence about the live drag path.
+
+### Private API inventory
+
+On this build, the names `CGSDragAndDrop`, `SLSDragAndDrop`, `SLSStartDrag`, `SLSStartDragging`, and `CGSStartDrag` did not resolve. SkyLight's exported `SLSDragWindowRelativeToMouse` is a window-movement entry point, not evidence of a file drag channel. The stack reaches the exported HIServices `CoreDragStartDraggingAsync`; the same library exposes a per-drag mouse-location setter. The test resolves it only on the inspected arm64 build, operates on the active drag owned by this process, and does not attach to another process or send guessed DragServer messages.
+
+The early-target CoreDrag variant explicitly set and read back the pinned point while the session was active: **22/22** writes in AI-only runs and **12/12** with concurrent hover matched the requested point, including **28** writes on the Chrome drop well across the two cells. The unpinned point stayed at the source. No Chrome trial saw a file-target `dragenter`, `dragover` or drop (**0/3** solo and **0/3** overlap). In the three overlap trials all **11/11** human event tuples matched H, both next operations succeeded, and the sampled cursor displacement remained **0 pt**. A mutable process-local point is not a DragServer hand-off. No direct DragServer message path was tested.
+
+### Workarounds, not OS DnD passes
+
+- A verified AX value write inserted the path in the disposable TextEdit document **3/3**; a direct file copy into the disposable Finder destination produced exact bytes **3/3**. Chrome matched **11, 11, and 10 of 11** hover waypoints with the AX write and **11/11** in every file-copy trial. Both follow-ups completed in every trial. These are document and filesystem operations, not drag delivery. No AppleScript UI scripting was used.
+- `NSFilePromiseProvider` is delayed payload delivery, not an independent pointer. Finder requested and received exact bytes **3/3** with a native AI-only drag. In the no-warp cells it requested fulfillment **0/3** solo and **0/3** with concurrent hover. In the overlap trials, Chrome still matched **11/11** human moves with one `mouseout` per trial, and both follow-ups succeeded **3/3**.
+- Phase 13 CDP writes an exact trusted drop into a cooperating disposable Chrome page (**3/3** for its text payload); that is a renderer-only route. It is not a route into an arbitrary desktop app.
+
+### Phase 16 reproduction
+
+Run the groups sequentially without physical input or stock Skydive running. Close TextEdit first. Use a fresh output directory and clear Finder surfaces of unrelated files.
+
+```sh
+mkdir -p .work/phase16-repro
+python3 -B run.py --runs 3 --modes compare-proxy-file-chrome-human \
+  compare-proxy-file-chrome-native compare-proxy-file-chrome-solo compare-proxy-file-chrome-overlap \
+  compare-proxy-file-text-native compare-proxy-file-text-solo compare-proxy-file-text-overlap \
+  compare-proxy-file-finder-native compare-proxy-file-finder-solo compare-proxy-file-finder-overlap \
+  --output .work/phase16-repro/matrix.jsonl
+python3 -B run.py --runs 3 --modes compare-proxy-file-chrome-core-solo compare-proxy-file-chrome-core-overlap \
+  compare-proxy-file-text-semantic-overlap compare-proxy-file-finder-semantic-overlap \
+  --output .work/phase16-repro/core-semantic.jsonl
+python3 -B run.py --runs 3 --modes compare-proxy-file-finder-promise-native \
+  compare-proxy-file-finder-promise-solo compare-proxy-file-finder-promise-overlap \
+  --output .work/phase16-repro/promise.jsonl
+```
+
+For the legacy hang only, run `python3 -B run.py --runs 1 --modes sky-dnd-proxy --output .work/phase16-repro/legacy.jsonl`. From another terminal run `sample <owned-probe-pid> 2 1 -file .work/phase16-repro/legacy.sample` after `proxy-drag-dispatch` appears, before the 16-second watchdog. Verify the PID belongs to this disposable run; do not sample a stock app for this check.
+
 ## Still open
 
 - Finder's in-app drag events, TextEdit's incoming-drop callbacks, TextEdit hover, selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. Native thumb tests and Chrome's explicit DOM pointer capture are distinct tests, not proof of arbitrary OS capture.
-- No concurrent native AI-originated file drop or no-warp route into stock Chrome was demonstrated. Other AI-originated destinations (including TextEdit) and semantic substitutes remain separate.
+- No simultaneous AI-originated OS file drop or no-warp route into stock Chrome, TextEdit or Finder was demonstrated. The CoreDrag location test covered Chrome only. Destination callbacks in stock TextEdit/Finder and independent concurrent native drags are still unmeasured.
 - On a real Mac: actual stock Skydive, stop/intervention, physical mouse/trackpad state and acceleration, momentum, display seams/scale, frame-level cursor visibility and real-time event collisions. Use [REAL-MAC-CHECKLIST.md](REAL-MAC-CHECKLIST.md). No visual or physical verification in this phase.
