@@ -98,6 +98,11 @@ static NSArray<NSNumber *> *frameValues(CGRect frame) {
     return @[@(frame.origin.x), @(frame.origin.y), @(frame.size.width), @(frame.size.height)];
 }
 
+static CGRect chromeLayoutFrame(NSArray *edges) {
+    return CGRectMake([edges[0] doubleValue], [edges[1] doubleValue],
+        [edges[2] doubleValue] - [edges[0] doubleValue], [edges[3] doubleValue] - [edges[1] doubleValue]);
+}
+
 static NSArray<NSDictionary *> *chromeWindowInfos(pid_t pid) {
     NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID));
     return [windows filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *info, NSDictionary *) {
@@ -225,6 +230,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     ChromeRelay *_chromeRelay;
     NSMutableSet<ParkedWindow *> *_chromeTargets;
     BOOL _chromeRelaunching;
+    NSMutableDictionary<NSArray *, ParkedWindow *> *_relaunchParked;
     ParkedWindow *_chromePlacement;
     BOOL _chromePlacementRunning;
 }
@@ -458,6 +464,10 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     }
     [menu addItem:NSMenuItem.separatorItem];
     if (_chromeRelay) {
+        if ([self canRelaunchParkedChrome])
+            [self add:@"Relaunch Chrome with Parked Windows…" action:@selector(relaunchParkedChrome:) to:menu object:nil];
+        if (_chromeRelay.interruptedPlacement)
+            [self add:@"Chrome placement interrupted — reconnect the extension to recover" action:NULL to:menu object:nil];
         if (_chromePlacement && !_chromePlacementRunning)
             [self add:@"Cancel Chrome Placement" action:@selector(cancelChromePlacement:) to:menu object:nil];
         [self add:@"Copy Chrome Relay Pairing" action:@selector(copyChromePairing:) to:menu object:nil];
@@ -519,6 +529,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     [self cancelChromePlacement:nil];
     [_chromeRelay stop];
     _chromeRelay = nil;
+    [_relaunchParked removeAllObjects];
     [_chromeTargets removeAllObjects];
     _status = nil;
 }
@@ -582,11 +593,15 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
         }
     }
     NSSet *known = [NSSet setWithArray:[windows valueForKey:(id)kCGWindowNumber]];
-    NSMutableDictionary *job = [@{@"source":frameValues(source), @"destination":frameValues(destination)} mutableCopy];
+    CGRect recovery = restoring ? source : destination;
+    NSMutableDictionary *job = [@{@"source":frameValues(source), @"destination":frameValues(destination),
+        @"recovery":frameValues(recovery)} mutableCopy];
     if (restoring) job[@"chromeWindow"] = record.chromeWindow;
     [_chromeRelay removeTarget:@(record.identifier)];
     __weak VirtualWindows *weakSelf = self;
-    if ([_chromeRelay transplant:job completion:^(NSDictionary *result) {
+    if ([_chromeRelay transplant:job approveRecovery:^NSDictionary *{
+        return [weakSelf verifyChromeRecovery:recovery];
+    } completion:^(NSDictionary *result) {
         [weakSelf finishChromePlacement:record restoring:restoring destination:destination known:known result:result attempts:12];
     }]) {
         _chromePlacementRunning = YES;
@@ -598,22 +613,60 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     }
 }
 
+- (NSDictionary *)verifyChromeRecovery:(CGRect)frame {
+    if (![self isolated:NO] || !CGRectContainsRect(CGDisplayBounds(_displayID), frame)) return nil;
+    NSArray *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:ChromeBundle];
+    if (apps.count != 1) return nil;
+    pid_t pid = [apps.firstObject processIdentifier];
+    NSNumber *identifier = nil;
+    for (NSDictionary *info in chromeWindowInfos(pid)) {
+        if (!CGRectEqualToRect(serverFrame(info), frame)) continue;
+        NSNumber *candidate = info[(id)kCGWindowNumber];
+        if (identifier || ![info[(id)kCGWindowIsOnscreen] boolValue] || windowSpaces(candidate.unsignedIntValue).count != 1)
+            return nil;
+        identifier = candidate;
+    }
+    if (!identifier) return nil;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(app, .1);
+    id focused = attribute(app, kAXFocusedWindowAttribute);
+    CFRelease(app);
+    CGWindowID focusedID = focused ? windowIdentifier((__bridge AXUIElementRef)focused) : 0;
+    if (!focusedID || focusedID == identifier.unsignedIntValue) return nil;
+    return @{@"pid":@(pid), @"window":identifier, @"frame":frameValues(frame)};
+}
+
 - (void)finishChromePlacement:(ParkedWindow *)record restoring:(BOOL)restoring destination:(CGRect)destination
                         known:(NSSet *)known result:(NSDictionary *)result attempts:(NSUInteger)attempts {
     if (_chromePlacement != record) return;
     NSNumber *chromeWindow = result[@"chromeWindow"];
+    NSDictionary *verified = result[@"verifiedWindow"];
+    BOOL recovered = [result[@"recovered"] isEqual:@YES];
+    BOOL degraded = [result[@"degraded"] isEqual:@YES];
+    pid_t pid = record.pid;
+    if (recovered) {
+        NSArray *frame = verified[@"frame"];
+        if (frame.count != 4) chromeWindow = nil;
+        else {
+            destination = CGRectMake([frame[0] doubleValue], [frame[1] doubleValue],
+                [frame[2] doubleValue], [frame[3] doubleValue]);
+            if (![verified isEqual:[self verifyChromeRecovery:destination]]) chromeWindow = nil;
+            pid = [verified[@"pid"] intValue];
+        }
+    }
     NSDictionary *match = nil;
     id element = nil;
     if ([chromeWindow isKindOfClass:NSNumber.class]) {
-        for (NSDictionary *info in chromeWindowInfos(record.pid)) {
-            if ([known containsObject:info[(id)kCGWindowNumber]] ||
+        for (NSDictionary *info in chromeWindowInfos(pid)) {
+            NSNumber *identifier = info[(id)kCGWindowNumber];
+            if ((recovered ? ![identifier isEqual:verified[@"window"]] : [known containsObject:identifier]) ||
                 ![info[(id)kCGWindowIsOnscreen] boolValue] || !CGRectEqualToRect(serverFrame(info), destination)) continue;
             if (match) { match = nil; break; }
             match = info;
         }
         if (match) {
             CGWindowID identifier = [match[(id)kCGWindowNumber] unsignedIntValue];
-            AXUIElementRef app = AXUIElementCreateApplication(record.pid);
+            AXUIElementRef app = AXUIElementCreateApplication(pid);
             AXUIElementSetMessagingTimeout(app, .1);
             for (id candidate in attribute(app, kAXWindowsAttribute))
                 if (windowIdentifier((__bridge AXUIElementRef)candidate) == identifier) { element = candidate; break; }
@@ -635,12 +688,13 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     }
     if (restoring) [self removeParkedWindow:record];
     record.identifier = [match[(id)kCGWindowNumber] unsignedIntValue];
+    record.pid = pid;
     record.element = element;
     record.chromeWindow = chromeWindow;
     record.spareTabReference = nil;
     record.title = [self titleForWindow:(__bridge AXUIElementRef)element info:match];
     _parked[@(record.identifier)] = record;
-    if (restoring) {
+    if (restoring && !recovered) {
         _status = [self restoreWindow:record] ? nil : @"Chrome tabs moved but the original Space was not restored";
     } else {
         [self check:record];
@@ -649,7 +703,9 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
             record.relayAXReadAt = 0;
             [_chromeTargets addObject:record];
         }
-        _status = record.contained ? nil : @"Chrome replacement is not contained — restore from the menu";
+        _status = !record.contained ? @"Chrome replacement is not contained — restore from the menu" :
+            !recovered ? nil : ![result[@"repaired"] isEqual:@YES] ? @"Recovered on V; scroll repair not confirmed" :
+            degraded ? @"Recovered on V; closed tabs reopened without live state" : @"Live Chrome tabs recovered on V";
     }
     if (!_status && ![result[@"repaired"] isEqual:@YES]) _status = @"Chrome tabs moved; scroll repair not confirmed";
 }
@@ -665,12 +721,17 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
         for (NSArray *key in saved) {
             NSArray *match = current[key];
             if (!match) { matched = NO; break; }
+            if (_relaunchParked[key]) continue;
             NSArray *frame = saved[key][1];
             if (![frame isEqual:match[1]])
                 [changes appendFormat:@"set bounds of window id %@ to {%@, %@, %@, %@}\n",
                     scriptString(match[0]), frame[0], frame[1], frame[2], frame[3]];
         }
         if (matched && !changes.length) {
+            if (_relaunchParked.count) {
+                [self rebindRelaunchedChrome:current saved:saved pid:pid attempts:120];
+                return;
+            }
             _chromeRelaunching = NO;
             _status = @"Chrome window layout restored";
             return;
@@ -682,12 +743,119 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
         }
     }
     if (!attempts || !app || app.terminated) {
+        [_relaunchParked removeAllObjects];
         _chromeRelaunching = NO;
         _status = @"Could not verify the restored Chrome window layout";
         return;
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         [self restoreChromeLayout:saved pid:pid attempts:attempts-1 applied:applied];
+    });
+}
+
+- (BOOL)canRelaunchParkedChrome {
+    if (!_chromeRelay || _chromeRelaunching || _chromePlacement || _pending || !_parked.count ||
+        ![self isolated:NO]) return NO;
+    for (ParkedWindow *record in _parked.allValues)
+        if (!record.contained || !record.chromeWindow || ![_chromeTargets containsObject:record]) return NO;
+    return YES;
+}
+
+- (void)relaunchParkedChrome:(id)sender {
+    if (![self canRelaunchParkedChrome]) return;
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Relaunch Chrome with parked windows?";
+    alert.informativeText = @"Chrome will quit normally. Live documents and ongoing input do not survive. Chrome may briefly show restored windows before Parachute verifies their placement. Reconnect the bundled extension using the same pairing after Chrome reopens.";
+    [alert addButtonWithTitle:@"Relaunch"];
+    [alert addButtonWithTitle:@"Cancel"];
+    if ([alert runModal] != NSAlertFirstButtonReturn || ![self canRelaunchParkedChrome]) return;
+    NSArray<NSRunningApplication *> *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:ChromeBundle];
+    NSURL *chrome = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:ChromeBundle];
+    NSDictionary *layout = apps.count == 1 && chrome ? chromeLayout() : nil;
+    NSMutableDictionary *parked = [NSMutableDictionary dictionary];
+    for (NSArray *key in layout) {
+        NSInteger extensionID = [layout[key][0] integerValue];
+        for (ParkedWindow *record in _parked.allValues) {
+            if (record.chromeWindow.integerValue != extensionID ||
+                !CGRectEqualToRect(serverFrame(windowInfo(record.identifier)), chromeLayoutFrame(layout[key][1]))) continue;
+            parked[key] = record;
+        }
+    }
+    if (parked.count != _parked.count) {
+        _status = @"Could not match every parked Chrome window; no relaunch performed";
+        return;
+    }
+    _relaunchParked = parked;
+    _chromeRelaunching = YES;
+    _status = @"Relaunching Chrome…";
+    [apps.firstObject terminate];
+    [self launchChromeForRelay:chrome layout:layout attempts:60];
+}
+
+- (void)rebindRelaunchedChrome:(NSDictionary *)current saved:(NSDictionary *)saved pid:(pid_t)pid
+                     attempts:(NSUInteger)attempts {
+    NSArray *key = _relaunchParked.allKeys.firstObject;
+    if (!key) {
+        _chromeRelaunching = NO;
+        _status = _chromeRelay ? @"Chrome layout restored — reconnect the extension if needed" : @"Chrome Relay stopped";
+        return;
+    }
+    ParkedWindow *record = _relaunchParked[key];
+    NSDictionary *fresh = chromeLayout();
+    NSArray *entry = fresh[key];
+    CGRect destination = chromeLayoutFrame(saved[key][1]);
+    NSNumber *chromeWindow = entry ? @([entry[0] integerValue]) : nil;
+    CGRect frame = entry ? chromeLayoutFrame(entry[1]) : CGRectNull;
+    NSDictionary *verified = chromeWindow ? [self verifyChromeRecovery:frame] : nil;
+    __weak VirtualWindows *weakSelf = self;
+    if (verified) {
+        _chromePlacement = record;
+        [self finishChromePlacement:record restoring:YES destination:frame known:nil
+            result:@{@"chromeWindow":chromeWindow, @"recovered":@YES, @"repaired":@YES, @"verifiedWindow":verified} attempts:0];
+        if (record.pid != pid) goto retry;
+        [_relaunchParked removeObjectForKey:key];
+        [self rebindRelaunchedChrome:current saved:saved pid:pid attempts:attempts];
+        return;
+    }
+    if (chromeWindow && [self isolated:NO] && CGRectContainsRect(CGDisplayBounds(_displayID), destination)) {
+        NSDictionary *job = @{@"source":frameValues(frame), @"destination":frameValues(destination),
+            @"recovery":frameValues(destination), @"chromeWindow":chromeWindow,
+            @"urls":[key subarrayWithRange:NSMakeRange(1, key.count - 1)]};
+        if ([_chromeRelay transplant:job approveRecovery:^NSDictionary *{
+            return [weakSelf verifyChromeRecovery:destination];
+        } completion:^(NSDictionary *result) {
+            VirtualWindows *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            NSMutableDictionary *adoption = [result mutableCopy];
+            if (adoption && ![adoption[@"recovered"] isEqual:@YES] && adoption[@"chromeWindow"]) {
+                adoption[@"recovered"] = @YES;
+                adoption[@"verifiedWindow"] = [strongSelf verifyChromeRecovery:destination];
+            }
+            [strongSelf finishChromePlacement:record restoring:YES destination:destination known:nil result:adoption attempts:0];
+            if (record.pid == pid) {
+                [strongSelf->_relaunchParked removeObjectForKey:key];
+                [strongSelf rebindRelaunchedChrome:current saved:saved pid:pid attempts:attempts];
+            } else {
+                [strongSelf->_relaunchParked removeAllObjects];
+                strongSelf->_chromeRelaunching = NO;
+                strongSelf->_status = @"Could not verify a restored Chrome window on V — inspect Chrome";
+            }
+        }]) {
+            _chromePlacement = record;
+            _chromePlacementRunning = YES;
+            return;
+        }
+        _status = @"Restored Chrome window not on V — reconnect the extension";
+    }
+retry:
+    if (!attempts || !_chromeRelay) {
+        [_relaunchParked removeAllObjects];
+        _chromeRelaunching = NO;
+        _status = @"Could not verify every restored Chrome window on V — inspect Chrome";
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        [self rebindRelaunchedChrome:current saved:saved pid:pid attempts:attempts-1];
     });
 }
 
@@ -698,6 +866,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
     }
     if ([NSRunningApplication runningApplicationsWithBundleIdentifier:ChromeBundle].count) {
         if (!attempts) {
+            [_relaunchParked removeAllObjects];
             _chromeRelaunching = NO;
             _status = @"Chrome did not quit; no relaunch performed";
             return;
@@ -713,6 +882,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
         completionHandler:^(NSRunningApplication *app, NSError *error) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (error || !app) {
+                    [self->_relaunchParked removeAllObjects];
                     self->_chromeRelaunching = NO;
                     self->_status = @"Chrome relaunch failed";
                 } else if (layout.count) {
@@ -1314,7 +1484,7 @@ static void windowCreated(AXObserverRef observer, AXUIElementRef window, CFStrin
 
 - (void)refresh {
     for (ParkedWindow *record in _parked.allValues) {
-        if (_chromePlacement == record) continue;
+        if (_chromePlacement == record || [_relaunchParked.allValues containsObject:record]) continue;
         CGRect actual;
         BOOL haveAXFrame = windowFrame((__bridge AXUIElementRef)record.element, actual);
         if (!haveAXFrame && !windowInfo(record.identifier)) {

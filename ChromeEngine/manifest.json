@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Parachute Chrome Relay (Experimental)",
   "version": "0.1",
-  "permissions": ["debugger", "tabs"],
+  "permissions": ["debugger", "tabs", "storage"],
   "host_permissions": ["http://127.0.0.1/*"],
   "action": {"default_title": "Parachute Chrome Relay pairing"},
   "options_page": "options.html",

@@ -14,15 +14,17 @@ test("transplants the selected window's tabs in order and repairs every tab's sc
   const destination = {...source, id:2, left:-1268, top:44, focused:false, tabs:[{id:99}]};
   const offsets = new Map([[10,[2,165]], [11,[0,243]], [12,[0,380]]]);
   const calls = [];
+  let moved = false;
   const state = new Map(offsets);
   const chrome = {
     windows:{
       getAll:async () => [source],
-      get:async id => { assert.equal(id, 1); return source; },
+      get:async id => id === 1 ? source : {...destination, tabs:moved ? tabs : destination.tabs},
       create:async options => { calls.push(["create", options.focused, options.url]); return destination; }
     },
     tabs:{
       move:async (ids, options) => {
+        moved = true;
         calls.push(["move", [...ids], options.windowId, options.index]);
         for (const id of ids) state.set(id, [0,0]);
       },
@@ -91,6 +93,114 @@ test("after an intact-source move rejection removes only the unused placeholder"
   assert.deepEqual(removed, [99]);
 });
 
+for (const fault of ["partial", "closed", "worker", "quit", "unsafe"]) {
+  test(`recovers ${fault} only into an authorized unfocused virtual frame`, async () => {
+    const tabs = [0, 1, 2].map(i => ({id:10+i, url:`https://example.test/${i}`,
+      status:"complete", active:i === 1}));
+    const source = {id:1, type:"normal", state:"normal", left:50, top:60, width:640, height:540,
+      focused:true, tabs:tabs.map(tab => ({...tab}))};
+    const placeholder = {id:99, url:"about:blank", active:true};
+    const destination = {...source, id:2, left:-1268, top:44, focused:false, tabs:[placeholder]};
+    const windows = new Map([[1,source], [2,destination]]);
+    const scroll = new Map(tabs.map((tab,i) => [tab.id, [0,165+i]]));
+    const job = {id:"job", source:[50,60,640,540], destination:[-1268,44,640,540],
+      recovery:[-1268,44,640,540]};
+    const find = id => [...windows.values()].find(window => window.tabs.some(tab => tab.id === id));
+    const snapshot = window => window && {...window, tabs:window.tabs.map(tab => ({...tab}))};
+    let nextId = 100;
+    let authorized = false;
+    let epoch = "original";
+    let checkpoint;
+    const detach = [];
+    const mutations = [];
+    const chrome = {
+      windows:{
+        getAll:async () => [...windows.values()].map(snapshot),
+        get:async id => snapshot(windows.get(id)),
+        create:async () => {
+          windows.set(2, destination);
+          destination.tabs = [placeholder];
+          return snapshot(destination);
+        }
+      },
+      tabs:{
+        get:async id => find(id)?.tabs.find(tab => tab.id === id),
+        move:async (value, {windowId}) => {
+          assert.equal(authorized, true);
+          assert.equal(windowId, 2);
+          for (const id of Array.isArray(value) ? value.slice(0,1) : [value]) {
+            const owner = find(id);
+            const [tab] = owner.tabs.splice(owner.tabs.findIndex(tab => tab.id === id), 1);
+            destination.tabs.push(tab);
+            mutations.push(["move", id]);
+            if (!owner.tabs.length) windows.delete(owner.id);
+          }
+          if (Array.isArray(value)) {
+            authorized = false;
+            if (fault === "closed") windows.delete(2);
+            if (fault === "unsafe") destination.focused = true;
+            throw new Error("Injected after first move");
+          }
+        },
+        create:async ({windowId, url, active}) => {
+          assert.equal(authorized, true);
+          assert.equal(windowId, 2);
+          assert.equal(active, false);
+          mutations.push(["create", url]);
+          const tab = {id:nextId++, url, active, status:"complete"};
+          destination.tabs.push(tab);
+          return tab;
+        },
+        update:async id => { for (const tab of destination.tabs) tab.active = tab.id === id; },
+        remove:async id => { destination.tabs = destination.tabs.filter(tab => tab.id !== id); }
+      },
+      debugger:{
+        attach:async () => {},
+        detach:async ({tabId}) => detach.push(tabId),
+        sendCommand:async ({tabId}, method, {expression}) => {
+          assert.equal(method, "Runtime.evaluate");
+          if (expression !== "[scrollX, scrollY]") {
+            const [,x,y] = expression.match(/left:(\d+),top:(\d+)/);
+            scroll.set(tabId, [Number(x),Number(y)]);
+          }
+          return {result:{value:scroll.get(tabId)}};
+        }
+      }
+    };
+    const run = vm.runInNewContext(transplant + "\ntransplantTabs", {
+      chrome, usableWindow:window => !!window, webURL:() => true, setTimeout:(fn) => fn()
+    });
+    const change = async request => {
+      if (request.checkpoint) {
+        checkpoint = request.checkpoint;
+        assert.equal(mutations.length, 0);
+      } else if (request.verify && !destination.focused) authorized = true;
+      else throw new Error("Recovery not authorized");
+    };
+    if (["worker","quit"].includes(fault)) {
+      checkpoint = {epoch, tabs, active:1, offsets:[...scroll.values()], placeholder:99};
+      destination.tabs.push(source.tabs.shift());
+      if (fault === "quit") { windows.clear(); epoch = "restarted"; }
+      job.checkpoint = checkpoint;
+    } else windows.delete(2);
+    const result = await run(job, () => true, change, async () => epoch);
+    if (fault === "unsafe") {
+      assert.equal(result.safe, false);
+      assert.deepEqual(mutations, [["move",10]]);
+      return;
+    }
+    assert.equal(result.recovered, true, result.error);
+    assert.equal(result.degraded, ["closed","quit"].includes(fault));
+    assert.equal(result.repaired, true);
+    assert.deepEqual(destination.tabs.map(tab => tab.url), tabs.map(tab => tab.url));
+    assert.deepEqual(destination.tabs.map(tab => tab.active), [false,true,false]);
+    assert.deepEqual(destination.tabs.map(tab => scroll.get(tab.id)), [[0,165],[0,166],[0,167]]);
+    if (fault !== "quit") assert.deepEqual(destination.tabs.slice(1).map(tab => tab.id), [11,12]);
+    assert.equal(mutations.filter(([kind]) => kind === "create").length,
+      fault === "closed" ? 1 : fault === "quit" ? 3 : 0);
+  });
+}
+
 test("dispatches separately to parked windows and detaches only the removed target", async () => {
   const targets = [1, 2, 3].map(window => ({
     window, registration:"registration-" + window, canBind:true, bounds:[-1280 + window * 32, 44, 640, 540]
@@ -113,6 +223,7 @@ test("dispatches separately to parked windows and detaches only the removed targ
     id:"down-" + window, event:{window, type:"down", x:30, y:45}
   }))};
   vm.runInNewContext(worker, {
+    crypto:require("node:crypto").webcrypto,
     URL, AbortSignal:{timeout:() => ({reason:pollError})},
     importScripts() {},
     registerWorkspace(id) { registered.add(id); },

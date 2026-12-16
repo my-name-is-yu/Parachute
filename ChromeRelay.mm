@@ -44,7 +44,10 @@ static BOOL validEvent(NSDictionary *event) {
     NSTimeInterval _lastPoll;
     NSDictionary *_placement;
     void (^_placementCompletion)(NSDictionary *);
-    BOOL _placementSent;
+    NSString *_placementOwner;
+    NSDictionary *_checkpoint;
+    NSDictionary *_recoveryApproval;
+    NSDictionary *(^_approveRecovery)(void);
 }
 
 - (instancetype)initWithTargets:(NSArray<NSDictionary *> *(^)(void))targets {
@@ -86,23 +89,38 @@ static BOOL validEvent(NSDictionary *event) {
 
 - (void)finishPlacement:(NSDictionary *)result {
     auto completion = _placementCompletion;
+    if (_recoveryApproval && [result[@"recovered"] isEqual:@YES]) {
+        NSMutableDictionary *verified = [result mutableCopy];
+        verified[@"verifiedWindow"] = _recoveryApproval;
+        result = verified;
+    }
     _placementCompletion = nil;
     _placement = nil;
-    _placementSent = NO;
+    _placementOwner = nil;
+    _checkpoint = nil;
+    _recoveryApproval = nil;
+    _approveRecovery = nil;
     if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(result); });
 }
 
-- (BOOL)transplant:(NSDictionary *)placement completion:(void (^)(NSDictionary *))completion {
+- (BOOL)interruptedPlacement {
+    return _checkpoint && NSProcessInfo.processInfo.systemUptime - _lastPoll >= 8;
+}
+
+- (BOOL)transplant:(NSDictionary *)placement approveRecovery:(NSDictionary *(^)(void))approve
+        completion:(void (^)(NSDictionary *))completion {
     if (_placement || !_listener || !_lastPoll || NSProcessInfo.processInfo.systemUptime - _lastPoll >= 2) return NO;
     NSString *identifier = NSUUID.UUID.UUIDString;
     NSMutableDictionary *job = [placement mutableCopy];
     job[@"id"] = identifier;
     _placement = job;
     _placementCompletion = [completion copy];
+    _approveRecovery = [approve copy];
     __weak ChromeRelay *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         ChromeRelay *relay = weakSelf;
-        if (relay && [relay->_placement[@"id"] isEqual:identifier]) [relay finishPlacement:nil];
+        if (relay && !relay->_checkpoint && [relay->_placement[@"id"] isEqual:identifier])
+            [relay finishPlacement:nil];
     });
     return YES;
 }
@@ -218,6 +236,24 @@ static BOOL validEvent(NSDictionary *event) {
 
 - (void)handle:(NSString *)method path:(NSString *)path body:(NSDictionary *)body
     connection:(nw_connection_t)connection {
+    if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/placement"]) {
+        BOOL owner = _placementOwner && [body[@"owner"] isEqual:_placementOwner] &&
+            [body[@"id"] isEqual:_placement[@"id"]];
+        if (owner && [body[@"checkpoint"] isKindOfClass:NSDictionary.class] && !_checkpoint) {
+            _checkpoint = [body[@"checkpoint"] copy];
+            [self respond:connection status:200 body:@{}];
+        } else if (owner && _checkpoint && _approveRecovery && [body[@"verify"] isEqual:@YES]) {
+            NSDictionary *verified = _approveRecovery();
+            if (verified && (!_recoveryApproval || [_recoveryApproval isEqual:verified])) {
+                if (![body[@"preflight"] isEqual:@YES]) _recoveryApproval = verified;
+            }
+            else verified = nil;
+            [self respond:connection status:verified ? 200 : 409 body:verified ?: @{}];
+        } else {
+            [self respond:connection status:409 body:@{}];
+        }
+        return;
+    }
     if ([method isEqualToString:@"GET"] && [path hasPrefix:@"/result/"]) {
         NSDictionary *result = _results[[path substringFromIndex:8]];
         [self respond:connection status:result ? 200 : 404 body:result ?: @{@"error":@"result unavailable"}];
@@ -232,7 +268,7 @@ static BOOL validEvent(NSDictionary *event) {
     if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/poll"]) {
         _lastPoll = NSProcessInfo.processInfo.systemUptime;
         id placementResult = body[@"placementResult"];
-        if (_placementSent && [body[@"generation"] isEqual:_generation] &&
+        if (_placementOwner && [body[@"owner"] isEqual:_placementOwner] && [body[@"generation"] isEqual:_generation] &&
             [placementResult isKindOfClass:NSDictionary.class] &&
             [placementResult[@"id"] isEqual:_placement[@"id"]]) [self finishPlacement:placementResult];
         NSArray *results = body[@"results"];
@@ -262,9 +298,17 @@ static BOOL validEvent(NSDictionary *event) {
         [_events removeObjectsAtIndexes:sent];
         NSMutableDictionary *response = [@{@"generation":_generation,
             @"targets":registrations, @"commands":commands} mutableCopy];
-        if (_placement && !_placementSent && [body[@"generation"] isEqual:_generation]) {
-            response[@"placement"] = _placement;
-            _placementSent = YES;
+        NSString *owner = [body[@"owner"] isKindOfClass:NSString.class] ? body[@"owner"] : nil;
+        if (_placement && owner.length && ![owner isEqual:_placementOwner] &&
+            [body[@"generation"] isEqual:_generation]) {
+            if (!_placementOwner || (_checkpoint && !_recoveryApproval)) {
+                NSMutableDictionary *job = [_placement mutableCopy];
+                job[@"checkpoint"] = _checkpoint;
+                response[@"placement"] = job;
+                _placementOwner = [owner copy];
+            } else if (_checkpoint) {
+                [self finishPlacement:nil];
+            }
         }
         [self respond:connection status:200 body:response];
     } else if ([method isEqualToString:@"GET"] && [path isEqualToString:@"/state"]) {

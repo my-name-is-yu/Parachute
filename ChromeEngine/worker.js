@@ -103,7 +103,8 @@ async function poll(current) {
     const signal = AbortSignal.timeout(1000);
     const response = await fetch(current.url + "/poll", {
       method:"POST", headers:{Authorization:"Bearer " + current.token},
-      body:JSON.stringify({generation:current.generation, results:current.results, placementResult:current.placementResult}),
+      body:JSON.stringify({generation:current.generation, owner:current.owner, results:current.results,
+        placementResult:current.placementResult}),
       signal, redirect:"error", cache:"no-store"
     }).catch(error => {
       if (error !== signal.reason || current !== session || !current.generation || current.pollTimedOut)
@@ -166,7 +167,23 @@ async function poll(current) {
     if (placement && current === session) {
       const source = [...current.windows.values()].find(state => state.windowId === placement.chromeWindow);
       if (source) await release(source);
-      current.placementResult = await transplantTabs(placement, () => current === session);
+      const change = async body => {
+        if (current !== session) throw new Error("Relay stopped");
+        const response = await fetch(current.url + "/placement", {
+          method:"POST", headers:{Authorization:"Bearer " + current.token},
+          body:JSON.stringify({id:placement.id, owner:current.owner, ...body}),
+          signal:AbortSignal.timeout(1500), redirect:"error", cache:"no-store"
+        });
+        if (!response.ok || current !== session) throw new Error("Recovery not authorized");
+      };
+      const browser = async () => {
+        const {browserEpoch} = await chrome.storage.session.get("browserEpoch");
+        if (browserEpoch) return browserEpoch;
+        const epoch = crypto.randomUUID();
+        await chrome.storage.session.set({browserEpoch:epoch});
+        return epoch;
+      };
+      current.placementResult = await transplantTabs(placement, () => current === session, change, browser);
     }
     if (current === session) current.timer = setTimeout(() => runPoll(current), targets.length ? 120 : 500);
   } catch (error) {
@@ -191,12 +208,19 @@ async function configure(message) {
   const previous = session;
   session = undefined;
   if (previous) await stop(previous);
-  if (message.stop) return {};
+  if (message.stop) {
+    if (chrome.storage) await chrome.storage.session.remove("relayPairing");
+    return {};
+  }
   const parsed = /^(http:\/\/127\.0\.0\.1:[1-9]\d{0,4}) ([A-Fa-f\d-]{72})$/.exec(message.pairing);
   if (!parsed || !URL.parse(parsed[1])) return {error:"Invalid Parachute pairing."};
-  const current = {url:parsed[1], token:parsed[2], windows:new Map()};
+  const current = {url:parsed[1], token:parsed[2], windows:new Map(), owner:crypto.randomUUID()};
   session = current;
-  try { await poll(current); return {}; }
+  try {
+    await poll(current);
+    if (session === current && chrome.storage) await chrome.storage.session.set({relayPairing:message.pairing});
+    return {};
+  }
   catch { return {error:"Pairing failed or Parachute is stopped."}; }
 }
 
@@ -206,6 +230,9 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   return true;
 });
 chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());
+if (chrome.storage) chrome.storage.session.get("relayPairing").then(({relayPairing}) => {
+  if (relayPairing && !session) configure({pairing:relayPairing}).catch(() => {});
+}).catch(() => {});
 chrome.debugger.onDetach.addListener(({tabId}, reason) => {
   if (!session) return;
   const state = [...session.windows.values()].find(window => window.tabId === tabId);
