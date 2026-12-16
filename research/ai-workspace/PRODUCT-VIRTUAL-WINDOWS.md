@@ -468,6 +468,22 @@ No inactive-Chrome move dispatched. TextEdit gained the foreground with the disp
 
 See [per-trial evidence](evidence/active-placement.jsonl). The VM entry point is `~/.devin-files/parachute-virtual-windows/active-placement.py`, invoked from the repository root. It uses `ActiveDisplay.swift` for sampling and synthetic ⌘Tab and `ParachuteActivation.mm` for the regular-window variant; the latter links `VirtualWindows.mm` and the AppKit, CoreGraphics, QuartzCore, CoreMedia, and ScreenCaptureKit frameworks. Raw probe and WindowServer logs are under the per-batch `active-placement-*` directories beside the runner.
 
+#### Retry: inactive Chrome and physical menu-bar control
+
+**Conditions.** The installed accessory Parachute was quit. The VM was rebooted when geometry took 17.00 s; post-reboot geometry and capture took 0.30 s and 2.72 s respectively. Chrome used a fresh disposable profile, and both its actual A window and DevTools geometry had to respond before creating V. The runner attempts one clean relaunch if that gate fails. The Parachute research bundle excludes `LSUIElement`, hosts `VirtualWindows` without the camera displays, and keeps its titled physical window alive. The TextEdit and Parachute click targets are disjoint. Return uses either synthetic ⌘Tab or a coordinate click into physical Chrome A, then sends a separate `7` on ABC. Frontmost PID is checked out of process; the long-lived placement helper's embedded PID is not used as the gate.
+
+**Facts — Parachute foreground.** In **2/2 trials per return route**, clicking the regular Parachute window made it frontmost. Moving previously key B fully to V left Parachute frontmost and the menu-bar display physical. Chrome's sampled AX-focused WID remained B while inactive, but there were no logged active key/main appearance requests for B. Returning by either ⌘Tab or physical click selected physical Chrome A in AX. WindowServer requested active key/main appearance for A, and the page in A received the next `7` in all four trials; B did not receive it.
+
+**Facts — physical pin candidate.** With Chrome foreground, the cursor held at physical `(300, 325)`, and a Parachute-owned physical floating window at WindowServer layer 3, the active menu-bar display still changed to V in **2/2**. No display changed its current Space. The first virtual menu-bar reads were mach ticks `6752263944` and `6855852379`; the active-key requests for B followed at `6752994364` and `6857113561`. The menu-bar switch was not prevented, so this arm cannot test what happens if a working pin prevents it.
+
+**Inference.** Chrome can retain B as its AX-focused window while inactive without activating B. Restoring Chrome to the foreground is a separate transition: both tested routes put the next key in A. A physical cursor and the tested floating window are not sufficient to keep the menu-bar display physical while Chrome parks B in the foreground.
+
+**Setup failures, not move or relay failures.** In TextEdit, the target document was focused and the source read back as Kotoeri Japanese. Two direct TIS attempts and three synthetic Control-Space attempts (1.25 s settling time; alternating direct key post and Chrome's matrix compose path) produced literal `ka` that remained after Escape. The Escape/recreate gate never admitted a TextEdit move. After the clean Parachute inactive placement, clicking A selected it, but the Chrome relay setup also failed to produce marked `か` using Control-Space and the regular composition retry. None of the four relays dispatched; rendering was not checked.
+
+**Unverified.** TextEdit IME survival during a move, relay delivery and rendering after a clean placement, Chrome's private native key/main state, behavior with nonfixture apps or hardware input, and a successful prevention of the foreground menu-bar switch.
+
+See [retry evidence](evidence/active-placement-retry.jsonl). The same VM runner accepts `parachute:tab`, `parachute:click`, `pinned`, `textedit:tab`, `textedit:click`, `textedit:relay`, and `parachute:relay`. Run `pinned` separately to use the floating-window level rather than the standard activation window.
+
 ### Appearance requests and background creation under separate Spaces
 
 The four matched WindowServer traces on returning to A show these client appearance requests (in order):

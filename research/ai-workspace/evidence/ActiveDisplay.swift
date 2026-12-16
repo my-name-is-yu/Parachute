@@ -15,11 +15,15 @@ private func emit(_ row: [String: Any]) {
 @main private struct ActiveDisplay {
     @MainActor static func main() {
         let args = CommandLine.arguments
-        if args == [args[0], "switch"] {
+        if args.count == 2 && ["switch", "input-switch"].contains(args[1]) {
             guard CGPreflightPostEventAccess() else { exit(2) }
+            let appSwitch = args[1] == "switch"
+            let modifier = appSwitch ? kVK_Command : kVK_Control
+            let key = appSwitch ? kVK_Tab : kVK_Space
+            let held: CGEventFlags = appSwitch ? .maskCommand : .maskControl
             for (code, type, flags): (Int, CGEventType, CGEventFlags) in [
-                (kVK_Command, .flagsChanged, .maskCommand), (kVK_Tab, .keyDown, .maskCommand),
-                (kVK_Tab, .keyUp, .maskCommand), (kVK_Command, .flagsChanged, [])
+                (modifier, .flagsChanged, held), (key, .keyDown, held),
+                (key, .keyUp, held), (modifier, .flagsChanged, [])
             ] {
                 guard let event = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code),
                                           keyDown: type != .keyUp) else { exit(2) }
@@ -67,7 +71,8 @@ private func emit(_ row: [String: Any]) {
                 "appKitMain": NSScreen.main?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] ?? 0,
                 "displays": displays, "separate": NSScreen.screensHaveSeparateSpaces,
                 "membership": membership(cid, 0x7, ids)?.takeRetainedValue() as Any? ?? NSNull(),
-                "front": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+                "front": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0,
+                "cursor": (CGEvent(source: nil)?.location).map { [$0.x, $0.y] } ?? []
             ]
             let signature = try! JSONSerialization.data(withJSONObject: state, options: .sortedKeys)
             emit(["kind": kind, "began": began, "menuRead": menuRead, "ended": mach_absolute_time(),
