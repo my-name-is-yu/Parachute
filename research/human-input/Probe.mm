@@ -487,6 +487,52 @@ static id FindNamedAX(id element, NSString *title, int depth) {
     return nil;
 }
 
+static NSString *AXFilePath(id document) {
+    NSURL *url = [document isKindOfClass:NSURL.class] ? document :
+        [document isKindOfClass:NSString.class] ? [NSURL URLWithString:document] : nil;
+    if (url.isFileURL) return url.path.stringByStandardizingPath;
+    return [document isKindOfClass:NSString.class] && [document hasPrefix:@"/"]
+        ? [document stringByStandardizingPath] : nil;
+}
+
+static id FinderWindowForPath(NSString *path, NSString *markerPath, pid_t &pid, CGPoint position, CGSize size) {
+    NSArray<NSRunningApplication *> *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.finder"];
+    if (apps.count != 1) return nil;
+    pid = apps.firstObject.processIdentifier;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(app, .25);
+    id result = nil;
+    for (int attempt = 0; !result && attempt < 8; ++attempt) {
+        NSMutableArray *matches = [NSMutableArray array];
+        for (id window in ReadAX(app,kAXWindowsAttribute)) {
+            auto ax = (__bridge AXUIElementRef)window;
+            NSString *document = AXFilePath(ReadAX(ax,kAXDocumentAttribute));
+            if (document && ![document isEqual:path.stringByStandardizingPath]) continue;
+            if (!document) {
+                if (![ReadAX(ax,kAXTitleAttribute) isEqual:path.lastPathComponent]) continue;
+                id marker = FindNamedAX(window,markerPath.lastPathComponent,9);
+                if (!marker) continue;
+                NSString *url = AXFilePath(ReadAX((__bridge AXUIElementRef)marker,kAXURLAttribute));
+                if (url && ![url isEqual:markerPath.stringByStandardizingPath]) continue;
+            }
+            [matches addObject:window];
+        }
+        if (matches.count == 1) result = matches.firstObject;
+        else Pump(.1);
+    }
+    CFRelease(app);
+    if (!result) return nil;
+    auto ax = (__bridge AXUIElementRef)result;
+    AXValueRef a = AXValueCreate(kAXValueTypeCGPoint,&position);
+    AXValueRef b = AXValueCreate(kAXValueTypeCGSize,&size);
+    AXError moved = AXUIElementSetAttributeValue(ax,kAXPositionAttribute,a);
+    AXError sized = AXUIElementSetAttributeValue(ax,kAXSizeAttribute,b);
+    CFRelease(a);
+    CFRelease(b);
+    Log(@"comparison-finder-window", @{@"path":path, @"move":@(moved), @"size":@(sized)});
+    return moved == kAXErrorSuccess && sized == kAXErrorSuccess ? result : nil;
+}
+
 template <typename T>
 static bool ReadAXValue(id element, CFStringRef key, AXValueType type, T &output) {
     id value = element ? ReadAX((__bridge AXUIElementRef)element, key) : nil;
@@ -540,6 +586,7 @@ struct LogicalDragInput {
         *buttons = (original & ~left) | (input.down ? left : 0);
         Log(@"proxy-file-input-sample", @{@"sample":@(++input.samples), @"event":@(type),
             @"prior":XY(prior), @"point":XY(input.point), @"priorButtons":@(original), @"buttons":@(*buttons),
+            @"logicalHeld":@(input.down), @"shared":ButtonSample(),
             @"sourceState":@(event ? CGEventGetIntegerValueField(event,kCGEventSourceStateID) : 0)});
         return 0;
     }
@@ -548,29 +595,11 @@ struct LogicalDragInput {
 static LogicalDragInput logicalDrag = {};
 
 #if defined(PARACHUTE_DRAG_INPUT)
-extern "C" bool SLEventSourceButtonState(CGEventSourceStateID, CGMouseButton);
-extern "C" CGPoint SLSCurrentInputPointerPosition();
-static bool DragButtonState(CGEventSourceStateID state, CGMouseButton button) {
-    if (pthread_main_np() && logicalDrag.active && button == kCGMouseButtonLeft) {
-        ++logicalDrag.buttonReads;
-        return logicalDrag.down;
-    }
-    return SLEventSourceButtonState(state,button);
+extern "C" void SetDragButtonReader(bool (*reader)());
+static bool ReadLogicalDragButton() {
+    ++logicalDrag.buttonReads;
+    return logicalDrag.down;
 }
-
-static CGPoint DragPointerPosition() {
-    if (pthread_main_np() && logicalDrag.active) {
-        ++logicalDrag.pointReads;
-        return logicalDrag.point;
-    }
-    return SLSCurrentInputPointerPosition();
-}
-
-__attribute__((used, section("__DATA,__interpose")))
-static const struct {
-    decltype(&SLEventSourceButtonState) replacementButton, originalButton;
-    decltype(&SLSCurrentInputPointerPosition) replacementPosition, originalPosition;
-} dragInterpose = {DragButtonState,SLEventSourceButtonState,DragPointerPosition,SLSCurrentInputPointerPosition};
 #endif
 
 struct CoreDragMotion {
@@ -606,6 +635,11 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     bool input = [mode containsString:@"-input-"];
     bool semantic = [mode containsString:@"-semantic-"];
     bool promise = [mode containsString:@"-promise-"];
+    bool humanDrag = [mode containsString:@"-drag-"];
+    bool humanSelection = [mode containsString:@"-selection-"];
+    bool humanThumb = [mode containsString:@"-thumb-"];
+    bool sameThumb = [mode containsString:@"-same-thumb-"];
+    bool scheduled = humanThumb || [mode containsString:@"-after-"];
     NSString *destination = config[@"fileDestination"];
     NSString *path = config[@"proxyFile"];
     NSDictionary *page = config[@"page"];
@@ -613,24 +647,38 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     hover.x += origin.x; hover.y += origin.y;
     next.x += origin.x; next.y += origin.y;
     target.x += origin.x; target.y += origin.y;
+    CGPoint humanStart = hover, humanEnd = hover;
+    if (humanDrag || humanSelection || humanThumb) {
+        NSArray *thumb = page[@"thumb"];
+        humanStart = humanThumb ? CGPointMake([thumb[0] doubleValue], [thumb[1] doubleValue]) :
+            humanDrag ? ReadPoint(page[@"drag"][0]) : ReadPoint(page[@"start"]);
+        humanEnd = humanThumb ? CGPointMake([thumb[2] doubleValue], [thumb[1] doubleValue]) :
+            humanDrag ? ReadPoint(page[@"drag"][1]) : ReadPoint(page[@"end"]);
+        humanStart.x += origin.x; humanStart.y += origin.y;
+        humanEnd.x += origin.x; humanEnd.y += origin.y;
+    }
     pid_t destPID = chromePID;
     CGWindowID destWID = chromeWID, panelWID = (CGWindowID)view.window.windowNumber;
     CGRect destBox = chromeBox;
-    id editor = nil;
+    id editor = nil, finderWindow = nil;
     if (![destination isEqual:@"chrome"]) {
         bool text = [destination isEqual:@"text"];
-        id window = DisposableWindow(text ? @"com.apple.TextEdit" : @"com.apple.finder", config[@"destinationTitle"],
-            destPID, CGPointMake(720,65), CGSizeMake(495,350));
+        id window = text
+            ? DisposableWindow(@"com.apple.TextEdit", config[@"destinationTitle"], destPID,
+                               CGPointMake(720,65), CGSizeMake(495,350))
+            : FinderWindowForPath(config[@"finderDestination"], config[@"finderMarker"], destPID,
+                                  CGPointMake(720,65), CGSizeMake(495,350));
+        if (!text) finderWindow = window;
         Pump(.25);
         destBox = AXBounds(window);
         NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
                  kCGWindowListOptionOnScreenOnly,kCGNullWindowID));
-        for (NSDictionary *row in windows) {
-            if ([row[(__bridge NSString *)kCGWindowOwnerPID] intValue] == destPID && CGRectEqualToRect(destBox,Bounds(row))) {
-                destWID = WID(row);
-                break;
-            }
-        }
+        NSArray *matches = [windows filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:
+            ^BOOL(NSDictionary *row, NSDictionary *) {
+                return [row[(__bridge NSString *)kCGWindowOwnerPID] intValue] == destPID &&
+                    [row[(__bridge NSString *)kCGWindowLayer] intValue] == 0 && CGRectEqualToRect(destBox,Bounds(row));
+            }]];
+        if (matches.count == 1) destWID = WID(matches.firstObject);
         if (text) editor = FindAX(window,@"AXTextArea",6);
         CGRect area = text ? AXBounds(editor) : destBox;
         if (!window || CGRectIsNull(area) || destWID == chromeWID) {
@@ -638,7 +686,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
                 @"windowMatches":@(destWID != chromeWID), @"destination":destination});
             return false;
         }
-        target = CGPointMake(CGRectGetMidX(area), CGRectGetMidY(area));
+        target = CGPointMake(text ? CGRectGetMidX(area) : CGRectGetMaxX(area)-70, CGRectGetMidY(area));
     }
     if (!sky.available() || !CGRectContainsPoint(primary,target) || !CGRectContainsPoint(destBox,target) ||
         !CGRectContainsPoint(chromeBox,next) || !CGRectContainsPoint(chromeBox,hover) || Front() != chromePID) {
@@ -662,17 +710,104 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
         Log(@"proxy-file-trace-ready", @{@"pid":@(getpid())});
         sleep(6);
     }
+    void (^feed)(NSInteger, int, CGPoint, bool) = ^(NSInteger mouseNumber, int step, CGPoint p, bool release) {
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+            if (delegate.ended) return;
+            logicalDrag.point = p;
+            void *drag = coreMotion.current();
+            int status = drag ? coreMotion.input(drag,&LogicalDragInput::Sample,&logicalDrag) : -1;
+            Log(@"proxy-file-input", @{@"step":@(step), @"active":@(drag != nullptr), @"status":@(status),
+                @"point":XY(p), @"samples":@(logicalDrag.samples), @"buttonReads":@(logicalDrag.buttonReads),
+                @"pointReads":@(logicalDrag.pointReads), @"release":@(release)});
+            NSEvent *event = DragMouse(release ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDragged,
+                NSMakePoint(120+p.x-ai.x,80-p.y+ai.y),panelWID,mouseNumber);
+            CGEventRef cg = event.CGEvent;
+            if (cg) CGEventSetLocation(cg,p);
+            [NSApp postEvent:event atStart:NO];
+        });
+        CFRunLoopWakeUp(CFRunLoopGetMain());
+    };
     void (^drive)(NSInteger, NSInteger) = ^(NSInteger sequence, NSInteger mouseNumber) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
             CGPoint last = ai, home = parked;
-            for (int step = 0; step <= 10; ++step) {
+            CGPoint lastSame = humanStart;
+            bool sameHeld = false;
+            void (^sendSame)(int, CGEventType, CGPoint, CGPoint, bool) =
+                ^(int tick, CGEventType type, CGPoint point, CGPoint previous, bool held) {
+                    uint64_t sent = Now();
+                    Send(@"sky-meta",*route,source,chromePID,chromeWID,chromeBox,type,point,previous,point,411);
+                    Log(@"proxy-thumb-input", @{@"tick":@(tick), @"type":@(type), @"sendNs":@(sent),
+                        @"hold":@(held), @"client":XY(CGPointMake(point.x-origin.x,point.y-origin.y)),
+                        @"system":XY(Pointer()), @"shared":ButtonSample()});
+                };
+            int beginAI = [mode containsString:@"-before-"] ? 0 : 4;
+            int endAI = [mode containsString:@"-early-"] ? 10 : 14;
+            for (int step = 0; step <= (scheduled ? 15 : 10); ++step) {
+                if (scheduled) {
+                    if (input && step == beginAI)
+                        [NSApp postEvent:DragMouse(NSEventTypeLeftMouseDown,NSMakePoint(120,80),panelWID,411) atStart:NO];
+                    if (sameThumb && step == beginAI) {
+                        lastSame = step == 0 ? humanStart : home;
+                        sameHeld = true;
+                        sendSame(step,kCGEventLeftMouseDown,lastSame,lastSame,sameHeld);
+                    }
+                    if (step >= 2 && step <= 12) {
+                        int phase = step - 2;
+                        double f = fmin(1,phase/9.0);
+                        CGPoint p = CGPointMake(round(humanStart.x+(humanEnd.x-humanStart.x)*f),
+                                                round(humanStart.y+(humanEnd.y-humanStart.y)*f));
+                        CGEventType type = phase == 0 ? kCGEventLeftMouseDown :
+                            phase == 10 ? kCGEventLeftMouseUp : kCGEventLeftMouseDragged;
+                        if (phase == 0) {
+                            Send(@"native",*route,source,chromePID,chromeWID,chromeBox,kCGEventMouseMoved,p,home,home,Now());
+                            usleep(25000);
+                        }
+                        uint64_t sent = Now();
+                        Send(@"native",*route,source,chromePID,chromeWID,chromeBox,type,p,home,home,sent);
+                        home = p;
+                        usleep(45000);
+                        Log(@"comparison-human", @{@"step":@(phase), @"tick":@(step), @"type":@(type), @"point":XY(p),
+                            @"client":XY(CGPointMake(p.x-origin.x,p.y-origin.y)), @"sendNs":@(sent),
+                            @"system":XY(Pointer()), @"buttons":ButtonSample(), @"front":@(Front() == chromePID)});
+                    } else {
+                        usleep(45000);
+                    }
+                    if (input && step >= 5 && step <= endAI) {
+                        double f = fmin(1,(step-4)/5.0);
+                        CGPoint p = CGPointMake(round(ai.x+(target.x-ai.x)*f),round(ai.y+(target.y-ai.y)*f));
+                        feed(mouseNumber,step,p,step == endAI);
+                    }
+                    if (sameHeld && step >= 5 && step <= endAI) {
+                        double f = fmin(1,(step-4)/5.0);
+                        CGPoint p = CGPointMake(round(humanStart.x+(humanEnd.x-humanStart.x)*f/3),
+                                                round(humanStart.y));
+                        sameHeld = step != endAI;
+                        sendSame(step,sameHeld ? kCGEventLeftMouseDragged : kCGEventLeftMouseUp,p,lastSame,sameHeld);
+                        lastSame = p;
+                    }
+                    usleep(90000);
+                    continue;
+                }
                 if (overlap || humanOnly) {
                     CGPoint p = CGPointMake(round(hover.x+step*6),round(hover.y));
+                    CGEventType humanType = kCGEventMouseMoved;
+                    if (humanDrag || humanSelection) {
+                        double f = fmin(1,step/9.0);
+                        p = CGPointMake(round(humanStart.x+(humanEnd.x-humanStart.x)*f),
+                                        round(humanStart.y+(humanEnd.y-humanStart.y)*f));
+                        humanType = step == 0 ? kCGEventLeftMouseDown :
+                            step == 10 ? kCGEventLeftMouseUp : kCGEventLeftMouseDragged;
+                    }
                     uint64_t sent = Now();
-                    Send(@"native",*route,source,chromePID,chromeWID,chromeBox,kCGEventMouseMoved,p,home,home,sent);
+                    if (humanType == kCGEventLeftMouseDown) {
+                        Send(@"native",*route,source,chromePID,chromeWID,chromeBox,kCGEventMouseMoved,p,home,home,sent);
+                        usleep(25000);
+                        sent = Now();
+                    }
+                    Send(@"native",*route,source,chromePID,chromeWID,chromeBox,humanType,p,home,home,sent);
                     home = p;
                     usleep(65000);
-                    Log(@"comparison-human", @{@"step":@(step), @"type":@(kCGEventMouseMoved), @"point":XY(p),
+                    Log(@"comparison-human", @{@"step":@(step), @"type":@(humanType), @"point":XY(p),
                         @"client":XY(CGPointMake(p.x-origin.x,p.y-origin.y)), @"sendNs":@(sent),
                         @"system":XY(Pointer()), @"buttons":ButtonSample(), @"front":@(Front() == chromePID)});
                 }
@@ -700,21 +835,7 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
                     if (native) {
                         Send(@"native",*route,source,destPID,destWID,destBox,type,p,last,last,sequence);
                     } else if (input) {
-                        CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
-                            if (delegate.ended) return;
-                            logicalDrag.point = p;
-                            void *drag = coreMotion.current();
-                            int status = drag ? coreMotion.input(drag,&LogicalDragInput::Sample,&logicalDrag) : -1;
-                            Log(@"proxy-file-input", @{@"step":@(step), @"active":@(drag != nullptr), @"status":@(status),
-                                @"point":XY(p), @"samples":@(logicalDrag.samples), @"buttonReads":@(logicalDrag.buttonReads),
-                                @"pointReads":@(logicalDrag.pointReads)});
-                            NSEvent *event = DragMouse(step == 10 ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDragged,
-                                NSMakePoint(120+p.x-ai.x,80-p.y+ai.y),panelWID,mouseNumber);
-                            CGEventRef cg = event.CGEvent;
-                            if (cg) CGEventSetLocation(cg,p);
-                            [NSApp postEvent:event atStart:NO];
-                        });
-                        CFRunLoopWakeUp(CFRunLoopGetMain());
+                        feed(mouseNumber,step,p,step == 10);
                     } else {
                         if (core) {
                             p = step == 0 ? CGPointMake(ai.x+12,ai.y) :
@@ -744,18 +865,24 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
                     Log(@"proxy-file-step", @{@"step":@(step), @"point":XY(p), @"system":XY(Pointer()),
                         @"humanPoint":XY(home), @"buttons":ButtonSample()});
                 } else {
-                    usleep(85000);
+                    usleep(step == 9 && (humanDrag || humanSelection) ? 400000 : 85000);
                 }
             }
             dispatch_semaphore_signal(done);
         });
     };
-    if (humanOnly || semantic) {
+    if (humanOnly || semantic || sameThumb) {
         drive(0,0);
     } else {
         __weak FileDragSource *dragView = view;
         view.startDrag = ^(NSEvent *event) {
-            if (input) logicalDrag = {ai,true,true,0,0,0};
+            if (input) {
+                logicalDrag = {ai,true,true,0,0,0};
+#if defined(PARACHUTE_DRAG_INPUT)
+                if (!trace) SetDragButtonReader(ReadLogicalDragButton);
+#endif
+                if (scheduled) Log(@"proxy-file-logical-down", @{@"shared":ButtonSample()});
+            }
             id<NSPasteboardWriting> payload = promise
                 ? [[NSFilePromiseProvider alloc] initWithFileType:@"public.plain-text" delegate:delegate]
                 : [NSURL fileURLWithPath:path];
@@ -764,9 +891,11 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
             NSDraggingSession *session = [dragView beginDraggingSessionWithItems:@[item] event:event source:delegate];
             Log(@"proxy-file-session", @{@"created":@(session != nil),
                 @"sequence":@(session.draggingSequenceNumber), @"mouseNumber":@(event.eventNumber)});
-            drive(session.draggingSequenceNumber,event.eventNumber);
+            if (!scheduled) drive(session.draggingSequenceNumber,event.eventNumber);
         };
-        if (native) {
+        if (scheduled) {
+            drive(0,411);
+        } else if (native) {
             Send(@"native",sky,source,getpid(),panelWID,CGRectNull,kCGEventMouseMoved,ai,parked,parked,Now());
             Pump(.1);
             Send(@"native",sky,source,getpid(),panelWID,CGRectNull,kCGEventLeftMouseDown,ai,ai,ai,Now());
@@ -780,24 +909,31 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
     view.startDrag = nil;
     Pump(.25);
     if (input) {
+#if defined(PARACHUTE_DRAG_INPUT)
+        SetDragButtonReader(nullptr);
+#endif
         logicalDrag.active = false;
         Log(@"proxy-file-input-end", @{@"samples":@(logicalDrag.samples), @"buttonReads":@(logicalDrag.buttonReads),
             @"pointReads":@(logicalDrag.pointReads)});
     }
     NSString *copiedPath = [config[@"finderDestination"] stringByAppendingPathComponent:path.lastPathComponent];
-    if (promise && delegate.operation == NSDragOperationCopy)
-        for (int i = 0; i < 10 && ![NSFileManager.defaultManager fileExistsAtPath:copiedPath]; ++i) Pump(.1);
+    if (finderWindow && delegate.operation == NSDragOperationCopy)
+        for (int i = 0; i < 15 && ![NSFileManager.defaultManager fileExistsAtPath:copiedPath]; ++i) Pump(.1);
     NSString *value = editor ? ReadAX((__bridge AXUIElementRef)editor,kAXValueAttribute) : nil;
     BOOL pathInserted = [value containsString:path];
     BOOL fileCopied = [destination isEqual:@"finder"] &&
         [[NSFileManager.defaultManager contentsAtPath:copiedPath] isEqual:[NSData dataWithContentsOfFile:path]];
     Log(@"proxy-file-result", @{@"finished":@(finished), @"sessionEnded":@(delegate.ended),
         @"operation":@(delegate.operation), @"pathInserted":@(pathInserted), @"fileCopied":@(fileCopied)});
-    if (!humanOnly && finished && (delegate.ended || semantic)) {
+    if (!humanOnly && !sameThumb && finished && (delegate.ended || semantic)) {
         NSInteger prior = view.count;
         [view mouseDown:DragMouse(NSEventTypeLeftMouseDown,NSMakePoint(120,80),panelWID,412)];
         [view mouseUp:DragMouse(NSEventTypeLeftMouseUp,NSMakePoint(120,80),panelWID,412)];
         Log(@"proxy-file-next", @{@"handled":@(view.count == prior+1)});
+    }
+    if (humanOnly || overlap) {
+        Log(@"proxy-file-human-next", @{@"dispatched":@(finished && Front() == chromePID),
+            @"frontPID":@(Front()), @"chromePID":@(chromePID), @"shared":ButtonSample()});
     }
     if ((humanOnly || overlap) && finished && Front() == chromePID) {
         for (CGEventType type : {kCGEventMouseMoved,kCGEventLeftMouseDown,kCGEventLeftMouseUp}) {
@@ -805,7 +941,11 @@ static bool CompareProxyFile(NSDictionary *config, const Route &sky, CGEventSour
             Pump(.085);
         }
     }
-    bool healthy = finished && (humanOnly || delegate.ended || (semantic && (pathInserted || fileCopied)));
+    if (finderWindow) {
+        id button = ReadAX((__bridge AXUIElementRef)finderWindow,kAXCloseButtonAttribute);
+        if (button) AXUIElementPerformAction((__bridge AXUIElementRef)button,kAXPressAction);
+    }
+    bool healthy = finished && (humanOnly || sameThumb || delegate.ended || (semantic && (pathInserted || fileCopied)));
     Log(@"comparison-end", @{@"healthy":@(healthy)});
     return healthy;
 }

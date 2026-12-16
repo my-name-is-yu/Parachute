@@ -299,8 +299,91 @@ python3 -B drag_lldb.py --method both --runs 3 --modes \
   compare-proxy-file-chrome-human --output .work/phase18-repro/matrix.jsonl
 ```
 
+## Phase 19 — linked source interposer and concurrent presses
+
+The owned research probe links `drag-button.dylib` at build time. Its dyld interposer handles only left-button calls on the main thread from HIServices while the proxy's own drag is active. It delegates all other reads to SkyLight. The forged AppKit drag/up events still carry the AI path; there is no pointer getter override. The debugger-free build used the ordinary ad-hoc linker signature, without get-task-allow. No stock app was injected or modified. The private source callback and this result remain specific to VM build 25G83.
+
+| Destination | AI-only native | No-warp AI only | No-warp with human hover |
+|---|---:|---:|---:|
+| Chrome — exact trusted file | **3/3** | **3/3** | **3/3** |
+| TextEdit — exact path insertion | **3/3** | **3/3** | **3/3** |
+| Finder — exact file copy | **1/3** | **0/3** | **0/3** |
+
+The Chrome/TextEdit no-warp trials hit the interposer **132** times (11 per trial) and consumed ten forged drags and one release each. Chrome got to the file target in every run: native **5/8/11**, no-warp solo **1/1/1**, and no-warp overlap **5/10/6** trusted file-target `dragover` events, at client (587,431). The preceding approach points normally included (156,250), (300,310), and (443,371); one native run and one overlap also saw (12,190), and one native run saw only the last approach point. Equal drops do not imply identical tracking. TextEdit readback does not reveal internal dragenter/dragover.
+
+Human-only hover matched **11/11** each time; concurrent Chrome matched **10/11/9**, and concurrent TextEdit **11/11/11**. Each had one `mouseout`. All six overlap runs recorded both follow-up clicks and no shared AI hold. In one TextEdit run, the first pointer sample was still at the initial park point, **792 pt** from the newly posted human waypoint; the next sampled AI driver step saw the human waypoint exactly, and the sample was not at the AI location. This is a delayed observation, not proof of zero instantaneous cursor error.
+
+Finder's path-derived AX lookup (document URL or a unique folder plus its revealed fixture marker) and single layer-zero CG window match succeeded **9/9**, versus four Phase 18 setup failures. The native control made one exact copy. In two otherwise completed no-warp trials Finder returned copy to the source but the intended output never appeared during readback; the other four no-warp trials did not report an ended session within the observation window. Each hit the interposer 11 times. One other native trial also reported copy without the intended file, and one lacked session-end. The Finder result is not a window-identity failure in this matrix, but the available destination evidence does not establish why the other copies did not complete. No internal Finder drop trajectory was measured.
+
+The old Phase 18 failure behind the **7/8** follow-up count was Finder overlap trial 1. Its final human hover sample still had Chrome front at **3621991171916 ns**. B consumed the forged release at **3621991311958 ns**; both the logical and sampled global button masks were released. At **3622448973541 ns**, the proxy's next click succeeded, and the trial ended **0.265 ms** later without the human follow-up sequence. Because that sequence would wait 85 ms after each post and the trial had finished, the existing front-app gate skipped it; the trace does not identify the new frontmost app. Phase 19 logs the gate explicitly before attempting the human follow-up.
+
+### Human native drag versus the proxy OS drag
+
+| Human gesture | Human alone | B starts first | A starts first |
+|---|---|---|---|
+| Chrome native text-payload OS drag to the fixture drop target | **3/3** Chrome, with one trusted dragstart and 9–17 target dragovers per trial | **0/3** Chrome, no dragstart or target dragover; **3/3** TextEdit | **2/3** Chrome and **2/3** TextEdit, but **1/3 both exact in the same trial** |
+| Chrome native text selection | **3/3** exact; **11/11** mouse phases in each | **0/3** selection; **0/11** phases in each; **3/3** TextEdit | **3/3** exact, **11/11** phases each; **3/3** TextEdit |
+
+With A first, Chrome's text payload drag starts before B's session in each trial and produces trusted dragovers while both are active. Against the solo sequence at y=364 (x=267 → 304 → 341 → 378 → 414 → 451 → 488 → 524 → 561), one overlap omitted 524, another omitted 304 and 341, and the dual-drop trial retained all nine. In that dual-drop trial Chrome received dragstart about 174 ms after A's press, B started its session at about 320 ms and consumed at least three logical drag points before A's release (1,445 ms); both destinations then accepted exact payloads. The releases were separate, not a handoff before tracking began. B's destination internal trajectory was not observable.
+
+For A-first selection, Chrome retained the solo focus-offset sequence **4 → 5 → 6 → 8 → 9 → 10 → 11 → 13 → 14 → 15** from anchor 4. In B-first drag/selection arms the real button was pressed in shared samples, but Chrome received none of the matching mouse down/drag/up phases. The trajectories support withholding before acquisition, not a proof of which system component does it. Human and proxy follow-up clicks both succeeded **11/12** across the four overlap drag/selection cells; both were absent in the A-first native-drag trial where B never reported session-end, and the human front-app gate explicitly skipped dispatch. No row recorded an in-gesture `mouseout`.
+
+### Press order and release timing on one Chrome thumb
+
+A uses the same native Chrome range control and waypoint schedule throughout. In the OS-drag arm B presses in the owned proxy and targets TextEdit, not the Chrome thumb. A presses at tick 2 and releases at tick 12. B presses at tick 0 or 4, follows the same destination path from ticks 5–9, and releases at tick 10 or 14; only B's release changes within each press order.
+
+| B press relative to A | B release (scheduled) | A matched mouse phases (of 11) | A input updates / final values | B exact path |
+|---|---|---|---|---:|
+| None | — | 11/10/10 | 9/8/8 → 881/799/799 | — |
+| Before | Earlier | 0/0/0 | 0/0/0 → 150/150/150 | 3/3 |
+| Before | Later | 0/0/0 | 0/0/0 → 150/150/150 | 3/3 |
+| After | Earlier | 11/11/11 | 9/9/9 → 881/881/881 | 3/3 |
+| After | Later | 11/10/11 | 9/8/9 → 881/799/881 | 3/3 |
+
+Once acquired, observed updates followed 232 → 313 → 395 → 476 → 555 → 636 → 718 → 799 → 881, except for the missing last update also seen in solo. No sampled extra value step occurred at B's release when A had capture. B's early release was consumed **113–236 ms before A's posted release** in all three A-first trials, with B logical false and the combined-session button still down. B's late release was consumed **334–342 ms after** A's release, with both states released. One of the B-first early trials consumed B's release **37 ms after** A's posted release despite the earlier scheduled tick, so it is not an observed early-release replicate. In the B-first trials the native slider never registered pointerdown; that divergence precedes either release. This shows a press-acquisition order effect, not a measured release-triggered jump. No thumb run recorded `mouseout` while A's gesture was being sent; all **15/15** recorded one afterward during the follow-up sequence. Human next clicks succeeded **15/15**, owned-proxy next clicks **12/12**, independently of thumb continuity and B's exact TextEdit drop.
+
+### Both press the same Chrome thumb (no OS drop in this control)
+
+In a separate arm the proxy targets B's window-local down/drag/up at that very same Chrome range control, instead of starting a TextEdit file drag. The late and early variants retain the same press ticks and paths. B's initial point is A's initial point when B goes first, or A's last commanded thumb point when B joins an existing gesture.
+
+| B starts | B releases | A matched phases (of 11) | Final slider value |
+|---|---|---|---|
+| Before A | Before A | 9/11/11 | 799/799/799 |
+| Before A | After A | 10/10/11 | 395/395/395 |
+| After A | Before A | 10/11/11 | 799/799/799 |
+| After A | After A | 11/10/11 | 395/395/395 |
+
+Both pointers' coordinates appeared in the same Chrome value trajectory: A's rising waypoints were interleaved with B's lower values, for example `395 → 201 → 476 → 248`. Holding B longer shifted the final value by **404 units** in every trial, regardless of press order. Chrome already reported the lower value at A's pointerup in each late trial; B's pointerup did not itself add a new value step. So the trace distinguishes a shared value/capture outcome affected by release timing from a jump caused by the release event itself. At B's early release, B was locally up while AppKit, combined-session and HID all still showed A pressed (**6/6**). At B's late release, all those queries were released (**6/6**). Every trial had **0** in-gesture `mouseout`, one at the recovery move, and a successful human next click (**12/12**). This arm measures contention in one stock Chrome control, not independent windows or an OS-drop pass.
+
+### Reproduction
+
+```sh
+mkdir -p .work/phase19-repro
+python3 -B run.py --runs 3 --modes \
+  compare-proxy-file-chrome-native compare-proxy-file-chrome-input-solo compare-proxy-file-chrome-input-overlap \
+  compare-proxy-file-text-native compare-proxy-file-text-input-solo compare-proxy-file-text-input-overlap \
+  compare-proxy-file-chrome-human --output .work/phase19-repro/chrome-text.jsonl
+python3 -B run.py --runs 3 --modes \
+  compare-proxy-file-finder-native compare-proxy-file-finder-input-solo compare-proxy-file-finder-input-overlap \
+  --output .work/phase19-repro/finder.jsonl
+python3 -B run.py --runs 3 --modes \
+  compare-proxy-file-text-drag-human compare-proxy-file-text-input-drag-overlap \
+  compare-proxy-file-text-selection-human compare-proxy-file-text-input-selection-overlap \
+  compare-proxy-file-text-thumb-human \
+  compare-proxy-file-text-input-thumb-before-early-overlap compare-proxy-file-text-input-thumb-before-late-overlap \
+  compare-proxy-file-text-input-thumb-after-early-overlap compare-proxy-file-text-input-thumb-after-late-overlap \
+  --output .work/phase19-repro/concurrent.jsonl
+python3 -B run.py --runs 3 --modes \
+  compare-proxy-file-text-input-drag-after-overlap compare-proxy-file-text-input-selection-after-overlap \
+  --output .work/phase19-repro/human-first.jsonl
+python3 -B run.py --runs 3 --modes \
+  compare-proxy-file-text-same-thumb-before-early-overlap compare-proxy-file-text-same-thumb-before-late-overlap \
+  compare-proxy-file-text-same-thumb-after-early-overlap compare-proxy-file-text-same-thumb-after-late-overlap \
+  --output .work/phase19-repro/same-thumb.jsonl
+```
+
 ## Still open
 
 - Finder's in-app drag events, TextEdit's incoming-drop callbacks, TextEdit hover, selection auto-scroll beyond the edge, desktop/window switches, IME, and native tooltip visibility. Native thumb tests and Chrome's explicit DOM pointer capture are distinct tests, not proof of arbitrary OS capture.
-- A deployable source-only override independent of LLDB and this one OS build, destination callbacks in stock TextEdit/Finder, and independent concurrent native drags remain unverified.
+- The debugger is no longer required, but compatibility beyond build 25G83, distribution signing, reliable Finder copies, and destination callbacks in stock TextEdit/Finder remain unverified.
 - On a real Mac: actual stock Skydive, stop/intervention, physical mouse/trackpad state and acceleration, momentum, display seams/scale, frame-level cursor visibility and real-time event collisions. Use [REAL-MAC-CHECKLIST.md](REAL-MAC-CHECKLIST.md). No visual or physical verification in this phase.

@@ -45,6 +45,12 @@ COMPARISON_MODES += ("compare-proxy-file-chrome-core-solo", "compare-proxy-file-
 COMPARISON_MODES += tuple(f"compare-proxy-file-finder-promise-{arm}" for arm in ("native", "solo", "overlap"))
 COMPARISON_MODES += tuple(f"compare-proxy-file-{destination}-input-{arm}"
                           for destination in ("chrome", "text", "finder") for arm in ("solo", "overlap"))
+COMPARISON_MODES += tuple(f"compare-proxy-file-text-{arm}" for arm in
+                          ("drag-human", "input-drag-overlap", "input-drag-after-overlap",
+                           "selection-human", "input-selection-overlap", "input-selection-after-overlap"))
+COMPARISON_MODES += ("compare-proxy-file-text-thumb-human",) + tuple(
+    f"compare-proxy-file-text-{route}-thumb-{start}-{release}-overlap"
+    for route in ("input", "same") for start in ("before", "after") for release in ("early", "late"))
 EXTRA_MODES = ("sky-flags", "sky-meta", "sky-annotated", "sky-psn", "sky-record", "sky-dual", "sky-hover-dual",
                "cdp-dual", "alternative-dual", "alternative-hover", "alternative-handover", "alternative-hover-handover",
                "sky-logical", "sky-logical-hover", "sky-dnd", "sky-dnd-sequence", "sky-dnd-after-native-start", "sky-dnd-proxy",
@@ -400,7 +406,9 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
                 if file_destination == "finder":
                     receive = Path(profile) / f"Parachute Receive {Path(profile).name}"
                     receive.mkdir()
-                    subprocess.run(["open", str(receive)], check=True, timeout=5)
+                    finder_marker = receive / f"Fixture {Path(profile).name}"
+                    finder_marker.touch()
+                    subprocess.run(["open", "-R", str(finder_marker)], check=True, timeout=5)
                     time.sleep(.5)
             url = f"http://127.0.0.1:{server.server_port}/"
             extra = ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"] if mode.startswith("cdp") else []
@@ -487,7 +495,7 @@ def trial(mode, display, ordinal, output, snapshot, lab_no_sandbox=False, chromi
             if proxy_file:
                 config.update(proxyFile=str(payload), fileDestination=file_destination)
                 if file_destination == "finder":
-                    config.update(destinationTitle=receive.name, finderDestination=str(receive))
+                    config.update(finderDestination=str(receive), finderMarker=str(finder_marker))
                 elif file_destination == "text":
                     config["destinationTitle"] = destination.name
             if mode.endswith("-stream"):
@@ -698,8 +706,11 @@ def main():
     probe_flags = []
     if any(mode.startswith("compare-proxy-file-") and "-input-" in mode for mode in args.modes):
         sdk = subprocess.check_output(["xcrun", "--show-sdk-path"], text=True).strip()
-        probe_frameworks.append("SkyLight")
-        probe_flags.extend(("-DPARACHUTE_DRAG_INPUT", "-F", str(Path(sdk) / "System/Library/PrivateFrameworks")))
+        private = str(Path(sdk) / "System/Library/PrivateFrameworks")
+        drag_button = WORK / "drag-button.dylib"
+        build_binary(HERE / "DragButton.mm", drag_button, ["SkyLight"],
+                     ("-dynamiclib", "-install_name", "@loader_path/drag-button.dylib", "-F", private))
+        probe_flags.extend(("-DPARACHUTE_DRAG_INPUT", str(drag_button)))
     build_binary(HERE / "Probe.mm", WORK / "probe", probe_frameworks, probe_flags)
     if os.environ.get("PARACHUTE_DRAG_TRACE") in ("observe", "override"):
         subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements",

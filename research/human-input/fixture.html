@@ -19,6 +19,7 @@
   #tooltip { position: absolute; left: 80px; top: 190px; }
   #capture { position: absolute; left: 80px; top: 415px; width: 145px; padding: 12px; background: #ddd; user-select: none; }
   #file-drop { position: absolute; left: 500px; top: 410px; width: 150px; padding: 12px; background: #ddd; }
+  #thumb { position: absolute; left: 100px; top: 295px; width: 335px; margin: 0; }
 </style>
 <div id="marker" aria-hidden="true"></div>
 <div id="text" title="Parachute title tooltip">前置き｜青い空に白い雲が流れる｜後書き</div>
@@ -34,6 +35,7 @@
 <div id="drop">Drop sample</div>
 <div id="capture">Pointer capture check</div>
 <div id="file-drop">File drop check</div>
+<input id="thumb" aria-label="Concurrent drag probe" type="range" min="0" max="1000" value="150">
 <script>
   const line = document.querySelector("#text");
   const marker = document.querySelector("#marker");
@@ -42,6 +44,11 @@
   const drag = document.querySelector("#drag"), drop = document.querySelector("#drop");
   const capture = document.querySelector("#capture");
   const fileDrop = document.querySelector("#file-drop");
+  const thumb = document.querySelector("#thumb");
+  for (const kind of ["pointerdown", "pointermove", "pointerup", "pointercancel", "input", "change"]) {
+    thumb.addEventListener(kind, e => report("thumb", {phase:kind, value:thumb.valueAsNumber,
+      point:e instanceof PointerEvent ? [e.clientX,e.clientY] : null, buttons:e.buttons ?? null, trusted:e.isTrusted}));
+  }
   for (const kind of ["dragenter", "dragover"]) fileDrop.addEventListener(kind, e => {
     if (Array.from(e.dataTransfer.types).includes("Files")) {
       e.preventDefault();
@@ -144,6 +151,7 @@
       drag:[center(drag),center(drop)],
       capture:center(capture),
       scrollbar:[wheelBox.right-8,wheelBox.top+12],
+      thumb:[thumb.getBoundingClientRect().left + 56, center(thumb)[1], thumb.getBoundingClientRect().right - 46],
       fileDrop:center(fileDrop),
       viewport:[innerWidth,innerHeight], outer:[outerWidth,outerHeight], scale:devicePixelRatio});
   });
