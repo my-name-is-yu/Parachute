@@ -210,6 +210,7 @@ def main():
     parser.add_argument("--operations", nargs="+", choices=OPERATIONS, default=OPERATIONS[:-1])
     parser.add_argument("--reps", type=int, default=3)
     parser.add_argument("--draft-only", action="store_true")
+    parser.add_argument("--mixed", action="store_true")
     parser.add_argument("--reuse-chrome", action="store_true")
     args = parser.parse_args()
     if args.reuse_chrome and not args.draft_only:
@@ -218,7 +219,7 @@ def main():
         parser.error("pixel trials require a fresh fixture per run")
     args.out.mkdir(parents=True, exist_ok=True)
     if args.series in ("pixels", "manual"):
-        script = (ROOT / "pixel-fixture.js").read_bytes()
+        script = (ROOT / ("generic/mixed-fixture.js" if args.mixed else "pixel-fixture.js")).read_bytes()
         lab.HTML = lab.HTML.replace(b"</script>", b"\n" + script + b"\n</script>")
     if args.series == "manual":
         with lab.pages(args.out) as url:

@@ -535,6 +535,18 @@ static ProxySession *OpenProxy(CGWindowID wid, NSScreen *screen, NSSet *options,
         mirror.root.mirror = mirror;
         mirror.nodes = 1;
         panel.contentView = surface;
+        if ([options containsObject:@"--virtual-panel"]) {
+            [panel setFrameOrigin:rect.origin];
+            NSRect actual = panel.frame;
+            if (!NSContainsRect(screen.frame, actual)) {
+                Log(@"virtual-panel-placement", @{@"screen": NSStringFromRect(screen.frame),
+                                                   @"panel": NSStringFromRect(actual)});
+                return nil;
+            }
+            for (NSScreen *other in NSScreen.screens)
+                if (![other.deviceDescription[@"NSScreenNumber"] isEqual:screen.deviceDescription[@"NSScreenNumber"]] &&
+                    NSIntersectsRect(other.frame, actual)) return nil;
+        }
         if (surface.testInput) [panel makeFirstResponder:surface];
         if ([options containsObject:@"--app-click"]) application.clickBridge = panel;
         AXObserverRef observer = NULL;
@@ -545,7 +557,8 @@ static ProxySession *OpenProxy(CGWindowID wid, NSScreen *screen, NSSet *options,
             [mirror watch:Ref(mirror.origin)];
             mirror.root.observing = YES;
         }
-        [panel orderFrontRegardless];
+        if ([options containsObject:@"--virtual-panel"]) [panel orderBack:nil];
+        else [panel orderFrontRegardless];
         Log(@"ready", @{@"pid": @(NSProcessInfo.processInfo.processIdentifier), @"wid": @(panel.windowNumber),
                          @"origin": @(mirror.wid), @"observerStatus": @(observation)});
         ProxySession *session = [ProxySession new];

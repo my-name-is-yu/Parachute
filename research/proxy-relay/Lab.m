@@ -3,6 +3,7 @@
 #define main checkpointMain
 #include "../proxy-window/Proxy.m"
 #undef main
+#import "../proxy-window/WorkspaceDisplay.h"
 
 static pid_t Front(void) {
     return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
@@ -101,6 +102,9 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
 }
 @end
 
+#include "generic/Surface.h"
+#include "generic/Probe.h"
+
 @interface LabApplication : ProxyApplication <NSApplicationDelegate>
 @property(nonatomic, weak) NSWindow *target;
 @property(nonatomic) pid_t human;
@@ -140,13 +144,14 @@ static Node *NamedTarget(Mirror *mirror, NSString *role, NSString *name) {
         Log(@"lab-app-input", EventState(event));
     NSWindow *window = _target;
     CGEventRef raw = event.CGEvent;
+    BOOL humanFront = !_human || Front() == _human;
     if (_bridge && !mouse && raw && (type == NSEventTypeKeyDown || type == NSEventTypeKeyUp) &&
-        window.isVisible && !window.isKeyWindow && !self.isActive && Front() == _human &&
+        window.isVisible && !window.isKeyWindow && !self.isActive && humanFront &&
         [window.contentView isKindOfClass:RelaySurface.class] &&
         [(RelaySurface *)window.contentView relayKey:event
             sender:CGEventGetIntegerValueField(raw, kCGEventSourceUnixProcessID)]) return;
     if (!_bridge || !mouse || !raw || !window.isVisible || self.isActive ||
-        Front() != _human || window.isKeyWindow || ![window.contentView isKindOfClass:Surface.class]) {
+        !humanFront || window.isKeyWindow || ![window.contentView isKindOfClass:Surface.class]) {
         [super sendEvent:event];
         return;
     }
@@ -307,6 +312,8 @@ int main(int argc, const char **argv) {
         NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
         if (argc < 2) return 2;
         NSString *mode = args[1];
+        if ([mode isEqual:@"native-fixture"] && argc == 2) return RunNativeProbe();
+        if ([mode isEqual:@"probe-point"] && argc == 5) return ProbePoint((CGWindowID)args[2].longLongValue, args[3], args[4]);
         if ([mode isEqual:@"windows"] && argc == 2) {
             if (!CGPreflightScreenCaptureAccess()) return 2;
             NSArray *rows = CFBridgingRelease(CGWindowListCopyWindowInfo(
@@ -359,18 +366,29 @@ int main(int argc, const char **argv) {
             }
             return 0;
         }
-        BOOL standalone = [mode isEqual:@"mirror"] && argc == 4;
+        BOOL genericLaunch = [mode isEqual:@"generic"] && argc >= 3;
+        BOOL standalone = ([mode isEqual:@"mirror"] && argc == 4) || genericLaunch;
         if (!standalone && (![mode isEqual:@"host"] || argc != 6)) return 2;
-        CGWindowID origin = (CGWindowID)(standalone ? args[3] : args[4]).longLongValue;
-        pid_t human = standalone ? [Window(origin)[@"kCGWindowOwnerPID"] intValue] : args[3].intValue;
+        CGWindowID origin = (CGWindowID)(genericLaunch ? args[2] : standalone ? args[3] : args[4]).longLongValue;
+        pid_t human = genericLaunch ? 0 : standalone ? [Window(origin)[@"kCGWindowOwnerPID"] intValue] : args[3].intValue;
+        if (genericLaunch && (!AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess())) {
+            Log(@"permissions-required", @{@"accessibility": @(AXIsProcessTrusted()),
+                                           @"screenRecording": @(CGPreflightScreenCaptureAccess())});
+            return 2;
+        }
         if (standalone && (!origin || !AXIsProcessTrusted() || !CGPreflightScreenCaptureAccess() ||
-            human <= 1 || ![@[@"accessory", @"regular", @"prohibited", @"yield", @"toggle", @"pre-yield"] containsObject:args[2]])) {
+            (!genericLaunch && (human <= 1 || ![@[@"accessory", @"regular", @"prohibited", @"yield", @"toggle", @"pre-yield"] containsObject:args[2]])))) {
             fprintf(stderr, "mirror needs a valid window ID, activation policy, Accessibility and Screen Recording\n");
             return 2;
         }
-        NSString *kind = standalone ? @"pixels-bridge" : args[5];
+        NSArray *flags = genericLaunch ? [args subarrayWithRange:NSMakeRange(3, args.count - 3)] : @[];
+        for (NSString *flag in flags)
+            if (![@[@"--physical", @"--read-only", @"--extra", @"--native-input", @"--hit-only"] containsObject:flag]) return 2;
+        NSString *kind = genericLaunch ? @"generic" : standalone ? @"pixels-bridge" : args[5];
+        BOOL generic = [kind containsString:@"generic"];
+        BOOL virtual = generic && ![flags containsObject:@"--physical"] && ![kind containsString:@"physical"];
         LabApplication *app = [LabApplication sharedApplication];
-        NSString *policy = args[2];
+        NSString *policy = genericLaunch ? @"regular" : args[2];
         BOOL toggle = [policy isEqual:@"toggle"];
         [app setActivationPolicy:(toggle || [policy isEqual:@"regular"] || [policy isEqual:@"pre-yield"]) ? NSApplicationActivationPolicyRegular :
             [policy isEqual:@"prohibited"] ? NSApplicationActivationPolicyProhibited : NSApplicationActivationPolicyAccessory];
@@ -378,16 +396,59 @@ int main(int argc, const char **argv) {
         app.human = human;
         app.yieldBack = [policy isEqual:@"yield"];
         app.yieldBefore = [policy isEqual:@"pre-yield"];
-        app.bridge = [@[@"bridge", @"pixels-bridge", @"extended"] containsObject:kind];
+        app.bridge = (generic && ![flags containsObject:@"--native-input"]) ||
+            [@[@"bridge", @"pixels-bridge", @"extended"] containsObject:kind];
+        if (virtual) [app finishLaunching];
+        id display __attribute__((objc_precise_lifetime)) = virtual ? CreateWorkspaceDisplay() : nil;
+        CGDirectDisplayID displayID = display ? WorkspaceDisplayID(display) : 0;
+        NSScreen *screen = virtual ? nil : NSScreen.mainScreen;
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3];
+        while (virtual && displayID && !(screen = WorkspaceScreen(displayID)) && deadline.timeIntervalSinceNow > 0) {
+            NSEvent *event = [app nextEventMatchingMask:NSEventMaskAny
+                untilDate:[NSDate dateWithTimeIntervalSinceNow:0.05] inMode:NSDefaultRunLoopMode dequeue:YES];
+            if (event) [app sendEvent:event];
+        }
+        if (!screen) {
+            Log(@"display-unavailable", @{@"display": @(displayID), @"screens": @(NSScreen.screens.count),
+                @"active": @(CGDisplayIsActive(displayID)), @"mirrored": @(CGDisplayIsInMirrorSet(displayID)),
+                @"main": @(CGDisplayIsMain(displayID))});
+            return 3;
+        }
         ProxySession *proxy = nil;
         NSWindow *window = nil;
         if (origin) {
-            Class surfaceClass = [kind isEqual:@"extended"] ? RelaySurface.class :
+            Class surfaceClass = generic ? GenericSurface.class : [kind isEqual:@"extended"] ? RelaySurface.class :
                 [kind hasPrefix:@"pixels-"] ? VideoSurface.class : Surface.class;
-            proxy = OpenProxy(origin, NSScreen.mainScreen, [NSSet setWithArray:@[
-                @"--video", @"--test-input", @"--first-mouse", @"--interactive", @"--metrics"]], surfaceClass);
+            NSMutableSet *options = [NSMutableSet setWithArray:@[
+                @"--video", @"--test-input", @"--first-mouse", @"--interactive", @"--metrics"]];
+            if (virtual) [options addObject:@"--virtual-panel"];
+            proxy = OpenProxy(origin, screen, options, surfaceClass);
             window = proxy.panel;
-            if ([kind hasPrefix:@"pixels-"] && window) {
+            if (generic && window) {
+                GenericSurface *surface = (GenericSurface *)window.contentView;
+                surface.sourceSize = Bounds(Ref(surface.mirror.origin)).size;
+                surface.extra = [flags containsObject:@"--extra"] || [kind containsString:@"extra"];
+                surface.readOnly = [flags containsObject:@"--read-only"];
+                surface.hitOnly = [flags containsObject:@"--hit-only"];
+                if (virtual) {
+                    if (!NSContainsRect(screen.frame, window.frame)) {
+                        [proxy close];
+                        return 3;
+                    }
+                    for (NSScreen *other in NSScreen.screens)
+                        if (![other.deviceDescription[@"NSScreenNumber"] isEqual:@(displayID)] &&
+                            NSIntersectsRect(other.frame, window.frame)) {
+                            [proxy close];
+                            return 3;
+                        }
+                    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification
+                        object:nil queue:nil usingBlock:^(NSNotification *note) {
+                            NSScreen *current = WorkspaceScreen(displayID);
+                            if (!current || !NSContainsRect(current.frame, window.frame)) [proxy close];
+                        }];
+                }
+            }
+            if ((generic || [kind hasPrefix:@"pixels-"]) && window) {
                 Surface *surface = (Surface *)window.contentView;
                 if (!standalone) {
                     NSRect source = Bounds(Ref(surface.mirror.origin));
@@ -436,9 +497,14 @@ int main(int argc, const char **argv) {
         [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification object:window queue:nil
             usingBlock:^(NSNotification *note) { Log(@"window-key", @{@"front": @(Front())}); }];
         NSRect frame = window.frame;
+        NSRect contentFrame = [window convertRectToScreen:[window.contentView convertRect:window.contentView.bounds toView:nil]];
+        CGFloat top = CGRectGetMaxY(CGDisplayBounds(CGMainDisplayID()));
         CGRect bounds = CGRectMake(NSMinX(frame), CGRectGetMaxY(CGDisplayBounds(CGMainDisplayID())) - NSMaxY(frame),
                                    NSWidth(frame), NSHeight(frame));
         Log(@"lab-ready", @{@"wid": @(window.windowNumber), @"pid": @(getpid()), @"front": @(Front()),
+                           @"display": @(displayID),
+                           @"content": @[@(NSMinX(contentFrame)), @(top - NSMaxY(contentFrame)),
+                                         @(NSWidth(contentFrame)), @(NSHeight(contentFrame))],
                            @"policy": @(app.activationPolicy), @"key": @(window.isKeyWindow), @"visible": @(window.isVisible),
                            @"frame": @[@(bounds.origin.x), @(bounds.origin.y), @(bounds.size.width), @(bounds.size.height)]});
         [app run];

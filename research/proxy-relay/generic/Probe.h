@@ -1,0 +1,85 @@
+static id ProbeFind(id item, NSString *role, NSString *label, NSUInteger depth, NSUInteger *budget) {
+    if (!depth || !*budget) return nil;
+    --*budget;
+    if ([Read(Ref(item), @"AXRole") isEqual:role] && (!label.length ||
+        [Read(Ref(item), @"AXTitle") isEqual:label] || [Read(Ref(item), @"AXDescription") isEqual:label] ||
+        [Read(Ref(item), @"AXIdentifier") isEqual:label])) return item;
+    for (id child in Children(Ref(item))) {
+        if (!AXElement(child)) continue;
+        id hit = ProbeFind(child, role, label, depth - 1, budget);
+        if (hit) return hit;
+    }
+    return nil;
+}
+
+static int ProbePoint(CGWindowID wid, NSString *role, NSString *label) {
+    NSDictionary *window = Window(wid);
+    NSRect source = WindowBounds(window);
+    pid_t pid = [window[@"kCGWindowOwnerPID"] intValue];
+    if (pid <= 1 || NSIsEmptyRect(source) || !AXIsProcessTrusted()) return 2;
+    id app = CFBridgingRelease(AXUIElementCreateApplication(pid));
+    AXUIElementSetMessagingTimeout(Ref(app), 0.15);
+    id root = nil;
+    for (id item in Read(Ref(app), @"AXWindows")) {
+        if (!NSEqualRects(source, Bounds(Ref(item)))) continue;
+        if (root) return 3;
+        root = item;
+    }
+    NSUInteger budget = 384;
+    id hit = root ? ProbeFind(root, role, label, 24, &budget) : nil;
+    NSRect rect = Bounds(Ref(hit));
+    if (!hit || NSIsEmptyRect(rect)) return 4;
+    Log(@"probe-point", @{@"point": @[@(NSMidX(rect)), @(NSMidY(rect))],
+                         @"fraction": @[@((NSMidX(rect) - NSMinX(source)) / NSWidth(source)),
+                                        @((NSMidY(rect) - NSMinY(source)) / NSHeight(source))]});
+    return 0;
+}
+
+@interface NativeProbe : NSObject
+@property(nonatomic, strong) NSWindow *window;
+- (void)action:(NSControl *)sender;
+@end
+
+@implementation NativeProbe
+- (void)action:(NSControl *)sender {
+    Log(@"native-action", @{@"control": sender.identifier ?: @""});
+}
+@end
+
+static int RunNativeProbe(void) {
+    NSApplication *app = NSApplication.sharedApplication;
+    [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    NativeProbe *probe __attribute__((objc_precise_lifetime)) = [NativeProbe new];
+    probe.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(810, 530, 520, 440)
+        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+    probe.window.title = @"Parachute Native Relay Fixture";
+    probe.window.hidesOnDeactivate = NO;
+    NSArray<NSControl *> *controls = @[
+        [NSButton buttonWithTitle:@"Native save" target:probe action:@selector(action:)],
+        [NSButton buttonWithTitle:@"Native review" target:probe action:@selector(action:)],
+        [NSButton checkboxWithTitle:@"Native checkbox" target:probe action:@selector(action:)],
+        [NSSlider sliderWithValue:50 minValue:0 maxValue:100 target:probe action:@selector(action:)],
+        [NSTextField textFieldWithString:@"native draft"]
+    ];
+    NSArray *labels = @[@"Native save", @"Native review", @"Native checkbox", @"Native slider", @"Native text"];
+    for (NSUInteger i = 0; i < controls.count; i++) {
+        NSControl *control = controls[i];
+        control.frame = NSMakeRect(35, 365 - 69 * i, 240, 34);
+        control.identifier = labels[i];
+        if (![control isKindOfClass:NSButton.class]) [control setAccessibilityLabel:labels[i]];
+        [probe.window.contentView addSubview:control];
+    }
+    NSButton *checkbox = (NSButton *)controls[2];
+    NSSlider *slider = (NSSlider *)controls[3];
+    NSTextField *field = (NSTextField *)controls[4];
+    __block NSArray *old = nil;
+    [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+        NSArray *state = @[@(checkbox.state), @(slider.doubleValue), field.stringValue ?: @""];
+        if (![state isEqual:old]) Log(@"native-state", @{@"values": state});
+        old = state;
+    }];
+    [probe.window orderFrontRegardless];
+    Log(@"native-ready", @{@"wid": @(probe.window.windowNumber)});
+    [app run];
+    return 0;
+}

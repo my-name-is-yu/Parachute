@@ -139,3 +139,43 @@ In these committed-draft trials, no sampled front app, A focus, A/B/proxy order 
 In a separate IME probe (one attempt per PID action), text append again updated B and A's verified marked `か` survived until deliberate Return. The drag and scroll trials updated B, but A only received plain `ka` during setup and neither counts as an IME result.
 
 **Unmodified external client:** the [real-Mac instructions](REAL-MAC.md) include distinct picker, direct-targeting, runtime toggle and early-yield trials. None of the new relay or toggle conditions were run with stock Skydive/Codex.
+
+## Live generic relay and stock reference
+
+**Unmodified external clients (real Mac, stock reference):** [8fae161](https://github.com/my-name-is-yu/Parachute/blob/8fae161/research/stock-client/ACTIVATION.md) demonstrated that Skydive and Codex could press the pixel-only Orchid control on a virtual-display, non-key regular helper and update actual Chrome state twice. Skydive also preserved the human's marked Japanese input and next keystroke; cursor separation was not established. The [pinned reference](baseline/README.md) retains that synthetic renderer and AX readback unchanged. It did not stream arbitrary windows.
+
+**Parachute internal API (VM):** The [new helper](generic/REAL-MAC.md) streams the chosen real window with ScreenCaptureKit and exposes no mirrored AX descendants. It transforms the local content coordinate into B's AX/CG global space, validates the AX parent chain against the exact B window, and attempts the advertised action. If native hit-testing is coarse or cannot resolve a descendant, the helper can run a bounded, unique geometry hit over B for AXPress. It does not use a PID post to B as a fallback. Bindings are refreshed after restarting the helper; source resize suspends relay. Targeting a resized, minimized, inaccessible or offscreen window is not guaranteed just because video capture succeeded.
+
+The VM pixel-only client followed a button → link → button sequence on a local itinerary page, recapturing after every operation. Both three-run virtual-display series reached the final orange frame and logged three Chrome DOM changes per trial. Physical-display control also completed 3/3. The helper was never observed active or key during the measured intervals, and A's sampled focus, front app, cursor, window order and geometry stayed unchanged. In the series attempting Japanese composition, A retained marked `か` until deliberate Return in both trials where the precondition was established; the third did not establish marked text. This is not a stock-client result. Initial virtual-host attempts failed setup; the measured runs used explicit window placement on the virtual display before ordering.
+
+### Role × operation coverage (VM, internal API)
+
+The coordinate harness used AX frames on **B** to get reproducible test points; unlike the pixel client above it did not discover the controls visually. B stayed on the physical display and each app's proxy was virtual. These are Chrome DOM and separate native AppKit fixture results, not TextEdit/Finder or arbitrary webpages. Twelve distinct elements were tested, three runs each, plus wheel over an already-visible button.
+
+| App | Role / control | Operation | Effect |
+|---|---|---|---:|
+| Chrome | Button / Review draft | Click → AXPress | 3/3 |
+| Chrome | Link / Fare details | Click → AXPress | 3/3 |
+| Chrome | Checkbox / Include bag | Click → AXPress | 3/3 |
+| Chrome | Slider / Seat preference | Drag → no verified window hit | 0/3 |
+| Chrome | Text field / Passenger | Key → AXValue | 3/3 |
+| Chrome | Text area / Notes | Key → AXValue | 3/3 |
+| Chrome | Image / labeled canvas | Click → advertised AXPress | 3/3 |
+| Chrome | Button / Review draft | Wheel → AXScrollToVisible returned success, no scroll | 0/3 |
+| AppKit | Button / Native save | Click → AXPress | 3/3 |
+| AppKit | Button / Native review | Click → AXPress | 3/3 |
+| AppKit | Checkbox / Native checkbox | Click → AXPress | 3/3 |
+| AppKit | Slider / Native slider | Drag → AXValue | 3/3 |
+| AppKit | Text field / Native text | Key → AXValue + AXSelectedTextRange | 3/3 |
+
+A retained marked `か` until deliberate Return in 3/3 coverage runs; no sampled focus, front app, cursor or window-list change, and no A blur, was recorded during relay. Chrome text insertion succeeded, but Chrome caret advancement was not independently verified. No-action web containers alone are not actionable, and an unlabeled canvas without actions was not separately measured; the successful labeled canvas is not a pixel-only canvas fallback.
+
+**Rejected fallback:** After deliberate Return, a separate diagnostic posted events directly to the shared Chrome PID with B's window fields and canvas coordinates. Click reached neither page in 3/3; the key reached A and inserted text in 3/3, never B. This path is not used by the helper.
+
+**Standalone bundle:** The signed regular bundle launched via `make run` in the VM but stopped at `permissions-required` (Accessibility and Screen Recording both false). The live results above use the CLI-hosted research build, not the LaunchServices-launched bundle. The [real-Mac checklist](generic/REAL-MAC.md) covers granting the two permissions and verifying the stock clients on that bundle.
+
+```sh
+make -C generic
+python3 run.py .work/live-pixels pixels --mixed --draft-only --variants regular-generic regular-generic-physical --routes pid
+python3 generic/coverage.py .work/live-coverage
+```

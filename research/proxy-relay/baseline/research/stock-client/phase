@@ -1,0 +1,6 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+case "$1" in describe|point|click|repeat|end|observe|relay|human) ;; *) exit 2;; esac
+printf '%s' "$1" > .work/phase.tmp
+mv .work/phase.tmp .work/phase
