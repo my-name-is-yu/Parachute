@@ -9,8 +9,8 @@ def emit(row):
     print(json.dumps(row, ensure_ascii=False), flush=True)
 
 
-def ready(path, process, kind):
-    end = time.monotonic() + 5
+def ready(path, process, kind, timeout=5):
+    end = time.monotonic() + timeout
     while time.monotonic() < end and process.poll() is None:
         for line in path.read_text().splitlines():
             if line.startswith("{") and (row := json.loads(line)).get("kind") == kind:

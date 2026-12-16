@@ -46,6 +46,34 @@ At runtime the sender and observer had different nonzero connection IDs. All 432
 - Filtering plus a cooperative window ingress can maintain an AI-owned gesture while preserving human fixture delivery in this batch. It does not preserve all human perception, and cannot give an unmodified global-cursor rereader its own values. That would require a different input/read contract; a second event source or a connection ID alone did not suffice.
 - Real HID overlap, native per-window held-button delivery, downstream Chrome egress, unmodified Skydive behavior, and device-visible cursor duration remain unverified. Do not use the pipe result as proof that a stock client can operate independently.
 
+## Follow-up: why native delivery was 0/8
+
+**Conditions:** The old arbiter passed AppKit-style bottom-up Y to `CGEventSetWindowLocation`. Drive mode 7 passes the window-local top-down coordinate and additionally sets up window-only focus records. In the follow-up, both coordinate controls used fresh tagged events, identical stamps and PID/WID, and no focus records. The proxy logged tagged AppKit callbacks **before** its lower-canvas bounds check, as well as accepted events afterward.
+
+**Measured facts:** In the inverted control the proxy received 37 tagged callbacks, including eight downs, but all were outside the canvas (local Y **192**, bounds `0..<156`): **0/8** accepted strokes. With top-down Y the same-location down landed at local Y **142**, with **39** accepted events and **8/8** complete strokes; A received all **100/100** synthetic events. A separate top-down run also delivered **8/8** after adding successful window-only focus records, but the no-focus control disproves that those records were necessary here. The cooperative comparison still completed **7/8** (37 accepted events), with A receiving **100/100**; the earlier cooperative batch remains **8/8**.
+
+**Inference:** The old 0/8 metric measured acceptance, not absence of native AppKit callbacks. The coordinate-only comparison identifies the reproduced failure at the bounds check. It does not isolate all differences with Drive or establish that focus records are unnecessary on other windows.
+
+**Unverified:** Native callbacks plus explicit proxy gesture state still do not make AppKit's global pressed-button state private. No Chrome egress or stock-client compatibility follows from this fixture.
+
+## Follow-up: cursor motion by posting route
+
+**Conditions:** A stationary cursor on the physical display; target **1,280 pt** away on V. Separate rows for a move and a down/up pair made from a private event source; bare warp is tested independently. No arbiter restoration during each measurement. Each post is tested with no drop and with a HID, session or annotated tap returning NULL for the matching trial tag. Sample Quartz at taps and after dispatch, sample `NSEvent.mouseLocation` separately, and compare a physical ScreenCaptureKit patch with cursor-included physical and virtual calibration hashes.
+
+**Measured facts:** [Per-trial route evidence](evidence/pointer-route-matrix.jsonl) includes tap drops, cursor samples, physical crop counts and proxy callbacks. All 34 rows passed cursor-hash calibration; not every trial produced a complete frame during its measurement window.
+
+| Route | Quartz and AppKit cursor samples | Physical cursor absent in crop | Tap and proxy readback |
+|---|---|---|---|
+| HID post | Moved 1,280 pt in 8/8, including HID drop | 8/18 frames | The HID drop stopped later tap observation and proxy delivery. Annotated drop stopped clicks, but proxy move callbacks still occurred. |
+| Session post | Moved 1,280 pt in 8/8, including session drop | 8/16 frames | Bypassed HID. Session drop stopped annotated observation and delivery. |
+| Annotated post | No sampled movement in 8/8 | 0/10 frames | Bypassed HID/session. Annotated tap saw the event and could drop it. No proxy callbacks in this unstamped global-post arm even without a drop. |
+| Stamped `SLEventPostToPid` | No sampled movement in 8/8 | No frames in the PID trial windows | Annotated tap saw these posts; dropping there prevented AppKit callbacks. HID/session drops did not intercept them. Without a drop, both move and down/up reached the proxy. |
+| Bare warp | Moved 1,280 pt in 2/2 | 2/3 frames | No matching pointer event to drop. First post-call cursor read detected displacement at 0.28 and 0.24 ms from call start. |
+
+**Inference:** In these tests, returning NULL at the earliest observed tap was too late to prevent HID/session cursor movement. A stamped PID-targeted post is a viable cursor-independent *delivery* route in this fixture; that does not turn an incoming stock HID post or warp into cursor-independent ingress. Annotated global posts and stamped PID posts are not interchangeable.
+
+**Unverified:** Sub-sample motion on the zero-displacement routes, PID-route physical cursor visibility (no complete frames), and other source states/event kinds or OS builds. The physical metric is a calibrated hash, not visual inspection. The longer capture retry timed out, and subsequent retries were refused when the matching window was not yet in the Quartz inventory; those setup attempts do not count as delivery failures.
+
 ## Reproduction
 
 Only run on the isolated VM with its existing Accessibility and Screen Capture grants. This deliberately warps the real cursor. Compile into a persistent directory and use a separate existing writable directory for each batch.
@@ -58,3 +86,5 @@ PYTHONDONTWRITEBYTECODE=1 python3 research/ai-workspace/evidence/pointer-arbiter
 ```
 
 `TAKEOVER_DISPLAY` is the existing persistent helper from `research/concurrent-window-control`. Per-phase traces are saved individually; the runner prints JSON summaries. Each physical SCStream requests 60 Hz with `showsCursor=true` and hashes a fixed patch around the two human test coordinates. A known virtual warp gives the cursor-absent patch hash only when the physical and virtual calibration hashes differ. The patch is not a full-display screenshot and does not measure visibility outside the crop or between frames.
+
+For the follow-up, append `filter-inverted filter-explicit filter-owned route-matrix` to the runner command. Use the [real-Mac handoff](HANDOFF.md#real-mac-pointerarbiter-kit-for-codex) for the bounded stock-client arms; unlike the VM repro, observe does not warp or post.

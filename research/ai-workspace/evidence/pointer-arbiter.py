@@ -18,7 +18,8 @@ def summarize(a, h, p, tap, human_wid, proxy_wid):
     hs = [r for r in h if r["kind"] == "send"]
     ais = [r for r in a if r["kind"] == "send"]
     delivered_h = {r["id"]: r for r in p[0] if r["kind"] in ("human-" + e for e in events)}
-    delivered_p = {r["id"]: r for r in p[1] if 3300000 <= r.get("id", 0) < 3400000}
+    delivered_p = {r["id"]: r for r in p[1] if r["kind"] == "delivered"}
+    native_callbacks = [r for r in p[1] if r["kind"] == "native-callback"]
     annotated = {r["id"]: r for r in tap if r["kind"] == "tap" and r["stage"] == "annotated"}
     hid = {r["id"]: r for r in tap if r["kind"] == "tap" and r["stage"] == "hid"}
     relays = {r["id"]: r for r in tap if r["kind"] == "relay"}
@@ -58,6 +59,8 @@ def summarize(a, h, p, tap, human_wid, proxy_wid):
             "aiSeenHID": sum(r["id"] in hid for r in ais),
             "aiSeenAnnotated": sum(r["id"] in annotated for r in ais),
             "aiRelays": len(relays), "aiRelayDeliveries": len(delivered_p),
+            "nativeCallbacks": dict(Counter(f"{r['event']}:{r['inside']}" for r in native_callbacks)),
+            "nativeLocal": sorted({tuple(r["local"]) for r in native_callbacks}),
             "relayEndToEndMs": ms([r["time"] - hs_cursor[i - 1100000]["t"] for i, r in delivered_p.items()
                                    if i - 1100000 in hs_cursor]),
             "relayHeldSequence": dict(Counter(f"{r['event']}:{r['held']}" for r in delivered_p.values())),
@@ -86,7 +89,7 @@ def summarize(a, h, p, tap, human_wid, proxy_wid):
             "rereadPositions": [r["cg"] for r in a if r["kind"] == "read"]}
 
 
-def run(probe, fixture, display, out):
+def run(probe, fixture, display, out, phases=None):
     read = workspace.read
     with ExitStack() as outer:
         def spawn(stack, path, *cmd, gate=False, fds=()):
@@ -98,7 +101,8 @@ def run(probe, fixture, display, out):
 
         path = out / "display.jsonl"
         v = panel.ready(path, spawn(outer, path, display, "--persistent"), "virtual")
-        for label in ("human-only", "unfiltered", "filter-explicit", "filter-public", "filter-owned", "filter-reread"):
+        for label in phases or ("human-only", "unfiltered", "filter-explicit", "filter-public",
+                                "filter-owned", "filter-reread"):
             with ExitStack() as stack:
                 paths = {k: out / f"{label}-{k}.jsonl" for k in ("A", "B", "ai", "human", "tap")}
                 a = panel.ready(paths["A"], spawn(stack, paths["A"], fixture, "human"), "ready")
@@ -114,11 +118,23 @@ def run(probe, fixture, display, out):
                 assert b["display"] == v["did"] != a["display"]
                 hx, hy = a["content"][:2]
                 x, y = b["content"][:2]
+                if label == "route-matrix":
+                    with paths["tap"].open("w") as log:
+                        sp.run([probe, "route-matrix", *map(str, (b["pid"], b["wid"], x, y, hx+145, hy+160))],
+                               stdout=log, timeout=45, check=True)
+                    callbacks = [r for r in read(paths["B"]) if r["kind"] == "native-callback"]
+                    for row in read(paths["tap"]):
+                        if row["kind"] != "route-result":
+                            continue
+                        row["proxyCallbacks"] = [r["event"] for r in callbacks
+                                                 if row["base"] <= r["id"] <= row["base"] + 2]
+                        panel.emit(row)
+                    continue
                 h = spawn(stack, paths["human"], probe, "send", "human", "explicit", hx, hy, gate=True)
                 ai = spawn(stack, paths["ai"], probe, "send", "ai", label.split("-")[-1], x, y, gate=True)
                 tap = spawn(stack, paths["tap"], probe, label if label.startswith("filter") else "observe",
                             ai.pid, h.pid, b["pid"], b["wid"], x, y, hx, hy, *writer, fds=writer)
-                ready = panel.ready(paths["tap"], tap, "ready")
+                ready = panel.ready(paths["tap"], tap, "ready", timeout=14)
                 time.sleep(.15)
                 h.stdin.write("\n")
                 h.stdin.close()
@@ -135,4 +151,4 @@ def run(probe, fixture, display, out):
 
 
 if __name__ == "__main__":
-    run(*map(Path, sys.argv[1:5]))
+    run(*map(Path, sys.argv[1:5]), phases=sys.argv[5:])

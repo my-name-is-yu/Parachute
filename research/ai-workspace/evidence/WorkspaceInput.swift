@@ -92,8 +92,11 @@ private final class Workspace: NSObject {
             return
         }
         let inside = CGRect(x: 0, y: 0, width: 280, height: 156).contains(local)
-        guard inside || (held && ["drag", "up"].contains(kind)), kind != "key" else { return }
         let tag = event.cgEvent?.getIntegerValueField(.eventSourceUserData)
+        if let tag, tag / 100000 == 33 {
+            emit("native-callback", ["id": tag, "event": kind, "local": point(local), "inside": inside])
+        }
+        guard inside || (held && ["drag", "up"].contains(kind)), kind != "key" else { return }
         guard tag == clientTag || tag.map({ $0 / 100000 == 33 }) == true else {
             emit("unowned-event", ["event": kind, "local": point(local), "held": held, "id": fixtureSequence(event)])
             return
