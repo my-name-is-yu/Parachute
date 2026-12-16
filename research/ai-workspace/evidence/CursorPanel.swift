@@ -60,6 +60,7 @@ final class CursorView: NSView {
     override func mouseMoved(with event: NSEvent) { report("move", event) }
     override func mouseDragged(with event: NSEvent) { report("drag", event) }
     override func mouseUp(with event: NSEvent) { report("up", event) }
+    override func scrollWheel(with event: NSEvent) { report("scroll", event) }
 
     override func mouseDown(with event: NSEvent) {
         report("down", event)
@@ -84,9 +85,13 @@ if arguments.contains("control") {
                                                width: 450, height: 220),
                           styleMask: [.titled], backing: .buffered, defer: false)
     window.title = "Parachute Cursor A"
+    window.acceptsMouseMovedEvents = true
+    window.contentView = CursorView(frame: window.contentView!.bounds)
     window.makeKeyAndOrderFront(nil)
     app.activate(ignoringOtherApps: true)
-    emit(["kind": "ready", "pid": getpid()])
+    emit(["kind": "ready", "pid": getpid(),
+          "frame": [window.frame.minX, primary.frame.maxY - window.frame.maxY,
+                    window.frame.width, window.frame.height]])
     if arguments.contains("warp") {
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) {
             warpControl(in: CGDisplayBounds(CGMainDisplayID()))
